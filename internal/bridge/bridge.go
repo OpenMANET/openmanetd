@@ -22,6 +22,14 @@ const (
 	retryMaxDelay = 30 * time.Second
 )
 
+// PTT event values for SendPTTEventRequest.event. See
+// SendPTTEventRequest.event in proto/openmanet/comms/v1/comms.proto
+// (0 = PTTDown, 1 = PTTUp).
+const (
+	pttEventDown int32 = 0
+	pttEventUp   int32 = 1
+)
+
 // AudioBroadcaster is the subset of Hub used by the bridge for sending audio to clients.
 type AudioBroadcaster interface {
 	BroadcastAudioRX(channel byte, data []byte)
@@ -86,7 +94,7 @@ func (b *Bridge) HandleMessage(client *websocket.Client, data []byte) {
 	case websocket.OpcodePTTDown:
 		b.log.Debug().Str("remote", client.RemoteAddr()).Msg("PTT down")
 
-		if _, err := b.HandleSendPTTEvent(ctx, 1); err != nil {
+		if _, err := b.HandleSendPTTEvent(ctx, pttEventDown); err != nil {
 			b.log.Error().Err(err).Msg("PTT down event failed")
 		}
 
@@ -98,7 +106,7 @@ func (b *Bridge) HandleMessage(client *websocket.Client, data []byte) {
 		b.closeTXStream()
 		b.txMu.Unlock()
 
-		if _, err := b.HandleSendPTTEvent(ctx, 0); err != nil {
+		if _, err := b.HandleSendPTTEvent(ctx, pttEventUp); err != nil {
 			b.log.Error().Err(err).Msg("PTT up event failed")
 		}
 
