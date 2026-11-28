@@ -15,6 +15,7 @@ import (
 	"github.com/openmanet/openmanetd/internal/comms/control"
 	"github.com/openmanet/openmanetd/internal/comms/device"
 	"github.com/openmanet/openmanetd/internal/comms/gpio"
+	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 	"github.com/openmanet/openmanetd/internal/comms/rtp"
 	"github.com/openmanet/openmanetd/internal/comms/talkgroup"
 	"github.com/openmanet/openmanetd/internal/comms/webaudio"
@@ -47,34 +48,14 @@ func (cfg *CommsConfig) startHardwareAudio(rt *CommsRuntime) (cleanup func(), er
 		},
 	}
 
-	// beepChannelDepth is the one-shot side channel that the TX path
-	// (transmit.go beginTransmission/endTransmission) uses to inject
-	// start/stop beep tones. The malgo playback callback drains it
-	// before falling through to playoutOneFrame.
-	const beepChannelDepth = 4
+	slots := cfg.playbackSlots(rt)
 
-	slots := make([]audio.PortSlot, 0, len(rt.Ports))
-
-	for i := range rt.Ports {
-		pc := rt.Ports[i]
-		if pc.Receiver == nil {
-			continue
-		}
-
-		pc.PlaybackBuffer = make(chan []int16, beepChannelDepth)
-
-		pcRef := pc
-
-		slots = append(slots, audio.PortSlot{
-			HasReceiver:  true,
-			Port:         pc.cfg.Port,
-			BeepBuf:      pc.PlaybackBuffer,
-			SetStream:    func(s device.AudioStream) { pcRef.setPlaybackStream(s) },
-			PlayoutFrame: func(out []int16) { cfg.playoutOneFrame(pcRef, rt, pcRef.Jitter, out) },
-		})
+	startStreams := cfg.startStreamsFn
+	if startStreams == nil {
+		startStreams = (*audio.Init).StartHardware
 	}
 
-	broadcast, cleanup, hwErr := audioInit.StartHardware(slots)
+	broadcast, cleanup, hwErr := startStreams(audioInit, slots)
 	if hwErr != nil {
 		// The SetStream hooks may have stored streams that StartHardware's
 		// unwind already closed; detach them so a later toggle or beep can
@@ -105,6 +86,35 @@ func (cfg *CommsConfig) startHardwareAudio(rt *CommsRuntime) (cleanup func(), er
 	}
 
 	return wrapped, nil
+}
+
+// playbackSlots builds the audio slot of every receive-capable port for
+// startHardwareAudio. Each slot reuses the port's PlaybackBuffer after
+// discarding frames queued while no stream was consuming it, and never assigns
+// the field (see buildSinglePortChannel).
+func (cfg *CommsConfig) playbackSlots(rt *CommsRuntime) []audio.PortSlot {
+	slots := make([]audio.PortSlot, 0, len(rt.Ports))
+
+	for i := range rt.Ports {
+		pc := rt.Ports[i]
+		if pc.Receiver == nil {
+			continue
+		}
+
+		drainFrames(pc.PlaybackBuffer)
+
+		pcRef := pc
+
+		slots = append(slots, audio.PortSlot{
+			HasReceiver:  true,
+			Port:         pc.cfg.Port,
+			BeepBuf:      pc.PlaybackBuffer,
+			SetStream:    func(s device.AudioStream) { pcRef.setPlaybackStream(s) },
+			PlayoutFrame: func(out []int16) { cfg.playoutOneFrame(pcRef, rt, pcRef.Jitter, out) },
+		})
+	}
+
+	return slots
 }
 
 // markAndSyncPlayback records that StartHardware started every installed
@@ -372,6 +382,58 @@ func (cfg *CommsConfig) startAnnouncer(ctx context.Context, rt *CommsRuntime) {
 	})
 }
 
+// startLinkWatch builds the mesh link watcher into rt.Link. It leaves
+// rt.Link nil when no probe is wired, which keeps PTT and cues exactly as
+// they were before link alerts. The watcher goroutine is started by Run.
+//
+// Must run before SetDefault publishes the Service, so RPC handlers and
+// the bridge poll never observe rt.Link being written. That is safe ahead
+// of initAudioIO and startAnnouncer because OnRestored resolves
+// rt.Announcer and rt.WebBridge when it fires, not here, and both are set
+// before Run starts the watcher goroutine. In web mode the device stays
+// silent and the bridge relays the cue to browsers by polling
+// RestoredCues.
+//
+// Busy, LastRemoteRx and OnRestored run on the watcher goroutine. Busy and
+// LastRemoteRx read only atomics; OnRestored hands off to the announcer or
+// queues one beep frame, and neither blocks.
+func (cfg *CommsConfig) startLinkWatch(rt *CommsRuntime) {
+	rt.Link = linkwatch.New(cfg.Log, linkwatch.Deps{
+		Probe:        cfg.LinkProbe.Counts,
+		Refresh:      cfg.LinkProbe.Refresh,
+		Settings:     cfg.linkSettings,
+		LastRemoteRx: rt.lastRemoteRx,
+		Busy: func() bool {
+			return rt.Broadcasting.Load() || cfg.isReceivingRemote(rt)
+		},
+		OnRestored: func() {
+			if rt.WebBridge == nil {
+				cfg.playCue(rt, announce.CueLinkRestored)
+			}
+		},
+		Now: cfg.linkNow,
+	})
+}
+
+// lastRemoteRx returns the newest peer RTP arrival across every port, or
+// the zero time when no port has ever received one. Ports whose gate was
+// never marked are skipped. Lock-free: the gates are atomics.
+func (rt *CommsRuntime) lastRemoteRx() time.Time {
+	var newest int64
+
+	for _, pc := range rt.Ports {
+		if ns := pc.RxGate.LastUnixNano(); ns > newest {
+			newest = ns
+		}
+	}
+
+	if newest == 0 {
+		return time.Time{}
+	}
+
+	return time.Unix(0, newest)
+}
+
 // startGPIOSelector launches the hardware talk group selector when the
 // board wires one (Raven) and the operator has not disabled it.
 // Best-effort: an open failure (driver quirk, permissions) logs and
@@ -538,6 +600,11 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 
 		SetDefault(nil)
 	}()
+
+	// ── link watch ────────────────────────────────────────────────────────
+	// Before SetDefault, so RPC handlers and the bridge poll never observe
+	// rt.Link being written. Run starts the watcher goroutine.
+	cfg.startLinkWatch(rt)
 
 	SetDefault(svc)
 

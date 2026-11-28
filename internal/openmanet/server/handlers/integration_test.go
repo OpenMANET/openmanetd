@@ -49,6 +49,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -921,6 +922,51 @@ func TestIntegration_UpdateCommsConfig_EnableCallsManager(t *testing.T) {
 	assert.Equal(t, 1, mgr.getEnableCalls())
 	assert.Equal(t, 1, mgr.getDisableCalls())
 	assert.True(t, mgr.IsRunning())
+}
+
+func TestLinkAlertsConfig_RoundTripAndValidation(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("comms:\n  enable: true\n"), 0644))
+
+	v := viper.New()
+	v.SetConfigFile(cfgPath)
+	require.NoError(t, v.ReadInConfig())
+
+	mux := http.NewServeMux()
+	mux.Handle(commsconnect.NewCommsServiceHandler(
+		&handlers.CommsService{Cfg: config.NewWithoutWatch(v), Log: zerolog.Nop()},
+		connect.WithInterceptors(validate.NewInterceptor()),
+	))
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	client := commsconnect.NewCommsServiceClient(http.DefaultClient, srv.URL, connect.WithGRPCWeb())
+	ctx := context.Background()
+
+	resp, err := client.GetLinkAlertsConfig(ctx, &commsv1.GetLinkAlertsConfigRequest{})
+	require.NoError(t, err)
+	assert.True(t, resp.GetConfig().GetNoPeersBlockEnabled())
+	assert.Equal(t, 180*time.Second, resp.GetConfig().GetRestoredAfter().AsDuration())
+	assert.Equal(t, 10*time.Second, resp.GetPeerTimeout().AsDuration(), "default peer timeout")
+
+	_, err = client.UpdateLinkAlertsConfig(ctx, &commsv1.UpdateLinkAlertsConfigRequest{
+		RestoredAfter: durationpb.New(600 * time.Second),
+	})
+	require.NoError(t, err)
+
+	resp, err = client.GetLinkAlertsConfig(ctx, &commsv1.GetLinkAlertsConfigRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, 600*time.Second, resp.GetConfig().GetRestoredAfter().AsDuration())
+
+	_, err = client.UpdateLinkAlertsConfig(ctx, &commsv1.UpdateLinkAlertsConfigRequest{
+		RestoredAfter: durationpb.New(3601 * time.Second),
+	})
+	require.Error(t, err)
+
+	var connectErr *connect.Error
+	require.ErrorAs(t, err, &connectErr)
+	assert.Equal(t, connect.CodeInvalidArgument, connectErr.Code())
 }
 
 // ── BLOSService ───────────────────────────────────────────────────────────

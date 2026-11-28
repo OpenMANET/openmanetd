@@ -11,6 +11,7 @@ import (
 	_ "github.com/openmanet/openmanetd/internal/api/openmanet/common/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	durationpb "google.golang.org/protobuf/types/known/durationpb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -241,11 +242,302 @@ func (*UpdateCommsConfigResponse) Descriptor() ([]byte, []int) {
 	return file_openmanet_comms_v1_config_proto_rawDescGZIP(), []int{2}
 }
 
+// LinkAlertsConfig configures audible and transmit-blocking link alerts.
+type LinkAlertsConfig struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Whether PTT is blocked while no mesh peers are reachable.
+	NoPeersBlockEnabled bool `protobuf:"varint,1,opt,name=no_peers_block_enabled,json=noPeersBlockEnabled,proto3" json:"no_peers_block_enabled,omitempty"`
+	// Whether a tone plays when the link is restored after an outage.
+	RestoredToneEnabled bool `protobuf:"varint,2,opt,name=restored_tone_enabled,json=restoredToneEnabled,proto3" json:"restored_tone_enabled,omitempty"`
+	// Minimum outage length that triggers the restored tone: the tone plays
+	// when the first mesh peer is heard after the node was isolated for at
+	// least this long.
+	RestoredAfter *durationpb.Duration `protobuf:"bytes,3,opt,name=restored_after,json=restoredAfter,proto3" json:"restored_after,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LinkAlertsConfig) Reset() {
+	*x = LinkAlertsConfig{}
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LinkAlertsConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LinkAlertsConfig) ProtoMessage() {}
+
+func (x *LinkAlertsConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LinkAlertsConfig.ProtoReflect.Descriptor instead.
+func (*LinkAlertsConfig) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_config_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *LinkAlertsConfig) GetNoPeersBlockEnabled() bool {
+	if x != nil {
+		return x.NoPeersBlockEnabled
+	}
+	return false
+}
+
+func (x *LinkAlertsConfig) GetRestoredToneEnabled() bool {
+	if x != nil {
+		return x.RestoredToneEnabled
+	}
+	return false
+}
+
+func (x *LinkAlertsConfig) GetRestoredAfter() *durationpb.Duration {
+	if x != nil {
+		return x.RestoredAfter
+	}
+	return nil
+}
+
+// GetLinkAlertsConfigRequest requests the current link alerts configuration.
+type GetLinkAlertsConfigRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetLinkAlertsConfigRequest) Reset() {
+	*x = GetLinkAlertsConfigRequest{}
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetLinkAlertsConfigRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetLinkAlertsConfigRequest) ProtoMessage() {}
+
+func (x *GetLinkAlertsConfigRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetLinkAlertsConfigRequest.ProtoReflect.Descriptor instead.
+func (*GetLinkAlertsConfigRequest) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_config_proto_rawDescGZIP(), []int{4}
+}
+
+// GetLinkAlertsConfigResponse carries the link alerts configuration and state.
+type GetLinkAlertsConfigResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The current link alerts configuration.
+	Config *LinkAlertsConfig `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
+	// The current mesh link state.
+	Link *LinkState `protobuf:"bytes,2,opt,name=link,proto3" json:"link,omitempty"`
+	// true when the control source ignores link alerts (ROIP).
+	AlertsSuppressed bool `protobuf:"varint,3,opt,name=alerts_suppressed,json=alertsSuppressed,proto3" json:"alerts_suppressed,omitempty"`
+	// How long a mesh peer may stay silent before it counts as lost. Read-only:
+	// configured in YAML (comms.linkAlerts.peerTimeoutSeconds), not updatable
+	// through this API.
+	PeerTimeout   *durationpb.Duration `protobuf:"bytes,4,opt,name=peer_timeout,json=peerTimeout,proto3" json:"peer_timeout,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetLinkAlertsConfigResponse) Reset() {
+	*x = GetLinkAlertsConfigResponse{}
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetLinkAlertsConfigResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetLinkAlertsConfigResponse) ProtoMessage() {}
+
+func (x *GetLinkAlertsConfigResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetLinkAlertsConfigResponse.ProtoReflect.Descriptor instead.
+func (*GetLinkAlertsConfigResponse) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_config_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *GetLinkAlertsConfigResponse) GetConfig() *LinkAlertsConfig {
+	if x != nil {
+		return x.Config
+	}
+	return nil
+}
+
+func (x *GetLinkAlertsConfigResponse) GetLink() *LinkState {
+	if x != nil {
+		return x.Link
+	}
+	return nil
+}
+
+func (x *GetLinkAlertsConfigResponse) GetAlertsSuppressed() bool {
+	if x != nil {
+		return x.AlertsSuppressed
+	}
+	return false
+}
+
+func (x *GetLinkAlertsConfigResponse) GetPeerTimeout() *durationpb.Duration {
+	if x != nil {
+		return x.PeerTimeout
+	}
+	return nil
+}
+
+// UpdateLinkAlertsConfigRequest applies a partial link alerts update: only
+// fields that are set are changed.
+type UpdateLinkAlertsConfigRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Whether PTT is blocked while no mesh peers are reachable.
+	NoPeersBlockEnabled *bool `protobuf:"varint,1,opt,name=no_peers_block_enabled,json=noPeersBlockEnabled,proto3,oneof" json:"no_peers_block_enabled,omitempty"`
+	// Whether a tone plays when the link is restored after an outage.
+	RestoredToneEnabled *bool `protobuf:"varint,2,opt,name=restored_tone_enabled,json=restoredToneEnabled,proto3,oneof" json:"restored_tone_enabled,omitempty"`
+	// Minimum outage length that triggers the restored tone (30 seconds to
+	// 1 hour): the tone plays when the first mesh peer is heard after the node
+	// was isolated for at least this long.
+	RestoredAfter *durationpb.Duration `protobuf:"bytes,3,opt,name=restored_after,json=restoredAfter,proto3" json:"restored_after,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateLinkAlertsConfigRequest) Reset() {
+	*x = UpdateLinkAlertsConfigRequest{}
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateLinkAlertsConfigRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateLinkAlertsConfigRequest) ProtoMessage() {}
+
+func (x *UpdateLinkAlertsConfigRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateLinkAlertsConfigRequest.ProtoReflect.Descriptor instead.
+func (*UpdateLinkAlertsConfigRequest) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_config_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *UpdateLinkAlertsConfigRequest) GetNoPeersBlockEnabled() bool {
+	if x != nil && x.NoPeersBlockEnabled != nil {
+		return *x.NoPeersBlockEnabled
+	}
+	return false
+}
+
+func (x *UpdateLinkAlertsConfigRequest) GetRestoredToneEnabled() bool {
+	if x != nil && x.RestoredToneEnabled != nil {
+		return *x.RestoredToneEnabled
+	}
+	return false
+}
+
+func (x *UpdateLinkAlertsConfigRequest) GetRestoredAfter() *durationpb.Duration {
+	if x != nil {
+		return x.RestoredAfter
+	}
+	return nil
+}
+
+// UpdateLinkAlertsConfigResponse carries the configuration after the update.
+type UpdateLinkAlertsConfigResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The link alerts configuration after the update.
+	Config        *LinkAlertsConfig `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateLinkAlertsConfigResponse) Reset() {
+	*x = UpdateLinkAlertsConfigResponse{}
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateLinkAlertsConfigResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateLinkAlertsConfigResponse) ProtoMessage() {}
+
+func (x *UpdateLinkAlertsConfigResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_config_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateLinkAlertsConfigResponse.ProtoReflect.Descriptor instead.
+func (*UpdateLinkAlertsConfigResponse) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_config_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *UpdateLinkAlertsConfigResponse) GetConfig() *LinkAlertsConfig {
+	if x != nil {
+		return x.Config
+	}
+	return nil
+}
+
 var File_openmanet_comms_v1_config_proto protoreflect.FileDescriptor
 
 const file_openmanet_comms_v1_config_proto_rawDesc = "" +
 	"\n" +
-	"\x1fopenmanet/comms/v1/config.proto\x12\x12openmanet.comms.v1\x1a\x1bbuf/validate/validate.proto\x1a!openmanet/common/v1/options.proto\"\xac\x01\n" +
+	"\x1fopenmanet/comms/v1/config.proto\x12\x12openmanet.comms.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1egoogle/protobuf/duration.proto\x1a!openmanet/common/v1/options.proto\x1a\x1fopenmanet/comms/v1/status.proto\"\xac\x01\n" +
 	"\x16GetCommsConfigResponse\x12#\n" +
 	"\rcomms_enabled\x18\x01 \x01(\bR\fcommsEnabled\x12H\n" +
 	"\x0econtrol_source\x18\x02 \x01(\x0e2!.openmanet.comms.v1.ControlSourceR\rcontrolSource\x12#\n" +
@@ -254,7 +546,25 @@ const file_openmanet_comms_v1_config_proto_rawDesc = "" +
 	"\fenable_comms\x18\x01 \x01(\bR\venableComms\x12H\n" +
 	"\x0econtrol_source\x18\x02 \x01(\x0e2!.openmanet.comms.v1.ControlSourceR\rcontrolSource\x12#\n" +
 	"\bcallsign\x18\x03 \x01(\tB\a\xbaH\x04r\x02\x18\fR\bcallsign\"\x1b\n" +
-	"\x19UpdateCommsConfigResponse*\xa8\x01\n" +
+	"\x19UpdateCommsConfigResponse\"\xbd\x01\n" +
+	"\x10LinkAlertsConfig\x123\n" +
+	"\x16no_peers_block_enabled\x18\x01 \x01(\bR\x13noPeersBlockEnabled\x122\n" +
+	"\x15restored_tone_enabled\x18\x02 \x01(\bR\x13restoredToneEnabled\x12@\n" +
+	"\x0erestored_after\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\rrestoredAfter\"\x1c\n" +
+	"\x1aGetLinkAlertsConfigRequest\"\xf9\x01\n" +
+	"\x1bGetLinkAlertsConfigResponse\x12<\n" +
+	"\x06config\x18\x01 \x01(\v2$.openmanet.comms.v1.LinkAlertsConfigR\x06config\x121\n" +
+	"\x04link\x18\x02 \x01(\v2\x1d.openmanet.comms.v1.LinkStateR\x04link\x12+\n" +
+	"\x11alerts_suppressed\x18\x03 \x01(\bR\x10alertsSuppressed\x12<\n" +
+	"\fpeer_timeout\x18\x04 \x01(\v2\x19.google.protobuf.DurationR\vpeerTimeout\"\x9a\x02\n" +
+	"\x1dUpdateLinkAlertsConfigRequest\x128\n" +
+	"\x16no_peers_block_enabled\x18\x01 \x01(\bH\x00R\x13noPeersBlockEnabled\x88\x01\x01\x127\n" +
+	"\x15restored_tone_enabled\x18\x02 \x01(\bH\x01R\x13restoredToneEnabled\x88\x01\x01\x12Q\n" +
+	"\x0erestored_after\x18\x03 \x01(\v2\x19.google.protobuf.DurationB\x0f\xbaH\f\xaa\x01\t\"\x03\b\x90\x1c2\x02\b\x1eR\rrestoredAfterB\x19\n" +
+	"\x17_no_peers_block_enabledB\x18\n" +
+	"\x16_restored_tone_enabled\"^\n" +
+	"\x1eUpdateLinkAlertsConfigResponse\x12<\n" +
+	"\x06config\x18\x01 \x01(\v2$.openmanet.comms.v1.LinkAlertsConfigR\x06config*\xa8\x01\n" +
 	"\rControlSource\x12\x1e\n" +
 	"\x1aCONTROL_SOURCE_UNSPECIFIED\x10\x00\x12)\n" +
 	"\x16CONTROL_SOURCE_OPENVLM\x10\x01\x1a\r\xaa\xd1\xf9\xd6\x03\aopenvlm\x12)\n" +
@@ -275,21 +585,34 @@ func file_openmanet_comms_v1_config_proto_rawDescGZIP() []byte {
 }
 
 var file_openmanet_comms_v1_config_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_openmanet_comms_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_openmanet_comms_v1_config_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_openmanet_comms_v1_config_proto_goTypes = []any{
-	(ControlSource)(0),                // 0: openmanet.comms.v1.ControlSource
-	(*GetCommsConfigResponse)(nil),    // 1: openmanet.comms.v1.GetCommsConfigResponse
-	(*UpdateCommsConfigRequest)(nil),  // 2: openmanet.comms.v1.UpdateCommsConfigRequest
-	(*UpdateCommsConfigResponse)(nil), // 3: openmanet.comms.v1.UpdateCommsConfigResponse
+	(ControlSource)(0),                     // 0: openmanet.comms.v1.ControlSource
+	(*GetCommsConfigResponse)(nil),         // 1: openmanet.comms.v1.GetCommsConfigResponse
+	(*UpdateCommsConfigRequest)(nil),       // 2: openmanet.comms.v1.UpdateCommsConfigRequest
+	(*UpdateCommsConfigResponse)(nil),      // 3: openmanet.comms.v1.UpdateCommsConfigResponse
+	(*LinkAlertsConfig)(nil),               // 4: openmanet.comms.v1.LinkAlertsConfig
+	(*GetLinkAlertsConfigRequest)(nil),     // 5: openmanet.comms.v1.GetLinkAlertsConfigRequest
+	(*GetLinkAlertsConfigResponse)(nil),    // 6: openmanet.comms.v1.GetLinkAlertsConfigResponse
+	(*UpdateLinkAlertsConfigRequest)(nil),  // 7: openmanet.comms.v1.UpdateLinkAlertsConfigRequest
+	(*UpdateLinkAlertsConfigResponse)(nil), // 8: openmanet.comms.v1.UpdateLinkAlertsConfigResponse
+	(*durationpb.Duration)(nil),            // 9: google.protobuf.Duration
+	(*LinkState)(nil),                      // 10: openmanet.comms.v1.LinkState
 }
 var file_openmanet_comms_v1_config_proto_depIdxs = []int32{
-	0, // 0: openmanet.comms.v1.GetCommsConfigResponse.control_source:type_name -> openmanet.comms.v1.ControlSource
-	0, // 1: openmanet.comms.v1.UpdateCommsConfigRequest.control_source:type_name -> openmanet.comms.v1.ControlSource
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	0,  // 0: openmanet.comms.v1.GetCommsConfigResponse.control_source:type_name -> openmanet.comms.v1.ControlSource
+	0,  // 1: openmanet.comms.v1.UpdateCommsConfigRequest.control_source:type_name -> openmanet.comms.v1.ControlSource
+	9,  // 2: openmanet.comms.v1.LinkAlertsConfig.restored_after:type_name -> google.protobuf.Duration
+	4,  // 3: openmanet.comms.v1.GetLinkAlertsConfigResponse.config:type_name -> openmanet.comms.v1.LinkAlertsConfig
+	10, // 4: openmanet.comms.v1.GetLinkAlertsConfigResponse.link:type_name -> openmanet.comms.v1.LinkState
+	9,  // 5: openmanet.comms.v1.GetLinkAlertsConfigResponse.peer_timeout:type_name -> google.protobuf.Duration
+	9,  // 6: openmanet.comms.v1.UpdateLinkAlertsConfigRequest.restored_after:type_name -> google.protobuf.Duration
+	4,  // 7: openmanet.comms.v1.UpdateLinkAlertsConfigResponse.config:type_name -> openmanet.comms.v1.LinkAlertsConfig
+	8,  // [8:8] is the sub-list for method output_type
+	8,  // [8:8] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_openmanet_comms_v1_config_proto_init() }
@@ -297,13 +620,15 @@ func file_openmanet_comms_v1_config_proto_init() {
 	if File_openmanet_comms_v1_config_proto != nil {
 		return
 	}
+	file_openmanet_comms_v1_status_proto_init()
+	file_openmanet_comms_v1_config_proto_msgTypes[6].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_openmanet_comms_v1_config_proto_rawDesc), len(file_openmanet_comms_v1_config_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   3,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

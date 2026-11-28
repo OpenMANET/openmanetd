@@ -42,7 +42,7 @@ internal/comms/
 ├── fec_adapter.go        FECAdapter (loss-adaptive packetLossPerc loop)
 ├── lifecycle.go          Start, startHardwareAudio / initAudioIO,
 │                         seedActiveChannel, startAnnouncer,
-│                         startGPIOSelector
+│                         startGPIOSelector, startLinkWatch
 ├── manager.go            CommsManager (Enable / Disable / IsRunning)
 ├── service.go            Service + Default()/SetDefault() singleton +
 │                         SelectTalkGroup / ActiveTalkGroup / Events /
@@ -66,6 +66,10 @@ internal/comms/
 │
 ├── announce/             Talk group voice announcements (F2)
 │   ├── announce.go           Player (latest-wins slot, 20 ms pacing loop)
+│   ├── cues.go               Cue (CueNoPeers "Denied", CueLinkRestored
+│   │                         "Rise"), synthesized int16 frames built at
+│   │                         init, CueFrames; Player.Cue shares the
+│   │                         latest-wins slot with Announce
 │   ├── clips.go              go:embed clips/*.opus + decode-at-start
 │   ├── ogg.go                minimal read-only Ogg page/packet walker
 │   └── clips/                tg_01.opus … tg_05.opus (Piper, CC BY 4.0)
@@ -118,6 +122,13 @@ internal/comms/
 │   └── transport.go          PacketWriter, PacketReader, SwappableSender
 │                             (lock-free + SwapAndDeferClose),
 │                             SwappableReceiver, SwapCloseGrace
+│
+├── linkwatch/            Mesh link watcher (leaf; atomics, no lock)
+│   └── watcher.go            Watcher (Unknown/Connected/Isolated state
+│                             machine), IsolatedNow (PTT predicate,
+│                             fails open), Step, Run (2 s tick), outage
+│                             clock on monotonic time, restored-cue
+│                             deferral + 30 s drop, Snapshot
 │
 ├── talkgroup/            Talk group event vocabulary + registry (F1, leaf)
 │   ├── event.go              Source (RPC/GPIO/Init), Kind
@@ -572,7 +583,8 @@ Start(ctx)
   │           ├─ if Send:    DialUDP → Sender, RTCP +1, rtp.NewSession
   │           ├─ if Receive: ListenConfig (SO_REUSEPORT) →
   │           │              SetReadBuffer(1 MiB) → JoinMulticastGroup →
-  │           │              NewJitterBuffer
+  │           │              NewJitterBuffer, PlaybackBuffer (depth 4,
+  │           │              assigned here and never again)
   │           └─ on any error: pc.closePartial(), unwind
   │
   ├─ 8. Assemble CommsRuntime { Encoder, Decoder, Ports,
@@ -583,6 +595,14 @@ Start(ctx)
   │       prev slice is sized to len(rt.Ports). The constructor
   │       makes an initial SetPacketLossPerc(floor) call to scrub
   │       any stale value from a previous enable cycle.
+  │
+  ├─ 8b. cfg.startLinkWatch(rt)
+  │       builds rt.Link = linkwatch.New(...) from cfg.LinkProbe; leaves
+  │       it nil when no probe is wired (PTT and cues unchanged). Must
+  │       run BEFORE SetDefault so RPC handlers and the bridge poll never
+  │       see rt.Link written. Safe ahead of initAudioIO/startAnnouncer:
+  │       OnRestored resolves rt.Announcer / rt.WebBridge when it fires,
+  │       and both are set before Run starts the watcher goroutine.
   │
   ├─ 9. SetDefault(&Service{Cfg: cfg, Rt: rt})
   │       publishes the live instance for HTTP handlers
@@ -603,7 +623,8 @@ Start(ctx)
   │                func(p []byte) { cfg.sendToAllPorts(rt, p) })
   │       else → retries cfg.startHardwareAudio(rt) up to
   │              audioInitAttempts times:
-  │              builds audio.Init{Deps: …}, []audio.PortSlot, calls
+  │              builds audio.Init{Deps: …}, []audio.PortSlot (reusing
+  │              each port's PlaybackBuffer, drained), calls
   │              audioInit.StartHardware(slots) →
   │                malgo.InitContext (ALSA probe log lines suppressed
   │                  via an in-handler string filter) +
@@ -630,6 +651,11 @@ Start(ctx)
   │
   └─12. cfg.Run(ctx, rt, src)   ← blocks until ctx canceled
 ```
+
+Steps 7 and 8b sit ahead of SetDefault on purpose: the per-port
+`PlaybackBuffer` and `rt.Link` are written once there and never again, so
+readers need no synchronization. Hardware init, at startup and on in-run
+recovery, reuses the same buffers.
 
 The SetDefault call sits at step 9, before the event source is built, so
 RPC handlers that race the start (e.g. an HTTP request hitting in the
@@ -660,6 +686,14 @@ Once `Start` reaches step 12 the following goroutines are live:
         │         EWMA loss estimate, applies the state machine,
         │         and writes rt.Encoder.SetPacketLossPerc on a
         │         transition. Exits on ctx.Done.
+        │
+        ├── go rt.Link.Run(ctx)                (only when rt.Link != nil)
+        │     └── 2 s ticker. Step() samples the neighbor probe,
+        │         advances the Unknown/Connected/Isolated machine, and
+        │         flushes a pending restored cue once Busy() is false
+        │         (dropped after 30 s). OnRestored plays CueLinkRestored
+        │         via playCue, or is left to the bridge in web mode.
+        │         Exits on ctx.Done.
         │
         └── for ev := range src.Events(ctx):
               PTTDown   → beginTransmission(rt)
@@ -811,11 +845,25 @@ PTTDown / (PTTToggle when not broadcasting)
 isReceivingRemote(rt)?  → log "channel busy"; return  ← half-duplex
   │
   ▼
+linkSettings().NoPeersBlock && rt.Link.IsolatedNow()?
+  ├─ yes → rt.Link.NotePTTBlocked(); log "PTT refused"
+  │        hardware: playCue(CueNoPeers) ("Denied", no settle wait)
+  │        web:      no device cue (bridge relays 0x0B 0x01 to browser)
+  │        return — Broadcasting stays false, TX gate never opens, so
+  │        the matching PTTUp is a silent no-op
+  └─ no  → continue                        ← fails open (nil watcher,
+  │                                           probe error, recent RTP)
+  ▼
 [atomic] rt.Broadcasting.Store(true)
   │
   ▼
 rt.WebBridge != nil?  → log "Begin web transmission"; return
   │                     (browser owns audio I/O in web mode)
+  ▼
+rt.Announcer.Cancel()                        ← nil-safe; stops a cue or talk
+  │                                           group clip so it cannot
+  │                                           overlap the beep or reach the
+  │                                           mic (not on the refusal path)
   ▼
 drainPlaybackBuffer(rt)
   │
@@ -1253,6 +1301,33 @@ The constructed `*WebEventSource` is written into `rt.WebEvtSrc` via the
 backend `Sink` callback so `Service.WebEventSource()` can return it to
 HTTP handlers.
 
+#### Web path: link-alert refusal
+
+`CommsService.SendPTTEvent` refuses an isolated web `PTTDown` itself
+(`svc.PTTBlockedNoPeers()`), returning `success=false` with
+`blocked_reason = PTT_BLOCK_REASON_NO_PEERS` and never pushing the event.
+Releases and toggles pass through. The bridge reacts to that reason by
+marking the client TX-blocked (its `TX_AUDIO` frames are dropped until
+PTT up or the next PTT down clears the block) and sending WebSocket
+opcode `0x0B 0x01` (no-peers). It also
+polls `GetLinkAlertsConfig` every 2 s and broadcasts `0x0B 0x02`
+(link restored) to clients when `restored_cues` increases. While no
+client is connected the poll re-baselines `restored_cues` and makes no
+RPC, so a browser that connects later never hears a stale "Rise". In web
+mode the device stays silent; the browser plays both cues.
+
+In web mode that pair, the `SendPTTEvent` `PTTDown` check plus the bridge
+TX block, is the only refusal that keeps audio off the air. The web TX
+path (`StreamAudioTx` → `webaudio.Bridge.InjectTxFrame` →
+`sendToAllPorts`) is not gated by `Broadcasting`, so a refusal made only
+by `beginTransmission` does not stop audio. Two cases reach it: a
+`PTTToggle` that would start TX (only a third-party RPC client sends one;
+the bridge sends `PTTDown` and `PTTUp`), and a `PTTDown` that passed the
+`SendPTTEvent` check but found the node isolated by the time the event
+loop ran `beginTransmission`. Both are refused and counted in
+`ptt_blocked`, but frames the client streams to `StreamAudioTx` are still
+sent.
+
 ### Registry
 
 `internal/comms/control/source.go` exposes a name → factory map:
@@ -1417,11 +1492,20 @@ A selection that changes nothing emits no event. The direction toggles
 - `Announce(channel)` is non-blocking into a depth-1 latest-wins slot —
   a rapid selector spin announces only the final position. `Run` paces
   one frame per 20 ms into `queueLocalAudioFrame`.
-- `queueLocalAudioFrame` (transmit.go) picks one audible stream:
-  (1) the active group's running playback stream, (2) the first running
-  stream, (3) wake the first startable stream and arm the beep re-sleep
-  timer. Sends are non-blocking; a full buffer drops (counted), never
-  wedges the player. 0 allocs/op (`BenchmarkAnnouncerEnqueue`).
+- `Cue(c)` (link alert tones) and `Cancel()` share that slot.
+  `beginTransmission` calls `Cancel` when a press goes on to transmit;
+  a pending request also makes `Run` skip the next frame.
+- `queueLocalAudioFrame` (transmit.go) refuses every frame while
+  `rt.Broadcasting` is set, so no announcement or cue plays into the mic
+  (a talk group selected mid-press is not spoken, during or after the
+  press: `endTransmission` calls `Cancel` before `Broadcasting` clears).
+  `playCue` returns early for the same reason. The start/stop beeps use `queueBeep`, which is not
+  gated, and a refused press plays the Denied cue with `Broadcasting`
+  false. Otherwise it picks one audible stream: (1) the active group's
+  running playback stream, (2) the first running stream, (3) wake the
+  first startable stream and arm the beep re-sleep timer. Sends are
+  non-blocking; a refused or full send drops (counted), never wedges the
+  player. 0 allocs/op (`BenchmarkAnnouncerEnqueue`).
 - The registry listener plays `KindSelected` only and skips `SourceInit`
   — boot is silent. Web mode gets no announcer (browser owns the
   speaker); it consumes `StreamTalkGroupEvents` instead.

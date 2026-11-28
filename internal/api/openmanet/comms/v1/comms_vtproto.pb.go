@@ -43,6 +43,7 @@ func (m *SendPTTEventResponse) CloneVT() *SendPTTEventResponse {
 	}
 	r := new(SendPTTEventResponse)
 	r.Success = m.Success
+	r.BlockedReason = m.BlockedReason
 	if len(m.unknownFields) > 0 {
 		r.unknownFields = make([]byte, len(m.unknownFields))
 		copy(r.unknownFields, m.unknownFields)
@@ -253,6 +254,9 @@ func (this *SendPTTEventResponse) EqualVT(that *SendPTTEventResponse) bool {
 		return false
 	}
 	if this.Success != that.Success {
+		return false
+	}
+	if this.BlockedReason != that.BlockedReason {
 		return false
 	}
 	return string(this.unknownFields) == string(that.unknownFields)
@@ -517,6 +521,11 @@ func (m *SendPTTEventResponse) MarshalToSizedBufferVT(dAtA []byte) (int, error) 
 	if m.unknownFields != nil {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
+	}
+	if m.BlockedReason != 0 {
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.BlockedReason))
+		i--
+		dAtA[i] = 0x10
 	}
 	if m.Success {
 		i--
@@ -995,6 +1004,11 @@ func (m *SendPTTEventResponse) MarshalToSizedBufferVTStrict(dAtA []byte) (int, e
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if m.BlockedReason != 0 {
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(m.BlockedReason))
+		i--
+		dAtA[i] = 0x10
+	}
 	if m.Success {
 		i--
 		if m.Success {
@@ -1426,6 +1440,9 @@ func (m *SendPTTEventResponse) SizeVT() (n int) {
 	if m.Success {
 		n += 2
 	}
+	if m.BlockedReason != 0 {
+		n += 1 + protohelpers.SizeOfVarint(uint64(m.BlockedReason))
+	}
 	n += len(m.unknownFields)
 	return n
 }
@@ -1694,6 +1711,25 @@ func (m *SendPTTEventResponse) UnmarshalVT(dAtA []byte) error {
 				}
 			}
 			m.Success = bool(v != 0)
+		case 2:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field BlockedReason", wireType)
+			}
+			m.BlockedReason = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.BlockedReason |= PTTBlockReason(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -2729,6 +2765,25 @@ func (m *SendPTTEventResponse) UnmarshalVTUnsafe(dAtA []byte) error {
 				}
 			}
 			m.Success = bool(v != 0)
+		case 2:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field BlockedReason", wireType)
+			}
+			m.BlockedReason = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.BlockedReason |= PTTBlockReason(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])

@@ -7,6 +7,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/openmanet/openmanetd/internal/comms/control/alsa"
+	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 	"github.com/openmanet/openmanetd/internal/config"
 )
 
@@ -23,16 +24,20 @@ type startFunc func(ctx context.Context) error
 
 // CommsManager owns the comms lifecycle and serializes enable/disable operations.
 // It implements CommsLifecycle.
-type CommsManager struct {
+type CommsManager struct { //nolint:govet // fieldalignment: mu must sit directly above the fields it guards (.claude/rules/concurrency.md); the pointer-scan-optimal layout would separate them.
 	cfg     *config.Config
 	logger  zerolog.Logger
 	mixer   *alsa.Volume
 	buildFn func() *CommsConfig
 	startFn func(*CommsConfig) startFunc
-	cancel  context.CancelFunc
-	done    chan struct{}
-	mu      sync.Mutex
-	running bool
+
+	// mu serializes Enable/Disable and protects the fields below.
+	// buildCommsConfig reads linkProbe and runs under mu (Enable holds it).
+	mu        sync.Mutex
+	linkProbe LinkProbe
+	cancel    context.CancelFunc
+	done      chan struct{}
+	running   bool
 }
 
 // NewCommsManager creates a new CommsManager. The manager is created at
@@ -54,6 +59,8 @@ func NewCommsManager(cfg *config.Config, logger zerolog.Logger, mixer *alsa.Volu
 }
 
 // buildCommsConfig reads the current configuration and builds a CommsConfig.
+// Enable calls it with m.mu held, which is what makes the linkProbe read
+// safe; it must not take m.mu itself.
 func (m *CommsManager) buildCommsConfig() *CommsConfig {
 	return NewComms(CommsConfig{
 		Log:                      m.logger,
@@ -82,7 +89,37 @@ func (m *CommsManager) buildCommsConfig() *CommsConfig {
 			Log: m.logger.With().Str("subsystem", "alsa-vol").Logger(),
 		},
 		AudioMixerStartup: m.mixerStartup(),
+		LinkProbe:         m.linkProbe,
+		LinkAlerts:        m.linkAlertsSettings(),
 	})
+}
+
+// SetLinkProbe installs the mesh neighbor source for the comms link
+// watcher. It applies from the next Enable; call it before the first one.
+// Until it is called comms runs without a watcher: no PTT block, no
+// restored cue.
+func (m *CommsManager) SetLinkProbe(p LinkProbe) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.linkProbe = p
+}
+
+// linkAlertsSettings returns the live comms.linkAlerts.* settings closure.
+// Like mixerStartup it re-reads the config at every call instead of
+// capturing values here, so a setting persisted mid-run applies to the
+// next PTT press or watcher tick without restarting comms.
+func (m *CommsManager) linkAlertsSettings() func() linkwatch.Settings {
+	cfg := m.cfg
+
+	return func() linkwatch.Settings {
+		return linkwatch.Settings{
+			NoPeersBlock:  cfg.GetCommsLinkAlertsNoPeersBlock(),
+			RestoredTone:  cfg.GetCommsLinkAlertsRestoredTone(),
+			RestoredAfter: cfg.GetCommsLinkAlertsRestoredAfter(),
+			PeerTimeout:   cfg.GetCommsLinkAlertsPeerTimeout(),
+		}
+	}
 }
 
 // mixerStartupUpdate translates persisted comms.audio values into an

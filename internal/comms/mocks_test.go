@@ -6,8 +6,10 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/openmanet/openmanetd/internal/comms/control"
+	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 )
 
 // ─── mockStream ───────────────────────────────────────────────────────────────
@@ -293,3 +295,107 @@ func (m *mockRTPSender) Send(payload []byte) error {
 
 	return nil
 }
+
+// ─── fakeLinkProbe ───────────────────────────────────────────────────────────
+
+// fakeLinkProbe backs a LinkProbe. Counts returns the configured neighbor
+// count; Refresh counts refresh requests.
+type fakeLinkProbe struct {
+	mu        sync.Mutex // protects the fields below
+	neighbors int
+	refreshes int
+}
+
+func (p *fakeLinkProbe) counts(_ time.Duration) (linkwatch.Counts, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return linkwatch.Counts{Neighbors: p.neighbors, Reachable: p.neighbors}, nil
+}
+
+func (p *fakeLinkProbe) refresh() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.refreshes++
+}
+
+func (p *fakeLinkProbe) getRefreshes() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.refreshes
+}
+
+func (p *fakeLinkProbe) setNeighbors(n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.neighbors = n
+}
+
+func (p *fakeLinkProbe) linkProbe() LinkProbe {
+	return LinkProbe{Counts: p.counts, Refresh: p.refresh}
+}
+
+// ─── fakeLinkClock ───────────────────────────────────────────────────────────
+
+// fakeLinkClock is the linkNow seam: a settable clock for the link watcher.
+type fakeLinkClock struct {
+	mu sync.Mutex // protects t
+	t  time.Time
+}
+
+func newFakeLinkClock() *fakeLinkClock {
+	return &fakeLinkClock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
+}
+
+func (c *fakeLinkClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.t
+}
+
+func (c *fakeLinkClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.t = c.t.Add(d)
+}
+
+// ─── fakeGatedEnqueue ────────────────────────────────────────────────────────
+
+// fakeGatedEnqueue is an announcer enqueue that parks the player inside every
+// call until the test releases it, so a test can act while a frame is in
+// flight.
+type fakeGatedEnqueue struct {
+	entered chan []int16  // unbuffered: one send per enqueue call
+	release chan struct{} // unbuffered: one receive lets one call return
+	stop    chan struct{} // closed by close; unblocks every later call
+}
+
+func newFakeGatedEnqueue() *fakeGatedEnqueue {
+	return &fakeGatedEnqueue{
+		entered: make(chan []int16),
+		release: make(chan struct{}),
+		stop:    make(chan struct{}),
+	}
+}
+
+func (g *fakeGatedEnqueue) enqueue(f []int16) bool {
+	select {
+	case g.entered <- f:
+	case <-g.stop:
+		return false
+	}
+
+	select {
+	case <-g.release:
+		return true
+	case <-g.stop:
+		return false
+	}
+}
+
+func (g *fakeGatedEnqueue) close() { close(g.stop) }

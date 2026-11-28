@@ -96,6 +96,7 @@ func NewFrontendServer(ctx context.Context, cfg *config.Config, staticFS fs.FS, 
 
 	// Start the audio RX loop (receives from openmanetd, broadcasts to WS clients).
 	b.StartAudioRXLoop(ctx)
+	b.StartLinkCueLoop(ctx)
 
 	log := logger.GetLogger("frontend.server")
 

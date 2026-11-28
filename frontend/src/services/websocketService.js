@@ -38,18 +38,20 @@ let onStatusChange = null; // (status: 'connected'|'connecting'|'disconnected') 
 let onRxAudio = null;      // (ch, srcIP, opusData) => void
 let onError = null;        // (msg) => void
 let onLog = null;          // (msg, cls) => void
+let onLinkCue = null;      // (cue) => void
 
 // -----------------------------------------------------------------------------
-// setCallbacks({ statusChange, rxAudio, error, log })
+// setCallbacks({ statusChange, rxAudio, error, log, linkCue })
 // -----------------------------------------------------------------------------
 // Registers callback functions.  Must be called before connect().
 // All callbacks are optional — if not provided, the corresponding events are
 // silently ignored.
-export function setCallbacks({ statusChange, rxAudio, error, log }) {
+export function setCallbacks({ statusChange, rxAudio, error, log, linkCue }) {
   onStatusChange = statusChange || null;
   onRxAudio = rxAudio || null;
   onError = error || null;
   onLog = log || null;
+  onLinkCue = linkCue || null;
 }
 
 // -----------------------------------------------------------------------------
@@ -113,6 +115,9 @@ export function connect() {
       const opusData = v.slice(12);
 
       if (onRxAudio) onRxAudio(ch, srcIP, opusData);
+    } else if (v[0] === MSG_TYPE.LINK_CUE && v.length >= 2) {
+      // [0x0B][cue]: mesh link alert, see LINK_CUE in constants.js.
+      if (onLinkCue) onLinkCue(v[1]);
     }
   };
 }

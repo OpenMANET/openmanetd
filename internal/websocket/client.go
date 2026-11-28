@@ -39,6 +39,7 @@ type Client struct {
 	mu         sync.RWMutex
 	rxEnabled  [MaxChannels]bool
 	txEnabled  [MaxChannels]bool
+	txBlocked  bool
 }
 
 // NewClient creates a new Client bound to the given hub and connection.
@@ -84,6 +85,22 @@ func (c *Client) SetTX(channel byte, on bool) {
 	c.mu.Lock()
 	c.txEnabled[channel] = on
 	c.mu.Unlock()
+}
+
+// SetTXBlocked sets whether this client's TX audio is dropped (a refused PTT
+// press stays blocked until release).
+func (c *Client) SetTXBlocked(on bool) {
+	c.mu.Lock()
+	c.txBlocked = on
+	c.mu.Unlock()
+}
+
+// TXBlocked reports whether this client's TX audio is being dropped.
+func (c *Client) TXBlocked() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.txBlocked
 }
 
 // SetAllRX sets all channel RX states.

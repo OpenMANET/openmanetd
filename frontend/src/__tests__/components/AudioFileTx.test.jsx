@@ -2,6 +2,7 @@
 // AudioFileTx.test.jsx — Tests for audio file TX panel component
 // =============================================================================
 
+import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, cleanup } from '@testing-library/react';
 
@@ -180,6 +181,21 @@ describe('TestAudioFileTxPlay', () => {
     expect(onPttSet).toHaveBeenCalledWith(false);
     expect(screen.getByText('PLAY').disabled).toBe(false);
   });
+
+  it('ref.stop() ends playback through the STOP path', async () => {
+    const onPttSet = vi.fn();
+    const ref = React.createRef();
+    startPlayback.mockReturnValue(vi.fn());
+    await loadFileAndReady({ onPttSet, ref });
+
+    fireEvent.click(screen.getByText('PLAY'));
+    act(() => { ref.current.stop(); });
+
+    expect(stopPlayback).toHaveBeenCalled();
+    expect(onPttSet).toHaveBeenLastCalledWith(false);
+    expect(screen.getByText('PLAY').disabled).toBe(false);
+    expect(screen.getByText('STOP').disabled).toBe(true);
+  });
 });
 
 describe('TestAudioFileTxLoop', () => {
@@ -229,5 +245,96 @@ describe('TestAudioFileTxTimerCleanup', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('TestAudioFileTxUnmount', () => {
+  async function startPlaying(onPttSet) {
+    getAudioContext.mockReturnValue({});
+    getEncoder.mockReturnValue({ state: 'configured' });
+    startPlayback.mockReturnValue(vi.fn());
+    loadFile.mockResolvedValue({
+      audioBuffer: { duration: 3.0, sampleRate: 48000 },
+      name: 'clip.wav',
+      duration: 3.0,
+      sampleRate: 48000,
+    });
+    const result = renderPanel({ onPttSet });
+    await act(async () => {
+      fireEvent.change(document.querySelector('input[type="file"]'), {
+        target: { files: [new File(['audio'], 'clip.wav', { type: 'audio/wav' })] },
+      });
+    });
+    fireEvent.click(screen.getByText('PLAY'));
+    return result;
+  }
+
+  it('stops playback and releases PTT when unmounted mid-transmission', async () => {
+    vi.useFakeTimers();
+    try {
+      isPlaying.mockReturnValue(true);
+      const onPttSet = vi.fn();
+      const { unmount } = await startPlaying(onPttSet);
+      onPttSet.mockClear();
+      stopPlayback.mockClear();
+
+      unmount();
+
+      expect(stopPlayback).toHaveBeenCalledTimes(1);
+      expect(onPttSet).toHaveBeenCalledWith(false);
+    } finally {
+      isPlaying.mockReturnValue(false);
+      vi.useRealTimers();
+    }
+  });
+
+  // A non-looping file that runs out stops reporting isPlaying() before the
+  // 100 ms completion poll releases PTT.
+  it('releases PTT when unmounted after the file ended but before the poll ran', async () => {
+    vi.useFakeTimers();
+    try {
+      isPlaying.mockReturnValue(true);
+      const onPttSet = vi.fn();
+      const { unmount } = await startPlaying(onPttSet);
+      onPttSet.mockClear();
+      isPlaying.mockReturnValue(false);
+
+      unmount();
+
+      expect(onPttSet.mock.calls).toEqual([[false]]);
+    } finally {
+      isPlaying.mockReturnValue(false);
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not release PTT again when the poll already ended the file TX', async () => {
+    vi.useFakeTimers();
+    try {
+      isPlaying.mockReturnValue(true);
+      const onPttSet = vi.fn();
+      const { unmount } = await startPlaying(onPttSet);
+      onPttSet.mockClear();
+      isPlaying.mockReturnValue(false);
+      act(() => { vi.advanceTimersByTime(100); });
+
+      unmount();
+
+      expect(onPttSet.mock.calls).toEqual([[false]]);
+    } finally {
+      isPlaying.mockReturnValue(false);
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves PTT alone when unmounted with nothing playing', () => {
+    isPlaying.mockReturnValue(false);
+    const onPttSet = vi.fn();
+    const { unmount } = renderPanel({ onPttSet });
+
+    unmount();
+
+    expect(stopPlayback).not.toHaveBeenCalled();
+    expect(onPttSet).not.toHaveBeenCalled();
   });
 });

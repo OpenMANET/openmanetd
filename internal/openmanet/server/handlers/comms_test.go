@@ -6,16 +6,21 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	commsv1 "github.com/openmanet/openmanetd/internal/api/openmanet/comms/v1"
+	"github.com/openmanet/openmanetd/internal/comms"
+	"github.com/openmanet/openmanetd/internal/comms/control"
 	"github.com/openmanet/openmanetd/internal/comms/control/alsa"
+	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 	"github.com/openmanet/openmanetd/internal/config"
 	"github.com/openmanet/openmanetd/internal/openmanet/server/handlers"
 	"github.com/rs/zerolog"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -701,4 +706,239 @@ func TestUpdateAudioMixer_MuteNotInAPI_AGCPersisted(t *testing.T) {
 	data, rErr := os.ReadFile(cfg.GetConfigFilePath())
 	require.NoError(t, rErr)
 	assert.Contains(t, string(data), "agc: false")
+}
+
+// ── GetLinkAlertsConfig / UpdateLinkAlertsConfig / PTT refusal ───────────────
+
+// linkService builds a live comms.Service whose watcher probe reports no
+// neighbours (isolated once stepped) or one neighbour (connected).
+func linkService(t *testing.T, neighbors int) (*comms.Service, *linkwatch.Watcher) {
+	t.Helper()
+
+	settings := func() linkwatch.Settings {
+		return linkwatch.Settings{NoPeersBlock: true, RestoredTone: true, RestoredAfter: 3 * time.Minute}
+	}
+
+	w := linkwatch.New(zerolog.Nop(), linkwatch.Deps{
+		Probe: func(time.Duration) (linkwatch.Counts, error) {
+			return linkwatch.Counts{Neighbors: neighbors, Reachable: neighbors}, nil
+		},
+		Settings: settings,
+	})
+	require.NotNil(t, w)
+
+	return &comms.Service{
+		Cfg: &comms.CommsConfig{LinkAlerts: settings},
+		Rt:  &comms.CommsRuntime{Link: w, WebEvtSrc: control.NewWebEventSource(zerolog.Nop())},
+	}, w
+}
+
+func TestGetLinkAlertsConfig_Defaults(t *testing.T) {
+	svc := &handlers.CommsService{Cfg: setupCommsTestConfig(t, "comms:\n  enable: true\n"), Log: zerolog.Nop()}
+
+	resp, err := svc.GetLinkAlertsConfig(context.Background(), &commsv1.GetLinkAlertsConfigRequest{})
+	require.NoError(t, err)
+	assert.True(t, resp.GetConfig().GetNoPeersBlockEnabled())
+	assert.True(t, resp.GetConfig().GetRestoredToneEnabled())
+	assert.Equal(t, 180*time.Second, resp.GetConfig().GetRestoredAfter().AsDuration())
+	assert.Equal(t, 10*time.Second, resp.GetPeerTimeout().AsDuration(), "default peer timeout")
+	assert.Equal(t, commsv1.LinkStatus_LINK_STATUS_UNSPECIFIED, resp.GetLink().GetStatus())
+	assert.Nil(t, resp.GetLink().GetIsolatedSince())
+	assert.Nil(t, resp.GetLink().GetIsolatedFor())
+	assert.Nil(t, resp.GetLink().GetLastOutage())
+	assert.False(t, resp.GetAlertsSuppressed())
+}
+
+func TestGetLinkAlertsConfig_ROIPSuppressed(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string // YAML scalar for comms.controlSource
+		want bool
+	}{
+		{name: "roip", src: "roip", want: true},
+		{name: "upper case roip", src: "ROIP", want: true},
+		{name: "padded upper case roip", src: `" ROIP "`, want: true},
+		{name: "web", src: "web", want: false},
+		{name: "openvlm", src: "openvlm", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := &handlers.CommsService{
+				Cfg: setupCommsTestConfig(t, "comms:\n  enable: true\n  controlSource: "+tt.src+"\n"),
+				Log: zerolog.Nop(),
+			}
+
+			resp, err := svc.GetLinkAlertsConfig(context.Background(), &commsv1.GetLinkAlertsConfigRequest{})
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, resp.GetAlertsSuppressed())
+		})
+	}
+}
+
+func TestGetLinkAlertsConfig_MapsLiveLinkState(t *testing.T) {
+	live, w := linkService(t, 0)
+	w.Step()
+
+	svc := &handlers.CommsService{
+		Cfg:     setupCommsTestConfig(t, "comms:\n  enable: true\n"),
+		Log:     zerolog.Nop(),
+		Service: func() *comms.Service { return live },
+	}
+
+	resp, err := svc.GetLinkAlertsConfig(context.Background(), &commsv1.GetLinkAlertsConfigRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, commsv1.LinkStatus_LINK_STATUS_ISOLATED, resp.GetLink().GetStatus())
+	assert.NotNil(t, resp.GetLink().GetIsolatedSince())
+	assert.Equal(t, int32(0), resp.GetLink().GetReachableNodes())
+}
+
+func TestGetLinkAlertsConfig_IsolatedForOnlyWhileIsolated(t *testing.T) {
+	fake := newFakeLinkProbe()
+	settings := func() linkwatch.Settings { return linkwatch.Settings{NoPeersBlock: true, RestoredTone: true} }
+
+	w := linkwatch.New(zerolog.Nop(), linkwatch.Deps{Probe: fake.probe, Settings: settings, Now: fake.now})
+	require.NotNil(t, w)
+
+	live := &comms.Service{Cfg: &comms.CommsConfig{LinkAlerts: settings}, Rt: &comms.CommsRuntime{Link: w}}
+	svc := &handlers.CommsService{
+		Cfg:     setupCommsTestConfig(t, "comms:\n  enable: true\n"),
+		Log:     zerolog.Nop(),
+		Service: func() *comms.Service { return live },
+	}
+
+	get := func() *commsv1.LinkState {
+		t.Helper()
+
+		resp, err := svc.GetLinkAlertsConfig(context.Background(), &commsv1.GetLinkAlertsConfigRequest{})
+		require.NoError(t, err)
+
+		return resp.GetLink()
+	}
+
+	fake.advance(2 * time.Second)
+	w.Step()
+	fake.advance(40 * time.Second)
+
+	link := get()
+	require.Equal(t, commsv1.LinkStatus_LINK_STATUS_ISOLATED, link.GetStatus())
+	require.NotNil(t, link.GetIsolatedFor(), "isolated: isolated_for is set")
+	assert.Equal(t, 42*time.Second, link.GetIsolatedFor().AsDuration())
+
+	fake.setNeighbors(1)
+	w.Step()
+
+	link = get()
+	require.Equal(t, commsv1.LinkStatus_LINK_STATUS_CONNECTED, link.GetStatus())
+	assert.Nil(t, link.GetIsolatedFor(), "connected: isolated_for is unset")
+}
+
+func TestUpdateLinkAlertsConfig_PersistsPartialWithoutRestart(t *testing.T) {
+	cfg := setupCommsTestConfig(t, "comms:\n  enable: true\n")
+	mgr := &fakeCommsManager{}
+	svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop(), CommsManager: mgr}
+
+	resp, err := svc.UpdateLinkAlertsConfig(context.Background(), &commsv1.UpdateLinkAlertsConfigRequest{
+		RestoredAfter: durationpb.New(300 * time.Second),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 300*time.Second, resp.GetConfig().GetRestoredAfter().AsDuration())
+	assert.True(t, resp.GetConfig().GetNoPeersBlockEnabled())
+	assert.Equal(t, 0, mgr.getEnableCalls())
+	assert.Equal(t, 0, mgr.getDisableCalls())
+	assert.Equal(t, 300*time.Second, cfg.GetCommsLinkAlertsRestoredAfter())
+}
+
+func TestUpdateLinkAlertsConfig_PersistFailure_Internal(t *testing.T) {
+	svc := &handlers.CommsService{Cfg: config.NewWithoutWatch(viper.New()), Log: zerolog.Nop()}
+
+	off := false
+	_, err := svc.UpdateLinkAlertsConfig(context.Background(), &commsv1.UpdateLinkAlertsConfigRequest{
+		NoPeersBlockEnabled: &off,
+	})
+	require.Error(t, err)
+
+	var connectErr *connect.Error
+	require.ErrorAs(t, err, &connectErr)
+	assert.Equal(t, connect.CodeInternal, connectErr.Code())
+	assert.Equal(t, "failed to persist link alerts config", connectErr.Message(), "client sees a generic message")
+}
+
+// pttEvents returns a non-blocking drain of the web event channel.
+func pttEvents(t *testing.T, svc *comms.Service) func() (control.PTTEvent, bool) {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	ch := svc.WebEventSource().Events(ctx)
+
+	return func() (control.PTTEvent, bool) {
+		select {
+		case ev := <-ch:
+			return ev, true
+		default:
+			return 0, false
+		}
+	}
+}
+
+func TestSendPTTEvent_RefusedWhenIsolated(t *testing.T) {
+	live, w := linkService(t, 0)
+	next := pttEvents(t, live)
+	svc := &handlers.CommsService{Cfg: &config.Config{}, Log: zerolog.Nop(), Service: func() *comms.Service { return live }}
+
+	resp, err := svc.SendPTTEvent(context.Background(), &commsv1.SendPTTEventRequest{Event: 0})
+	require.NoError(t, err)
+	assert.False(t, resp.GetSuccess())
+	assert.Equal(t, commsv1.PTTBlockReason_PTT_BLOCK_REASON_NO_PEERS, resp.GetBlockedReason())
+
+	_, got := next()
+	assert.False(t, got, "refused press must not be pushed")
+
+	var snap linkwatch.Snapshot
+	w.Snapshot(&snap)
+	assert.Equal(t, int64(1), snap.PTTBlocked)
+}
+
+func TestSendPTTEvent_AllowedWhenConnected(t *testing.T) {
+	live, _ := linkService(t, 2)
+	next := pttEvents(t, live)
+	svc := &handlers.CommsService{Cfg: &config.Config{}, Log: zerolog.Nop(), Service: func() *comms.Service { return live }}
+
+	resp, err := svc.SendPTTEvent(context.Background(), &commsv1.SendPTTEventRequest{Event: 0})
+	require.NoError(t, err)
+	assert.True(t, resp.GetSuccess())
+
+	ev, got := next()
+	require.True(t, got)
+	assert.Equal(t, control.PTTDown, ev)
+}
+
+func TestSendPTTEvent_ReleaseNeverRefused(t *testing.T) {
+	live, _ := linkService(t, 0)
+	next := pttEvents(t, live)
+	svc := &handlers.CommsService{Cfg: &config.Config{}, Log: zerolog.Nop(), Service: func() *comms.Service { return live }}
+
+	resp, err := svc.SendPTTEvent(context.Background(), &commsv1.SendPTTEventRequest{Event: 1})
+	require.NoError(t, err)
+	assert.True(t, resp.GetSuccess())
+
+	ev, got := next()
+	require.True(t, got)
+	assert.Equal(t, control.PTTUp, ev)
+}
+
+func TestSendPTTEvent_ToggleNotRefusedWhenIsolated(t *testing.T) {
+	live, _ := linkService(t, 0)
+	next := pttEvents(t, live)
+	svc := &handlers.CommsService{Cfg: &config.Config{}, Log: zerolog.Nop(), Service: func() *comms.Service { return live }}
+
+	resp, err := svc.SendPTTEvent(context.Background(), &commsv1.SendPTTEventRequest{Event: 2})
+	require.NoError(t, err)
+	assert.True(t, resp.GetSuccess())
+
+	ev, got := next()
+	require.True(t, got)
+	assert.Equal(t, control.PTTToggle, ev)
 }

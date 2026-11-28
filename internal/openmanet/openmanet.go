@@ -52,6 +52,19 @@ func Start(staticFS fs.FS) {
 	banner.Print()
 	applyRuntimeTuning(cfg, log)
 
+	// Built before comms: the link watcher reads this cache, and Start runs
+	// one synchronous refresh so the cache is warm before the first Enable.
+	// BatctlSnapshotter owns one background goroutine that refreshes the
+	// outputs of batctl oj / nj / mj / gwj plus /tmp/bat-hosts every 5s.
+	// Every RPC handler that used to fork batctl per-request now reads from
+	// the shared cache via the snapshotter's typed accessors.
+	batctlSnapshotter := handlers.NewBatctlSnapshotter(
+		logger.GetLogger("batctl-snapshot"),
+		cfg.GetAlfredBatInterface(),
+		handlers.DefaultBatctlSnapshotInterval,
+	)
+	batctlSnapshotter.Start(ctx)
+
 	// Create Comms manager (always, so the API handler can use it even if comms is currently disabled)
 	mixerVol := &alsa.Volume{
 		Log: logger.GetLogger("alsa-mixer"),
@@ -62,6 +75,8 @@ func Start(staticFS fs.FS) {
 		),
 	}
 	commsManager := comms.NewCommsManager(cfg, logger.GetLogger("comms"), mixerVol)
+	// The probe must be set before the first Enable, or that run has no watcher.
+	commsManager.SetLinkProbe(newLinkProbe(batctlSnapshotter))
 
 	if board.CommsSupported() && cfg.GetCommsEnable() {
 		if err := commsManager.Enable(); err != nil {
@@ -128,6 +143,11 @@ func Start(staticFS fs.FS) {
 		log.Error().Err(err).Msg("Error clearing batman-adv hosts file on startup")
 	}
 
+	// The snapshotter's first refresh ran before the clear above, so its
+	// cache holds the stale hosts file. Ask for a fresh one now instead of
+	// waiting for the next tick.
+	batctlSnapshotter.RequestRefresh()
+
 	// Create BLOS manager (always, so the API handler can use it even if BLOS is currently disabled)
 	blosManager := blos.NewBLOSManager(cfg, logger.GetLogger("blos"))
 
@@ -162,17 +182,6 @@ func Start(staticFS fs.FS) {
 	// the worker goroutine is only started when the config flag is true,
 	// so a disabled deployment pays nothing beyond the adapter structs.
 	startInstrumentationWorker(ctx, cfg, blosManager, sysupgradeMgr, mixerVol, wifiProvider, log)
-
-	// BatctlSnapshotter owns one background goroutine that refreshes the
-	// outputs of batctl oj / nj / mj / gwj plus /tmp/bat-hosts every 5s.
-	// Every RPC handler that used to fork batctl per-request now reads
-	// from the shared cache via the snapshotter's typed accessors.
-	batctlSnapshotter := handlers.NewBatctlSnapshotter(
-		logger.GetLogger("batctl-snapshot"),
-		cfg.GetAlfredBatInterface(),
-		handlers.DefaultBatctlSnapshotInterval,
-	)
-	batctlSnapshotter.Start(ctx)
 
 	// SystemSnapshotter refreshes /proc/uptime, /proc/meminfo,
 	// /proc/loadavg, /overlay, and service PID files every 2s. Each

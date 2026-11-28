@@ -96,7 +96,7 @@ type PortChannel struct { //nolint:govet // fieldalignment: playbackMu must sit 
 	RTCPSend          *rtp.SwappableSender
 	Receiver          *rtp.SwappableReceiver
 	Jitter            *rtp.JitterBuffer
-	PlaybackBuffer    chan []int16
+	PlaybackBuffer    chan []int16 // set once, with Receiver (buildSinglePortChannel); read lock-free
 	cfg               McastPortConfig
 	RxGate            control.HalfDuplexGate
 	ConsecutivePLC    int

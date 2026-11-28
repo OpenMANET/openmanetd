@@ -1,9 +1,11 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -287,6 +289,102 @@ func setCommsAudio(doc *yaml.Node, speakerVolume, micVolume *int, agc *bool) err
 
 	if agc != nil {
 		setScalarWithTag(audioMapping, "agc", fmt.Sprintf("%t", *agc), "!!bool")
+	}
+
+	return nil
+}
+
+// PersistCommsLinkAlerts updates the provided comms.linkAlerts.* values in
+// the YAML config file and refreshes the in-memory config state. Nil fields
+// are not written. restoredAfter is stored as whole seconds. It preserves
+// comments and key ordering by operating on the yaml.Node tree.
+func (c *Config) PersistCommsLinkAlerts(noPeersBlock, restoredTone *bool, restoredAfter *time.Duration) error {
+	c.persistMu.Lock()
+	defer c.persistMu.Unlock()
+
+	// Normalize once so the file always equals the effective value: round to
+	// whole seconds, then clamp to the supported range.
+	if restoredAfter != nil {
+		norm := clampDuration(restoredAfter.Round(time.Second),
+			CommsLinkAlertsRestoredAfterMin, CommsLinkAlertsRestoredAfterMax)
+		restoredAfter = &norm
+	}
+
+	filePath := c.v.ConfigFileUsed()
+	if filePath == "" {
+		return errors.New("no config file path configured")
+	}
+
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return fmt.Errorf("reading config file: %w", err)
+	}
+
+	var doc yaml.Node
+
+	err = yaml.Unmarshal(data, &doc)
+	if err != nil {
+		return fmt.Errorf("parsing config file: %w", err)
+	}
+
+	if err = setCommsLinkAlerts(&doc, noPeersBlock, restoredTone, restoredAfter); err != nil {
+		return fmt.Errorf("updating comms.linkAlerts config: %w", err)
+	}
+
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return fmt.Errorf("marshaling config: %w", err)
+	}
+
+	//nolint:gosec // config file permissions match the original file
+	err = os.WriteFile(filePath, out, 0644)
+	if err != nil {
+		return fmt.Errorf("writing config file: %w", err)
+	}
+
+	// Update in-memory state immediately without waiting for fsnotify.
+	if noPeersBlock != nil {
+		c.v.Set("comms.linkAlerts.noPeersBlock", *noPeersBlock)
+	}
+
+	if restoredTone != nil {
+		c.v.Set("comms.linkAlerts.restoredTone", *restoredTone)
+	}
+
+	if restoredAfter != nil {
+		c.v.Set("comms.linkAlerts.restoredAfterSeconds", int(restoredAfter.Seconds()))
+	}
+
+	c.reload()
+
+	return nil
+}
+
+// setCommsLinkAlerts finds or creates the comms.linkAlerts mapping in the
+// YAML document node tree and sets the provided values.
+func setCommsLinkAlerts(doc *yaml.Node, noPeersBlock, restoredTone *bool, restoredAfter *time.Duration) error {
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
+		return errors.New("unexpected YAML structure: expected document node")
+	}
+
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return errors.New("unexpected YAML structure: expected mapping node at root")
+	}
+
+	commsMapping := findOrCreateMapping(root, "comms")
+	alertsMapping := findOrCreateMapping(commsMapping, "linkAlerts")
+
+	if noPeersBlock != nil {
+		setScalarWithTag(alertsMapping, "noPeersBlock", fmt.Sprintf("%t", *noPeersBlock), "!!bool")
+	}
+
+	if restoredTone != nil {
+		setScalarWithTag(alertsMapping, "restoredTone", fmt.Sprintf("%t", *restoredTone), "!!bool")
+	}
+
+	if restoredAfter != nil {
+		setScalarWithTag(alertsMapping, "restoredAfterSeconds", strconv.Itoa(int(restoredAfter.Seconds())), "!!int")
 	}
 
 	return nil

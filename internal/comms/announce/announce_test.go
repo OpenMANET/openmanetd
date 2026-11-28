@@ -71,8 +71,8 @@ func TestPlayer_LatestWins(t *testing.T) {
 	p.Announce(4)
 
 	select {
-	case ch := <-p.req:
-		assert.Equal(t, 4, ch, "later request replaces pending one")
+	case r := <-p.req:
+		assert.Equal(t, 4, r.clip, "later request replaces pending one")
 	default:
 		t.Fatal("request slot empty")
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/openmanet/openmanetd/internal/comms/control/alsa"
+	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 	"github.com/openmanet/openmanetd/internal/config"
 	"github.com/rs/zerolog"
 	"github.com/spf13/viper"
@@ -372,4 +373,56 @@ func TestBuildCommsConfig_MixerStartupWiring_PicksUpLateConfig(t *testing.T) {
 	u = mixerStartupUpdate(cfg)
 	require.NotNil(t, u.SpeakerPct)
 	assert.Equal(t, 80, *u.SpeakerPct)
+}
+
+func TestCommsManager_BuildConfigCarriesLinkProbeAndLiveSettings(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.yml")
+
+	yml := "comms:\n  enable: true\n  linkAlerts:\n    noPeersBlock: false\n    restoredAfterSeconds: 300\n"
+	require.NoError(t, os.WriteFile(cfgPath, []byte(yml), 0644))
+
+	v := viper.New()
+	v.SetConfigFile(cfgPath)
+	require.NoError(t, v.ReadInConfig())
+
+	cfg := config.NewWithoutWatch(v)
+	m := NewCommsManager(cfg, zerolog.Nop(), nil)
+
+	assert.Nil(t, m.buildFn().LinkProbe.Counts, "no probe until SetLinkProbe, so comms starts without a watcher")
+
+	var refreshes atomic.Int32
+
+	m.SetLinkProbe(LinkProbe{
+		Counts: func(time.Duration) (linkwatch.Counts, error) {
+			return linkwatch.Counts{Neighbors: 4, Reachable: 9}, nil
+		},
+		Refresh: func() { refreshes.Add(1) },
+	})
+
+	cc := m.buildFn()
+
+	require.NotNil(t, cc.LinkProbe.Counts)
+	require.NotNil(t, cc.LinkProbe.Refresh)
+
+	got, err := cc.LinkProbe.Counts(time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, linkwatch.Counts{Neighbors: 4, Reachable: 9}, got, "the probe passed to SetLinkProbe")
+
+	cc.LinkProbe.Refresh()
+	assert.Equal(t, int32(1), refreshes.Load())
+
+	require.NotNil(t, cc.LinkAlerts)
+	assert.Equal(t, linkwatch.Settings{
+		NoPeersBlock:  false,
+		RestoredTone:  true,
+		RestoredAfter: 300 * time.Second,
+		PeerTimeout:   10 * time.Second,
+	}, cc.LinkAlerts())
+
+	block := true
+	require.NoError(t, cfg.PersistCommsLinkAlerts(&block, nil, nil))
+
+	assert.True(t, cc.LinkAlerts().NoPeersBlock,
+		"the closure re-reads config at every call, so a persisted change applies without rebuilding")
 }
