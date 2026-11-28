@@ -119,4 +119,20 @@ describe('TestLinkAlertsApi', () => {
     });
     expect(await api.updateLinkAlerts({ noPeersBlock: false })).toBeNull();
   });
+
+  // A write that never answers would otherwise hold that setting's queue.
+  it('bounds an update with a timeout', async () => {
+    let timeoutMs;
+    const api = await load({
+      updateLinkAlertsConfig(req, context) {
+        timeoutMs = context.timeoutMs();
+        return { config: { noPeersBlockEnabled: true, restoredToneEnabled: true, restoredAfter: { seconds: 180n } } };
+      },
+    });
+
+    await api.updateLinkAlerts({ noPeersBlock: true });
+
+    expect(timeoutMs).toBeGreaterThan(0);
+    expect(timeoutMs).toBeLessThanOrEqual(10000);
+  });
 });
