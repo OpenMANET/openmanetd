@@ -143,10 +143,10 @@ func (s *BatctlSnapshotter) RequestRefresh() {
 }
 
 // LinkCounts counts fresh batctl neighbour rows and fresh best originators.
-// A row is fresh when its last_seen plus the age of the cache itself is at
-// most maxAge, so a stalled refresh cannot keep a dead link looking alive.
-// The cache is stamped just before the originator and neighbour fetches, so
-// its age measures the link data, not the slower vis and gateway fetches.
+// A row is fresh when its last_seen plus the age of its table is at most
+// maxAge, so a stalled refresh cannot keep a dead link looking alive. Each
+// table is aged from the completion of its own fetch, so neither the slower
+// vis and gateway fetches nor the other link fetch inflate it.
 //
 // It never returns 0, 0, nil when it cannot know the answer: it returns
 // ErrBatctlSnapshotNotReady before the first refresh, the neighbour fetch

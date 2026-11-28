@@ -265,9 +265,10 @@ func (cfg *CommsConfig) blockedNoPeers(rt *CommsRuntime) bool {
 	return cfg.linkSettings().NoPeersBlock && rt.Link.IsolatedNow()
 }
 
-// webAudioBlocked reports whether browser audio must be dropped: the no-peers
-// block is on and no peer is heard. Asked once per frame, so it does not
-// request a cache refresh.
+// webAudioBlocked reports whether the no-peers block applies to browser audio:
+// the block is on and no peer is heard. The caller only asks while no
+// transmission is open. Asked once per frame, so it does not request a cache
+// refresh.
 func (cfg *CommsConfig) webAudioBlocked(rt *CommsRuntime) bool {
 	return cfg.linkSettings().NoPeersBlock && rt.Link.Isolated()
 }
