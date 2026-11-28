@@ -205,8 +205,22 @@ func (c *Client) WritePump() {
 	}
 }
 
-// Send queues a message for writing to the client's WebSocket connection.
+// Send queues data for the client without blocking. It is safe to call from any
+// goroutine, including after the hub has removed the client: a client that
+// belongs to a hub is sent to through Hub.SendTo.
 func (c *Client) Send(data []byte) {
+	if c.hub != nil {
+		c.hub.SendTo(c, data)
+
+		return
+	}
+
+	c.trySend(data)
+}
+
+// trySend queues data, dropping it when the buffer is full. The caller must know
+// that c.send cannot be closed concurrently.
+func (c *Client) trySend(data []byte) {
 	select {
 	case c.send <- data:
 	default:

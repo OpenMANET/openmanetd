@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect"
+	gorillaws "github.com/gorilla/websocket"
 	commsv1 "github.com/openmanet/openmanetd/internal/api/openmanet/comms/v1"
 	"github.com/openmanet/openmanetd/internal/api/openmanet/comms/v1/commsv1connect"
 	"github.com/openmanet/openmanetd/internal/websocket"
@@ -27,10 +29,12 @@ type mockCommsClient struct {
 	pttCalls             []int32
 	statusResp           *commsv1.GetCommsStatusResponse
 	pttResp              *commsv1.SendPTTEventResponse
-	linkResp             *commsv1.GetLinkAlertsConfigResponse
-	linkErr              error
-	linkCalls            int
-	txOpens              int
+	// pttHook runs inside SendPTTEvent, while the RPC is in flight.
+	pttHook   func()
+	linkResp  *commsv1.GetLinkAlertsConfigResponse
+	linkErr   error
+	linkCalls int
+	txOpens   int
 	// linkBlock makes GetLinkAlertsConfig block until its ctx is done, as a
 	// wedged daemon would, and return ctx.Err().
 	linkBlock bool
@@ -119,6 +123,10 @@ func (m *mockCommsClient) StreamTalkGroupEvents(_ context.Context, _ *emptypb.Em
 
 func (m *mockCommsClient) SendPTTEvent(_ context.Context, req *commsv1.SendPTTEventRequest) (*commsv1.SendPTTEventResponse, error) {
 	m.pttCalls = append(m.pttCalls, req.Event)
+
+	if m.pttHook != nil {
+		m.pttHook()
+	}
 
 	if m.pttResp != nil {
 		return m.pttResp, nil
@@ -651,4 +659,59 @@ func TestBridge_LinkCueTick(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The refusal cue is sent from the client's read goroutine once the press RPC
+// returns; the hub may have closed the client's send channel meanwhile.
+func TestBridge_PTTRefusalAfterEvictionDoesNotPanic(t *testing.T) {
+	hub := websocket.NewHub(nil)
+	ctx, shutdown := context.WithCancel(context.Background())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		hub.Run(ctx)
+	}()
+
+	t.Cleanup(func() {
+		shutdown()
+		<-done
+	})
+
+	conns := make(chan *gorillaws.Conn, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := gorillaws.Upgrader{}
+
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+
+		conns <- conn
+	}))
+	t.Cleanup(srv.Close)
+
+	peer, _, err := gorillaws.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = peer.Close() })
+
+	conn := <-conns
+
+	t.Cleanup(func() { _ = conn.Close() })
+
+	client := websocket.NewClient(hub, conn)
+	hub.Register(client)
+	require.Eventually(t, func() bool { return hub.ClientCount() == 1 }, time.Second, time.Millisecond)
+
+	mock := &mockCommsClient{
+		pttResp: &commsv1.SendPTTEventResponse{BlockedReason: commsv1.PTTBlockReason_PTT_BLOCK_REASON_NO_PEERS},
+		pttHook: func() {
+			shutdown() // closes every client's send channel mid-RPC
+			<-done
+		},
+	}
+	b := NewBridge(hub, mock)
+
+	assert.NotPanics(t, func() { b.handlePTTDown(context.Background(), client) })
 }
