@@ -67,7 +67,8 @@ type BatctlSnapshotter struct { //nolint:govet // fieldalignment: mu must sit di
 // Each field is paired with its last error so handlers keep the same
 // error semantics they had when calling batmanadv directly.
 type batctlCache struct {
-	at             time.Time
+	originatorsAt  time.Time
+	neighborsAt    time.Time
 	originatorsErr error
 	neighborsErr   error
 	meshConfigErr  error
@@ -164,9 +165,11 @@ func (s *BatctlSnapshotter) LinkCounts(maxAge time.Duration) (neighbors, reachab
 		return 0, 0, s.cached.neighborsErr
 	}
 
-	// A clock that stepped back before the stamp must not make rows look
+	// A clock that stepped back before a stamp must not make rows look
 	// younger than they are.
-	age := max(s.now().Sub(s.cached.at), 0)
+	now := s.now()
+
+	age := max(now.Sub(s.cached.neighborsAt), 0)
 	if age > maxAge {
 		return 0, 0, ErrBatctlSnapshotStale
 	}
@@ -182,8 +185,10 @@ func (s *BatctlSnapshotter) LinkCounts(maxAge time.Duration) (neighbors, reachab
 	// A failed originator fetch leaves reachable at 0 and keeps the neighbour
 	// count: it never turns into an error that would hide live neighbours.
 	if s.cached.originatorsErr == nil {
+		originatorAge := max(now.Sub(s.cached.originatorsAt), 0)
+
 		for _, o := range s.cached.originators {
-			if o.Best && time.Duration(o.LastSeenMs)*time.Millisecond+age <= maxAge {
+			if o.Best && time.Duration(o.LastSeenMs)*time.Millisecond+originatorAge <= maxAge {
 				reachable++
 			}
 		}
@@ -208,12 +213,13 @@ func (s *BatctlSnapshotter) refresh() {
 
 	cancel()
 
-	// LinkCounts ages rows by next.at, so stamp it after the slow fetches
-	// above and just before the link fetches: the link data's age then
-	// starts at its own fetch.
-	next.at = s.now()
+	// LinkCounts ages each link table from the completion of its own fetch, so
+	// neither the slow fetches above nor a slow originator fetch can make a
+	// live neighbour look silent.
 	next.originators, next.originatorsErr = origFn()
+	next.originatorsAt = s.now()
 	next.neighbors, next.neighborsErr = neighFn()
+	next.neighborsAt = s.now()
 
 	s.mu.Lock()
 	s.cached = next

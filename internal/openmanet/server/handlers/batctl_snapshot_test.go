@@ -374,10 +374,10 @@ func TestBatctlSnapshotter_LinkCountsStaleCacheIsError(t *testing.T) {
 	assert.Zero(t, r)
 }
 
-// TestBatctlSnapshotter_RefreshStampsBeforeLinkFetches pins that the cache
-// time is taken just before the originator and neighbour fetches, after the
-// slow vis and gateway fetches, so a slow vis exec does not age live rows.
-func TestBatctlSnapshotter_RefreshStampsBeforeLinkFetches(t *testing.T) {
+// TestBatctlSnapshotter_RefreshStampsEachLinkFetch pins that neighbour and
+// originator rows are aged from the completion of their own fetch: neither the
+// slow vis and gateway fetches nor the other link fetch inflate their age.
+func TestBatctlSnapshotter_RefreshStampsEachLinkFetch(t *testing.T) {
 	t0 := time.Unix(1_000_000, 0)
 
 	var offsetNs atomic.Int64
@@ -385,12 +385,14 @@ func TestBatctlSnapshotter_RefreshStampsBeforeLinkFetches(t *testing.T) {
 	now := func() time.Time { return t0.Add(time.Duration(offsetNs.Load())) }
 	advance := func(d time.Duration) { offsetNs.Add(int64(d)) }
 
+	orig := []batmanadv.Originator{{Best: true, LastSeenMs: 6_000}}
 	neigh := batmanadv.Neighbors{{HardIfname: "wlan0", LastSeenMsecs: 8_000}}
-	s := linkCountsSnapshotter(nil, &neigh, nil, now)
-	// The neighbour fetch itself takes 2 s. The stamp must precede it, so the
-	// cache is 2 s old when Start returns: 8 s + 2 s is exactly the timeout.
-	// A stamp taken after the fetch would read as age 0 and pass the 1 ms
-	// step below.
+	s := linkCountsSnapshotter(orig, &neigh, nil, now)
+	s.FetchOriginators = func() ([]batmanadv.Originator, error) {
+		advance(6 * time.Second)
+
+		return orig, nil
+	}
 	s.FetchNeighbors = func() (*batmanadv.Neighbors, error) {
 		advance(2 * time.Second)
 
@@ -408,19 +410,42 @@ func TestBatctlSnapshotter_RefreshStampsBeforeLinkFetches(t *testing.T) {
 	}
 	s.Start(t.Context())
 
-	n, _, err := s.LinkCounts(10 * time.Second)
-	require.NoError(t, err)
-	assert.Equal(t, 1, n, "an 8 s row is fresh after a refresh whose vis fetch took 4 s and neighbour fetch 2 s")
+	advance(2 * time.Second)
 
-	n, _, err = s.LinkCounts(10 * time.Second)
+	n, r, err := s.LinkCounts(10 * time.Second)
 	require.NoError(t, err)
-	assert.Equal(t, 1, n, "8 s + 2 s cache age (stamped before the neighbour fetch) is exactly the timeout")
+	assert.Equal(t, 1, n, "8 s + 2 s since the neighbour fetch is exactly the timeout")
+	assert.Equal(t, 1, r, "6 s + 4 s since the originator fetch is exactly the timeout")
 
 	advance(time.Millisecond)
 
-	n, _, err = s.LinkCounts(10 * time.Second)
+	n, r, err = s.LinkCounts(10 * time.Second)
 	require.NoError(t, err)
 	assert.Zero(t, n, "1 ms past the timeout is stale")
+	assert.Zero(t, r, "1 ms past the timeout is stale")
+}
+
+// A slow originator fetch must not make a fresh neighbour look silent: that
+// would report a connected node as isolated and refuse its PTT.
+func TestBatctlSnapshotter_LinkCountsSlowOriginatorFetchKeepsNeighbourFresh(t *testing.T) {
+	t0 := time.Unix(1_000_000, 0)
+
+	var offsetNs atomic.Int64
+
+	now := func() time.Time { return t0.Add(time.Duration(offsetNs.Load())) }
+
+	neigh := batmanadv.Neighbors{{HardIfname: "wlan0", LastSeenMsecs: 5_000}}
+	s := linkCountsSnapshotter(nil, &neigh, nil, now)
+	s.FetchOriginators = func() ([]batmanadv.Originator, error) {
+		offsetNs.Add(int64(6 * time.Second))
+
+		return nil, nil
+	}
+	s.Start(t.Context())
+
+	n, _, err := s.LinkCounts(10 * time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
 }
 
 // TestBatctlSnapshotter_LinkCountsOriginatorsErrorCountsNeighbors pins that a
