@@ -4,12 +4,15 @@ package comms
 
 import (
 	"context"
+	"net"
 	"net/netip"
 	"testing"
 	"time"
 
 	pionrtp "github.com/pion/rtp"
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/openmanet/openmanetd/internal/comms/audiopool"
 	"github.com/openmanet/openmanetd/internal/comms/rtp"
@@ -294,5 +297,34 @@ func TestIntegration_RTPReceivePath_SameSSRCStaleStillDropped(t *testing.T) {
 	if got := pc.Jitter.SSRCResets.Load(); got != resetsBefore {
 		t.Errorf("stale same-SSRC packet should not trigger an SSRC reset; got resets=%d (was %d)",
 			got, resetsBefore)
+	}
+}
+
+// TestBuildSinglePortChannel_AllocatesPlaybackBuffer pins that a port gets its
+// PlaybackBuffer together with its receiver, while the runtime is still being
+// built, so nothing has to assign it after the Service is published. It opens
+// real sockets on loopback, so it lives with the integration tests.
+func TestBuildSinglePortChannel_AllocatesPlaybackBuffer(t *testing.T) {
+	lo, err := net.InterfaceByName("lo")
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		mpc     McastPortConfig
+		wantCap int // 0 = no buffer
+	}{
+		{name: "receive", mpc: McastPortConfig{Address: "239.192.41.1", Port: 38895, Receive: true}, wantCap: beepChannelDepth},
+		{name: "send only", mpc: McastPortConfig{Address: "239.192.41.1", Port: 38893, Send: true}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pc, err := newSilentComms().buildSinglePortChannel(tt.mpc, "127.0.0.1", lo, 0x1234)
+			require.NoError(t, err)
+
+			t.Cleanup(pc.closePartial)
+
+			assert.Equal(t, tt.wantCap, cap(pc.PlaybackBuffer))
+		})
 	}
 }
