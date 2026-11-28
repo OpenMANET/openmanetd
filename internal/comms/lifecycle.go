@@ -423,16 +423,14 @@ func (cfg *CommsConfig) startLinkWatch(rt *CommsRuntime) {
 	})
 }
 
-// lastRemoteRx returns the newest peer RTP arrival across every port, or
-// the zero time when no port has ever received one. Ports whose gate was
-// never marked are skipped. Lock-free: the gates are atomics.
+// lastRemoteRx returns the newest peer RTP arrival across every port, muted
+// or not, or the zero time when no port has ever received one. Lock-free: the
+// stamps are atomics.
 func (rt *CommsRuntime) lastRemoteRx() time.Time {
 	var newest int64
 
 	for _, pc := range rt.Ports {
-		if ns := pc.RxGate.LastUnixNano(); ns > newest {
-			newest = ns
-		}
+		newest = max(newest, pc.RxGate.LastUnixNano(), pc.mutedRxAt.Load())
 	}
 
 	if newest == 0 {

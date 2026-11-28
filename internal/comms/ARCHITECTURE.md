@@ -378,6 +378,12 @@ stamps `RxGate` and, when this port is currently send-enabled, primes
 `rt.RemoteRxActive` so the next PTT attempt sees a busy channel without
 waiting for the next decay tick.
 
+A muted port never reaches `MarkRemoteRx`. `receiveLoop` instead stamps
+the port's `mutedRxAt` when the discarded datagram looks like RTP (length
+and version only, no parse). The link check reads the newest of `RxGate`
+and `mutedRxAt` across ports, so peer audio on a muted talk group still
+counts as a connection without making the channel busy.
+
 `closePartial()` is the safe rollback path used by both the
 `buildSinglePortChannel` defer and the bulk cleanup in `buildNetwork`
 when a later port fails. It is nil-receiver-safe and tolerates any
