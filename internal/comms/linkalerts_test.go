@@ -269,7 +269,9 @@ func TestBeginTransmission_NilLinkTransmits(t *testing.T) {
 	assertTransmitted(t, rt, stream)
 }
 
-func TestBeginTransmission_WebModeBlocksSilently(t *testing.T) {
+// In web mode the SendPTTEvent handler decides, once, and can tell the client;
+// the transmit path must not refuse again behind its back.
+func TestBeginTransmission_WebModeLeavesRefusalToTheRPC(t *testing.T) {
 	s := linkAlertsOn()
 	cfg := cfgWithSettings(s)
 
@@ -280,10 +282,50 @@ func TestBeginTransmission_WebModeBlocksSilently(t *testing.T) {
 
 	cfg.beginTransmission(rt)
 
-	assert.False(t, rt.Broadcasting.Load(), "refused web press must not set Broadcasting")
-	assert.Equal(t, 0, stream.txEnableCalls)
-	assert.Empty(t, bufferedFrames(rt), "web mode: the browser plays the cue, the device stays silent")
-	assert.Equal(t, int64(1), pttBlocked(t, rt.Link))
+	assert.True(t, rt.Broadcasting.Load())
+	assert.Empty(t, bufferedFrames(rt), "web mode: the device stays silent")
+	assert.Equal(t, int64(0), pttBlocked(t, rt.Link))
+}
+
+// Browser audio is not gated by the PTT state machine, so it is dropped while
+// no peer can hear it, whatever the client did after a refusal.
+func TestWebAudio_DroppedWhileIsolated(t *testing.T) {
+	tests := []struct {
+		name      string
+		block     bool
+		neighbors int
+		probeErr  error
+		wantSends int
+	}{
+		{name: "isolated", block: true},
+		{name: "connected", block: true, neighbors: 2, wantSends: 1},
+		{name: "block off", wantSends: 1},
+		{name: "unknown link never drops", block: true, probeErr: errors.New("no snapshot"), wantSends: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := linkAlertsOn()
+			s.NoPeersBlock = tt.block
+			cfg := cfgWithSettings(s)
+			cfg.ControlSource = controlSourceWeb
+
+			rt := newTestRuntime(&mockStream{})
+			rt.Link = isolatedLink(t, s, tt.neighbors, tt.probeErr)
+			cfg.initAudioIO(context.Background(), rt)
+			require.NotNil(t, rt.WebBridge)
+
+			rt.WebBridge.InjectTxFrame([]byte{1, 2, 3})
+
+			sender, ok := rt.Ports[0].RTPSess.(*mockRTPSender)
+			require.True(t, ok)
+
+			sender.mu.Lock()
+			defer sender.mu.Unlock()
+
+			assert.Len(t, sender.Payloads, tt.wantSends)
+		})
+	}
 }
 
 func TestBeginTransmission_SettingsReadLive(t *testing.T) {

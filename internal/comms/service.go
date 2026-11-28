@@ -422,16 +422,26 @@ func (s *Service) WebAudioBridge() *webaudio.Bridge {
 }
 
 // PTTBlockedNoPeers reports whether a PTT press now would be refused for
-// lack of mesh peers: the same predicate beginTransmission applies, for
-// the web PTT path to check before queueing a press. A pure predicate: it
-// does not count a refusal. An isolated answer does ask the link cache to
-// refresh. False when comms is not running.
+// lack of mesh peers. The web PTT path asks before queueing a press, with the
+// same predicate beginTransmission applies to hardware PTT. It does not count
+// a refusal; an isolated answer does ask the link cache to refresh. False
+// when comms is not running.
 func (s *Service) PTTBlockedNoPeers() bool {
 	if s == nil || s.Cfg == nil || s.Rt == nil {
 		return false
 	}
 
 	return s.Cfg.blockedNoPeers(s.Rt)
+}
+
+// IsBroadcasting reports whether a transmission is open. False when comms is
+// not running.
+func (s *Service) IsBroadcasting() bool {
+	if s == nil || s.Rt == nil {
+		return false
+	}
+
+	return s.Rt.Broadcasting.Load()
 }
 
 // NotePTTBlocked counts one PTT press refused outside the transmit path

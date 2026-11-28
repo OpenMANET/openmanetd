@@ -188,6 +188,13 @@ func (cfg *CommsConfig) initAudioIO(ctx context.Context, rt *CommsRuntime) func(
 	if cfg.ControlSource == controlSourceWeb {
 		// Web mode: skip the malgo pipeline entirely; the browser provides audio I/O.
 		rt.WebBridge = webaudio.NewBridge(cfg.Log, func(payload []byte) {
+			// Browser audio is not gated by the PTT state machine, so drop
+			// it while no peer can hear it, whatever the client did after a
+			// refusal.
+			if cfg.webAudioBlocked(rt) {
+				return
+			}
+
 			cfg.sendToAllPorts(rt, payload)
 		})
 

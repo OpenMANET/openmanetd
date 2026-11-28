@@ -309,8 +309,23 @@ func (w *Watcher) State() State {
 }
 
 // IsolatedNow reports whether PTT should be refused for lack of a link.
-// It fails open on every uncertainty.
+// It fails open on every uncertainty. An isolated answer asks the link cache
+// to refresh, so the next press is judged on fresh data.
 func (w *Watcher) IsolatedNow() bool {
+	if !w.Isolated() {
+		return false
+	}
+
+	if w.deps.Refresh != nil {
+		w.deps.Refresh()
+	}
+
+	return true
+}
+
+// Isolated is IsolatedNow without the refresh request, for callers that ask
+// once per audio frame.
+func (w *Watcher) Isolated() bool {
 	if w == nil {
 		return false
 	}
@@ -325,15 +340,8 @@ func (w *Watcher) IsolatedNow() bool {
 	}
 
 	c, err := w.deps.Probe(timeout)
-	if err != nil || c.Neighbors > 0 {
-		return false
-	}
 
-	if w.deps.Refresh != nil {
-		w.deps.Refresh()
-	}
-
-	return true
+	return err == nil && c.Neighbors == 0
 }
 
 // NotePTTBlocked counts one refused PTT press.
