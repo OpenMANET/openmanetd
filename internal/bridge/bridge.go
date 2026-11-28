@@ -137,7 +137,7 @@ func (b *Bridge) HandleMessage(client *websocket.Client, data []byte) {
 		b.log.Debug().Str("remote", client.RemoteAddr()).Msg("TX all off")
 
 	case websocket.OpcodePTTDown:
-		b.handlePTTDown(ctx, client)
+		b.handlePTTDown(ctx, client, data[1:min(len(data), 2)]...)
 
 	case websocket.OpcodePTTUp:
 		b.handlePTTUp(ctx, client)
@@ -148,12 +148,13 @@ func (b *Bridge) HandleMessage(client *websocket.Client, data []byte) {
 }
 
 // handlePTTDown forwards a PTT press. When comms refuses it for lack of
-// peers, the client's TX audio is blocked until release and it gets a cue.
+// peers, the client's TX audio is blocked until release and it gets a cue
+// naming the press, if the client numbered it.
 //
 // A second press while an accepted one is held (the file player starting over
 // a keyed microphone) is the same transmission and is not sent again: a
 // refusal would block the client, and the block would swallow the release.
-func (b *Bridge) handlePTTDown(ctx context.Context, c wsClient) {
+func (b *Bridge) handlePTTDown(ctx context.Context, c wsClient, press ...byte) {
 	if c.PTTHeld() {
 		b.log.Debug().Str("remote", c.RemoteAddr()).Msg("PTT down ignored: already held")
 
@@ -177,7 +178,7 @@ func (b *Bridge) handlePTTDown(ctx context.Context, c wsClient) {
 
 	if resp.GetBlockedReason() == commsv1.PTTBlockReason_PTT_BLOCK_REASON_NO_PEERS {
 		c.SetTXBlocked(true)
-		c.Send(websocket.EncodeLinkCue(websocket.CueNoPeers))
+		c.Send(websocket.EncodeLinkCue(websocket.CueNoPeers, press...))
 
 		return
 	}

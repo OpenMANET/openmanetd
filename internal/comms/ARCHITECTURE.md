@@ -1311,7 +1311,9 @@ TX (`PTTDown`, or a `PTTToggle` while idle) with no mesh peers
 Releases always pass through. The bridge reacts to that reason by
 marking the client TX-blocked (its `TX_AUDIO` frames are dropped until
 PTT up or the next PTT down clears the block) and sending WebSocket
-opcode `0x0B 0x01` (no-peers). While a client holds a press that was not
+opcode `0x0B 0x01` (no-peers) followed by the press number from the
+client's `0x09 <press>` frame, so the browser can ignore a refusal that a
+newer press has overtaken. While a client holds a press that was not
 refused, the bridge ignores its further PTT down frames: re-deciding a
 transmission already in progress could block the client and swallow its
 release. It also

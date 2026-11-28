@@ -3,7 +3,7 @@
 // =============================================================================
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { MSG_TYPE } from '../constants.js';
+import { MSG_TYPE, LINK_CUE } from '../constants.js';
 
 // We need to re-import the module fresh for each test group because
 // the module holds state (ws, reconnectTimer). Use dynamic import
@@ -107,16 +107,29 @@ describe('TestSendToggle', () => {
 });
 
 describe('TestSendByte', () => {
+  const sentBytes = (i) => Array.from(new Uint8Array(mockWsInstances[0].send.mock.calls[i][0]));
+
   it('sends single byte', async () => {
     const ws = await import('../services/websocketService.js');
     ws.connect();
     mockWsInstances[0].readyState = MockWebSocket.OPEN;
 
-    ws.sendByte(MSG_TYPE.PTT_DOWN);
+    ws.sendByte(MSG_TYPE.PTT_UP);
 
-    const sent = new Uint8Array(mockWsInstances[0].send.mock.calls[0][0]);
-    expect(sent.length).toBe(1);
-    expect(sent[0]).toBe(MSG_TYPE.PTT_DOWN);
+    expect(sentBytes(0)).toEqual([MSG_TYPE.PTT_UP]);
+  });
+
+  it('numbers each PTT press, wrapping after a byte', async () => {
+    const ws = await import('../services/websocketService.js');
+    ws.connect();
+    mockWsInstances[0].readyState = MockWebSocket.OPEN;
+
+    for (let i = 0; i < 257; i++) ws.sendByte(MSG_TYPE.PTT_DOWN);
+
+    expect(sentBytes(0)).toEqual([MSG_TYPE.PTT_DOWN, 1]);
+    expect(sentBytes(1)).toEqual([MSG_TYPE.PTT_DOWN, 2]);
+    expect(sentBytes(255)).toEqual([MSG_TYPE.PTT_DOWN, 0]);
+    expect(sentBytes(256)).toEqual([MSG_TYPE.PTT_DOWN, 1]);
   });
 });
 
@@ -215,6 +228,45 @@ describe('TestLinkCueCallback', () => {
 
     mockWsInstances[0].onmessage({ data: new Uint8Array([MSG_TYPE.LINK_CUE]).buffer });
     expect(cueFn).toHaveBeenCalledTimes(1);
+  });
+
+  // A refusal can arrive after the operator has released and pressed again.
+  // It says nothing about the newer press, which may well have been accepted.
+  it('ignores a refusal of a press that a newer one has overtaken', async () => {
+    const ws = await import('../services/websocketService.js');
+    const cueFn = vi.fn();
+    ws.setCallbacks({ linkCue: cueFn });
+    ws.connect();
+    mockWsInstances[0].readyState = MockWebSocket.OPEN;
+    const receive = (...bytes) => mockWsInstances[0].onmessage({
+      data: new Uint8Array([MSG_TYPE.LINK_CUE, ...bytes]).buffer,
+    });
+
+    ws.sendByte(MSG_TYPE.PTT_DOWN); // press 1
+    ws.sendByte(MSG_TYPE.PTT_UP);
+    ws.sendByte(MSG_TYPE.PTT_DOWN); // press 2
+
+    receive(LINK_CUE.NO_PEERS, 1);
+    expect(cueFn).not.toHaveBeenCalled();
+
+    receive(LINK_CUE.NO_PEERS, 2);
+    expect(cueFn).toHaveBeenCalledWith(LINK_CUE.NO_PEERS);
+  });
+
+  it('delivers a refusal of the latest press after its release', async () => {
+    const ws = await import('../services/websocketService.js');
+    const cueFn = vi.fn();
+    ws.setCallbacks({ linkCue: cueFn });
+    ws.connect();
+    mockWsInstances[0].readyState = MockWebSocket.OPEN;
+
+    ws.sendByte(MSG_TYPE.PTT_DOWN);
+    ws.sendByte(MSG_TYPE.PTT_UP);
+    mockWsInstances[0].onmessage({
+      data: new Uint8Array([MSG_TYPE.LINK_CUE, LINK_CUE.NO_PEERS, 1]).buffer,
+    });
+
+    expect(cueFn).toHaveBeenCalledWith(LINK_CUE.NO_PEERS);
   });
 });
 
