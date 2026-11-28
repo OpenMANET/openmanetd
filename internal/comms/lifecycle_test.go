@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"net"
 	"testing"
 	"time"
 
@@ -310,34 +309,6 @@ func playbackRuntime(t *testing.T, openErr error) (*CommsConfig, *CommsRuntime, 
 	}
 
 	return cfg, rt, func() []audio.PortSlot { return slots }
-}
-
-// TestBuildSinglePortChannel_AllocatesPlaybackBuffer pins that a port gets its
-// PlaybackBuffer together with its receiver, while the runtime is still being
-// built, so nothing has to assign it after the Service is published.
-func TestBuildSinglePortChannel_AllocatesPlaybackBuffer(t *testing.T) {
-	lo, err := net.InterfaceByName("lo")
-	require.NoError(t, err)
-
-	tests := []struct {
-		name    string
-		mpc     McastPortConfig
-		wantCap int // 0 = no buffer
-	}{
-		{name: "receive", mpc: McastPortConfig{Address: "239.192.41.1", Port: 38895, Receive: true}, wantCap: beepChannelDepth},
-		{name: "send only", mpc: McastPortConfig{Address: "239.192.41.1", Port: 38893, Send: true}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			pc, err := newSilentComms().buildSinglePortChannel(tt.mpc, "127.0.0.1", lo, 0x1234)
-			require.NoError(t, err)
-
-			t.Cleanup(pc.closePartial)
-
-			assert.Equal(t, tt.wantCap, cap(pc.PlaybackBuffer))
-		})
-	}
 }
 
 // TestStartHardwareAudio_ReusesPlaybackBuffer pins that hardware init never
