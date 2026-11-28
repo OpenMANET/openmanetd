@@ -290,9 +290,12 @@ func (s *WifiConfigService) readRadioSettings(radioName string) (*wificonfigv1.R
 	}
 
 	if strings.EqualFold(dev.Type, "morse") {
-		timeout := uint32(150) // netifd-morse default when the UCI option is absent.
+		defaultDistance := uint32(5000)
+		timeout := estimateAckTimeout(defaultDistance) // Keep aligned with netifd-morse.
 
-		if dev.AckTimeoutAdjust != "" {
+		if dev.AckTimeoutAdjust == "" {
+			settings.LinkDistanceMeters = &defaultDistance
+		} else {
 			value, err := strconv.ParseUint(dev.AckTimeoutAdjust, 10, 32)
 			if err != nil {
 				return nil, wificonfigv1.WifiBand_WIFI_BAND_UNSPECIFIED,

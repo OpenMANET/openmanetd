@@ -2701,9 +2701,11 @@ func TestRadioSettingsAckTimeout(t *testing.T) {
 	get := &wificonfigv1.GetRadioSettingsRequest{RadioName: "radio3"}
 	resp, err := svc.GetRadioSettings(ctx, get)
 	require.NoError(t, err)
-	require.Equal(t, uint32(150), resp.GetSettings().GetAckTimeoutAdjust())
+	require.Equal(t, uint32(94), resp.GetSettings().GetAckTimeoutAdjust())
+	require.Equal(t, uint32(5000), resp.GetSettings().GetLinkDistanceMeters())
 
 	update := &wificonfigv1.UpdateRadioSettingsRequest{RadioName: "radio3", Settings: resp.GetSettings()}
+	update.Settings.LinkDistanceMeters = nil // Legacy clients send only the raw timeout.
 
 	for _, value := range []*uint32{proto.Uint32(180), nil} {
 		update.Settings.AckTimeoutAdjust = value
