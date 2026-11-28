@@ -103,6 +103,7 @@ function settingsEqual(a, b) {
     a.channel === b.channel &&
     a.bandwidth === b.bandwidth &&
     a.txPower === b.txPower &&
+    a.ackTimeoutAdjust === b.ackTimeoutAdjust &&
     (a.country ?? '') === (b.country ?? '') &&
     a.encryption === b.encryption &&
     (a.disabled ?? false) === (b.disabled ?? false) &&
@@ -248,6 +249,7 @@ function RadioCard({ radio, prefill, reloadKey = 0, onCardChange }) {
   // prefill.nonce) never re-clobbers the field with the scanned value.
   const appliedPrefillNonceRef = useRef(null);
 
+  const [showAckInfo, setShowAckInfo] = useState(false);
   const isS1G = radio.band === BAND_S1G;
 
   const loadCard = useCallback(async () => {
@@ -367,6 +369,7 @@ function RadioCard({ radio, prefill, reloadKey = 0, onCardChange }) {
       if (payload.meshRssiThreshold == null || payload.meshRssiThreshold === original?.meshRssiThreshold) {
         delete payload.meshRssiThreshold;
       }
+      if (payload.ackTimeoutAdjust === original?.ackTimeoutAdjust) delete payload.ackTimeoutAdjust;
       const resp = await wifiClient.updateRadioSettings({
         radioName: radio.name,
         settings: payload,
@@ -410,6 +413,9 @@ function RadioCard({ radio, prefill, reloadKey = 0, onCardChange }) {
   const enabled = !(draft?.disabled ?? false);
   const mesh = isMeshMode(draft?.mode);
   const showFloor = mesh && !isS1G;
+  const showAck = isS1G && original?.ackTimeoutAdjust != null;
+  const ack = draft?.ackTimeoutAdjust;
+  const invalidAck = showAck && (!Number.isInteger(ack) || ack < 0 || ack > 0xffffffff);
   const floorOptions = meshRssiOptions(draft?.meshRssiThreshold);
 
   return (
@@ -541,6 +547,36 @@ function RadioCard({ radio, prefill, reloadKey = 0, onCardChange }) {
             />
           </div>
 
+          {showAck && (
+            <div className="lat-field">
+              <div>
+                <label htmlFor={`ack-${radio.name}`}>ACK timeout adjustment (µs)</label>{' '}
+                <button type="button" className="lat-btn ghost ack-info"
+                  aria-label="About ACK timeout" aria-expanded={showAckInfo}
+                  aria-controls={`ack-help-${radio.name}`} onClick={() => setShowAckInfo(v => !v)}>
+                  ⓘ
+                </button>
+              </div>
+              <input id={`ack-${radio.name}`} className="lat-input" type="number"
+                min="0" max="4294967295" step="1" list={`ack-options-${radio.name}`}
+                value={ack ?? ''} aria-invalid={invalidAck}
+                onChange={e => update('ackTimeoutAdjust', e.target.value === '' ? null : e.target.valueAsNumber)} />
+              <datalist id={`ack-options-${radio.name}`}>
+                <option value="150">OpenMANET default</option>
+                <option value="180">20 km trial</option>
+                <option value="300">Longer wait</option>
+              </datalist>
+              {invalidAck && <span className="hint">Enter a whole number from 0 to 4294967295 µs.</span>}
+              <div className="hint" id={`ack-help-${radio.name}`} hidden={!showAckInfo}>
+                The radio waits for an acknowledgment before retrying. A short timeout can cause
+                unnecessary retries. A longer timeout delays retries when an ACK is lost.
+                Start with 150 µs for nearby peers. For a 20 km hop, compare 180 and 300 µs
+                and check retries and throughput at both ends. Round-trip travel takes about
+                7 µs per km, plus radio processing time. Use the longest single hop in a mesh.
+              </div>
+            </div>
+          )}
+
           {showFloor && (
             <div className="lat-field">
               <label>Peer admission floor</label>
@@ -564,7 +600,7 @@ function RadioCard({ radio, prefill, reloadKey = 0, onCardChange }) {
 
       {dirty && (
         <div className="actions-row">
-          <button type="button" className="lat-btn primary" onClick={save} disabled={saving}>
+          <button type="button" className="lat-btn primary" onClick={save} disabled={saving || invalidAck}>
             {saving ? 'Saving…' : 'Save'}
           </button>
           <button type="button" className="lat-btn ghost" onClick={cancel} disabled={saving}>

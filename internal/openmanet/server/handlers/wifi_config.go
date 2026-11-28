@@ -289,6 +289,22 @@ func (s *WifiConfigService) readRadioSettings(radioName string) (*wificonfigv1.R
 		Mode:       WifiModeToProto(iface.Mode),
 	}
 
+	if strings.EqualFold(dev.Type, "morse") {
+		timeout := uint32(150) // netifd-morse default when the UCI option is absent.
+
+		if dev.AckTimeoutAdjust != "" {
+			value, err := strconv.ParseUint(dev.AckTimeoutAdjust, 10, 32)
+			if err != nil {
+				return nil, wificonfigv1.WifiBand_WIFI_BAND_UNSPECIFIED,
+					connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("invalid ACK timeout adjustment: %w", err)) //nolint:wrapcheck // preserve the RPC status
+			}
+
+			timeout = uint32(value)
+		}
+
+		settings.AckTimeoutAdjust = &timeout
+	}
+
 	if iface.MeshID != "" {
 		settings.MeshId = strPtr(iface.MeshID)
 	}
@@ -480,6 +496,14 @@ func (s *WifiConfigService) stageRadioSettings(ctx context.Context, radioName st
 	// the UCI option alone rather than forcing 0 dBm.
 	devCfg := &network.UCIWirelessDevice{
 		Channel: settings.GetChannel(),
+	}
+
+	if settings.AckTimeoutAdjust != nil {
+		if !network.IsMorseDevice(s.ConfigReader, radioName) {
+			return connect.NewError(connect.CodeInvalidArgument, errors.New("ACK timeout adjustment requires a Morse radio")) //nolint:wrapcheck // preserve the RPC status
+		}
+
+		devCfg.AckTimeoutAdjust = strconv.FormatUint(uint64(settings.GetAckTimeoutAdjust()), 10)
 	}
 
 	if settings.GetTxPower() > 0 {

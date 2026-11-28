@@ -98,7 +98,7 @@ const QR_RESPONSE = {
 };
 
 const SETTINGS_S1G = {
-  settings: { ssid: 'old-mesh', meshId: 'old-mesh', channel: '42', bandwidth: 15, txPower: 14, encryption: 1, country: 'US', mode: 2 },
+  settings: { ackTimeoutAdjust: 150, ssid: 'old-mesh', meshId: 'old-mesh', channel: '42', bandwidth: 15, txPower: 14, encryption: 1, country: 'US', mode: 2 },
   availableChannels: ['12', '28', '44'],
   availableBandwidths: [14, 15, 16, 17],
   availableEncryptions: [1],
@@ -865,5 +865,26 @@ describe('TestSettingsWirelessMobileCards', () => {
       expect(tableRows).toBeGreaterThan(0);
       expect(tabular.querySelectorAll('.lat-cardlist .lat-card')).toHaveLength(tableRows);
     });
+  });
+});
+
+describe('HaLow ACK timeout', () => {
+  it('shows guidance, validates the range and sends a custom timeout', async () => {
+    mockListRadios.mockResolvedValue({ radios: [RADIO_S1G] });
+    mockGetRadioStatus.mockResolvedValue({ status: STATUS_S1G });
+    mockGetRadioSettings.mockResolvedValue(SETTINGS_S1G);
+    mockUpdateRadioSettings.mockResolvedValue({ success: true });
+    render(<SettingsWireless />);
+    const input = await screen.findByLabelText('ACK timeout adjustment (µs)');
+    expect(input).toHaveValue(150);
+    fireEvent.click(screen.getByRole('button', { name: 'About ACK timeout' }));
+    expect(screen.getByText(/For a 20 km hop/)).toBeVisible();
+    fireEvent.change(input, { target: { value: '-1' } });
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.change(input, { target: { value: '212' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(mockUpdateRadioSettings).toHaveBeenCalledWith(expect.objectContaining({
+      settings: expect.objectContaining({ ackTimeoutAdjust: 212 }),
+    }));
   });
 });

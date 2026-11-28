@@ -2694,3 +2694,25 @@ func TestUpdateRadioSettings_MeshToAPOrSTA_ClearsMeshOnlyOptions(t *testing.T) {
 		})
 	}
 }
+
+func TestRadioSettingsAckTimeout(t *testing.T) {
+	svc := newTestWifiConfigService(t)
+	ctx := context.Background()
+	get := &wificonfigv1.GetRadioSettingsRequest{RadioName: "radio3"}
+	resp, err := svc.GetRadioSettings(ctx, get)
+	require.NoError(t, err)
+	require.Equal(t, uint32(150), resp.GetSettings().GetAckTimeoutAdjust())
+
+	update := &wificonfigv1.UpdateRadioSettingsRequest{RadioName: "radio3", Settings: resp.GetSettings()}
+
+	for _, value := range []*uint32{proto.Uint32(180), nil} {
+		update.Settings.AckTimeoutAdjust = value
+		saved, err := svc.UpdateRadioSettings(ctx, update)
+		require.NoError(t, err)
+		require.True(t, saved.GetSuccess(), saved.GetMessage())
+	}
+
+	resp, err = svc.GetRadioSettings(ctx, get)
+	require.NoError(t, err)
+	require.Equal(t, uint32(180), resp.GetSettings().GetAckTimeoutAdjust())
+}

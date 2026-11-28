@@ -36,6 +36,7 @@ const (
 	wirelessOptionMeshID                 string = "mesh_id"
 	wirelessOptionSSID                   string = "ssid"
 	wirelessOptionHWMode                 string = "hwmode"
+	wirelessOptionAckTimeoutAdjust       string = "ack_timeout_adjust"
 	wirelessOptionTxPower                string = "txpower"
 	wirelessOptionMode                   string = "mode"
 	wirelessOptionPath                   string = "path"
@@ -56,7 +57,7 @@ const (
 // struct schema requires expanding this list as well.
 var allWifiDeviceOptions = []string{ //nolint:gochecknoglobals // package-level constant
 	wirelessOptionType, wirelessOptionPath, wirelessOptionBand, wirelessOptionHWMode, wirelessOptionHTMode, wirelessOptionReconf, wirelessOptionBCF,
-	wirelessOptionCountry, wirelessOptionChannel, wirelessOptionCellDensity, wirelessOptionTxPower,
+	wirelessOptionCountry, wirelessOptionChannel, wirelessOptionCellDensity, wirelessOptionTxPower, wirelessOptionAckTimeoutAdjust,
 	wirelessOptionEnablePS, wirelessOptionEnableDynamicPSOffload, wirelessOptionEnableTWT,
 	wirelessOptionEnableMcastWhitelist, wirelessOptionEnableMcastRateCtrl,
 	wirelessOptionDisabled,
@@ -79,7 +80,7 @@ var allWifiIfaceOptions = []string{ //nolint:gochecknoglobals // package-level c
 // is implicitly re-enabled.
 var WizardWifiDeviceWhitelist = []string{ //nolint:gochecknoglobals // package-level constant
 	wirelessOptionType, wirelessOptionPath, wirelessOptionBand, wirelessOptionHWMode, wirelessOptionHTMode, wirelessOptionReconf, wirelessOptionBCF,
-	wirelessOptionCountry, wirelessOptionChannel, wirelessOptionCellDensity, wirelessOptionTxPower,
+	wirelessOptionCountry, wirelessOptionChannel, wirelessOptionCellDensity, wirelessOptionTxPower, wirelessOptionAckTimeoutAdjust,
 	wirelessOptionEnablePS, wirelessOptionEnableDynamicPSOffload, wirelessOptionEnableTWT,
 }
 
@@ -108,6 +109,7 @@ type UCIWirelessDevice struct {
 	EnableDynamicPSOffload string `uci:"option enable_dynamic_ps_offload"`
 	EnableTWT              string `uci:"option enable_twt"`
 	BCF                    string `uci:"option bcf"`
+	AckTimeoutAdjust       string `uci:"option ack_timeout_adjust"`
 	TxPower                string `uci:"option txpower"`
 	Disabled               string `uci:"option disabled"`
 }
@@ -624,6 +626,10 @@ func GetWirelessDeviceByNameWithReader(name string, reader ConfigReader) (*UCIWi
 		config.BCF = values[0]
 	}
 
+	if values, ok := reader.Get(wirelessConfigName, name, wirelessOptionAckTimeoutAdjust); ok && len(values) > 0 {
+		config.AckTimeoutAdjust = values[0]
+	}
+
 	if values, ok := reader.Get(wirelessConfigName, name, "txpower"); ok && len(values) > 0 {
 		config.TxPower = values[0]
 	}
@@ -815,6 +821,12 @@ func SetWirelessDeviceConfigWithReader(section string, config *UCIWirelessDevice
 	if config.BCF != "" {
 		if err := reader.SetType(wirelessConfigName, section, "bcf", uci.TypeOption, config.BCF); err != nil {
 			return fmt.Errorf("failed to set bcf: %w", err)
+		}
+	}
+
+	if config.AckTimeoutAdjust != "" {
+		if err := reader.SetType(wirelessConfigName, section, wirelessOptionAckTimeoutAdjust, uci.TypeOption, config.AckTimeoutAdjust); err != nil {
+			return fmt.Errorf("set ACK timeout adjustment: %w", err)
 		}
 	}
 
