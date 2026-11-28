@@ -29,6 +29,7 @@ type mockCommsClient struct {
 	pttCalls             []int32
 	statusResp           *commsv1.GetCommsStatusResponse
 	pttResp              *commsv1.SendPTTEventResponse
+	pttErr               error
 	// pttHook runs inside SendPTTEvent, while the RPC is in flight.
 	pttHook   func()
 	linkResp  *commsv1.GetLinkAlertsConfigResponse
@@ -45,6 +46,7 @@ type fakeWSClient struct {
 	mu      sync.Mutex // protects the fields below
 	sent    [][]byte
 	blocked bool
+	held    bool
 }
 
 func (f *fakeWSClient) Send(data []byte) {
@@ -66,6 +68,20 @@ func (f *fakeWSClient) TXBlocked() bool {
 	defer f.mu.Unlock()
 
 	return f.blocked
+}
+
+func (f *fakeWSClient) SetPTTHeld(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.held = on
+}
+
+func (f *fakeWSClient) PTTHeld() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.held
 }
 
 func (f *fakeWSClient) RemoteAddr() string { return "fake" }
@@ -126,6 +142,10 @@ func (m *mockCommsClient) SendPTTEvent(_ context.Context, req *commsv1.SendPTTEv
 
 	if m.pttHook != nil {
 		m.pttHook()
+	}
+
+	if m.pttErr != nil {
+		return nil, m.pttErr
 	}
 
 	if m.pttResp != nil {
@@ -714,4 +734,70 @@ func TestBridge_PTTRefusalAfterEvictionDoesNotPanic(t *testing.T) {
 	b := NewBridge(hub, mock)
 
 	assert.NotPanics(t, func() { b.handlePTTDown(context.Background(), client) })
+}
+
+func refusedPTT() *commsv1.SendPTTEventResponse {
+	return &commsv1.SendPTTEventResponse{BlockedReason: commsv1.PTTBlockReason_PTT_BLOCK_REASON_NO_PEERS}
+}
+
+// TestBridge_DuplicatePTTDownKeepsAcceptedPress pins that a second press while
+// an accepted one is held (the file player starting over a keyed microphone)
+// is not decided again: a refusal would swallow the release and leave the
+// transmission keyed.
+func TestBridge_DuplicatePTTDownKeepsAcceptedPress(t *testing.T) {
+	b, mock := newTestBridge()
+	fake := &fakeWSClient{}
+	ctx := context.Background()
+
+	b.handlePTTDown(ctx, fake)
+
+	mock.pttResp = refusedPTT() // the peers are lost while the press is held
+
+	b.handlePTTDown(ctx, fake)
+
+	assert.False(t, fake.TXBlocked())
+	assert.Empty(t, fake.sentFrames())
+
+	b.handlePTTUp(ctx, fake)
+	assert.Equal(t, []int32{pttEventDown, pttEventUp}, mock.pttCalls)
+
+	// The release ends the hold, so the next press is decided again.
+	b.handlePTTDown(ctx, fake)
+	assert.True(t, fake.TXBlocked())
+}
+
+func TestBridge_HeldPressDoesNotCoverOtherClients(t *testing.T) {
+	b, mock := newTestBridge()
+	holder, other := &fakeWSClient{}, &fakeWSClient{}
+	ctx := context.Background()
+
+	b.handlePTTDown(ctx, holder)
+
+	mock.pttResp = refusedPTT()
+
+	b.handlePTTDown(ctx, other)
+
+	assert.True(t, other.TXBlocked())
+	assert.False(t, holder.TXBlocked())
+}
+
+// TestBridge_FailedPTTDownCountsAsHeld pins that a press whose RPC failed is
+// treated as possibly keyed: a duplicate press must not get it refused, and
+// its release must reach the daemon.
+func TestBridge_FailedPTTDownCountsAsHeld(t *testing.T) {
+	b, mock := newTestBridge()
+	fake := &fakeWSClient{}
+	ctx := context.Background()
+
+	mock.pttErr = errors.New("deadline exceeded")
+
+	b.handlePTTDown(ctx, fake)
+
+	mock.pttErr = nil
+	mock.pttResp = refusedPTT()
+
+	b.handlePTTDown(ctx, fake)
+	b.handlePTTUp(ctx, fake)
+
+	assert.Equal(t, []int32{pttEventDown, pttEventUp}, mock.pttCalls)
 }
