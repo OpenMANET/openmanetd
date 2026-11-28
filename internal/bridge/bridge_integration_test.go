@@ -362,3 +362,81 @@ func TestIntegration_AudioRXCarriesTalkgroupChannel(t *testing.T) {
 
 	t.Fatal("timed out waiting for an audio RX frame on the WS client")
 }
+
+// refusingCommsHandler refuses every PTT press for lack of peers.
+type refusingCommsHandler struct {
+	commsv1connect.UnimplementedCommsServiceHandler
+}
+
+func (refusingCommsHandler) SendPTTEvent(_ context.Context, _ *commsv1.SendPTTEventRequest) (*commsv1.SendPTTEventResponse, error) {
+	return &commsv1.SendPTTEventResponse{BlockedReason: commsv1.PTTBlockReason_PTT_BLOCK_REASON_NO_PEERS}, nil
+}
+
+// TestIntegration_RefusalEchoesPressNumber pins that a refusal names the press
+// it answers, so the browser can ignore one overtaken by a newer press.
+func TestIntegration_RefusalEchoesPressNumber(t *testing.T) {
+	mux := http.NewServeMux()
+	path, handler := commsv1connect.NewCommsServiceHandler(refusingCommsHandler{})
+	mux.Handle(path, handler)
+
+	api := httptest.NewServer(mux)
+	t.Cleanup(api.Close)
+
+	hub := ws.NewHub(nil)
+	b := bridge.NewBridge(hub, commsv1connect.NewCommsServiceClient(api.Client(), api.URL))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		hub.Run(ctx)
+	}()
+
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+
+		client := ws.NewClient(hub, conn)
+		hub.Register(client)
+
+		go client.WritePump()
+
+		b.HandleMessage(client, []byte{ws.OpcodePTTDown, 7})
+		b.HandleMessage(client, []byte{ws.OpcodePTTUp})
+		b.HandleMessage(client, []byte{ws.OpcodePTTDown}) // a page that sends no number
+	}))
+	t.Cleanup(front.Close)
+
+	peer, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(front.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+
+	t.Cleanup(func() { _ = peer.Close() })
+
+	if err := peer.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("set deadline: %v", err)
+	}
+
+	for _, want := range [][]byte{{0x0B, 0x01, 7}, {0x0B, 0x01}} {
+		_, got, err := peer.ReadMessage()
+		if err != nil {
+			t.Fatalf("read cue: %v", err)
+		}
+
+		if string(got) != string(want) {
+			t.Fatalf("cue = %v, want %v", got, want)
+		}
+	}
+}

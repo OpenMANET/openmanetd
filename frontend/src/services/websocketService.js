@@ -22,7 +22,7 @@
 //   TOGGLE:    [type byte][channel][0x00 or 0x01]
 //   PTT/ALL:   [single type byte]
 
-import { MSG_TYPE } from '../constants.js';
+import { MSG_TYPE, LINK_CUE } from '../constants.js';
 
 // -----------------------------------------------------------------------------
 // Module state
@@ -30,6 +30,10 @@ import { MSG_TYPE } from '../constants.js';
 
 let ws = null;
 let reconnectTimer = null;
+
+// Number of the latest PTT press, sent with PTT_DOWN. A refusal echoes it, so
+// one that arrives after a newer press can be ignored.
+let pttPress = 0;
 
 // Callbacks set by the consumer (typically the App component).
 // Using a callback pattern rather than events keeps the API simple and avoids
@@ -116,8 +120,9 @@ export function connect() {
 
       if (onRxAudio) onRxAudio(ch, srcIP, opusData);
     } else if (v[0] === MSG_TYPE.LINK_CUE && v.length >= 2) {
-      // [0x0B][cue]: mesh link alert, see LINK_CUE in constants.js.
-      if (onLinkCue) onLinkCue(v[1]);
+      // [0x0B][cue][press?]: mesh link alert, see LINK_CUE in constants.js.
+      const stale = v[1] === LINK_CUE.NO_PEERS && v.length >= 3 && v[2] !== pttPress;
+      if (!stale && onLinkCue) onLinkCue(v[1]);
     }
   };
 }
@@ -191,13 +196,18 @@ export function sendToggle(type, ch, on) {
 // -----------------------------------------------------------------------------
 // sendByte(byte)
 // -----------------------------------------------------------------------------
-// Sends a single-byte command.  Used for:
+// Sends a command with no arguments of its own.  PTT_DOWN goes out with its
+// press number: [0x09][press].  Used for:
 //   - PTT_DOWN  (0x09)
 //   - PTT_UP    (0x0A)
 //   - RX_ALL_ON (0x05), RX_ALL_OFF (0x06)
 //   - TX_ALL_ON (0x07), TX_ALL_OFF (0x08)
 export function sendByte(byte) {
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(new Uint8Array([byte]).buffer);
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const frame = [byte];
+  if (byte === MSG_TYPE.PTT_DOWN) {
+    pttPress = (pttPress + 1) & 0xff;
+    frame.push(pttPress);
   }
+  ws.send(new Uint8Array(frame).buffer);
 }
