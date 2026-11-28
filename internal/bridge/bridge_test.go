@@ -7,6 +7,8 @@ import (
 	"connectrpc.com/connect"
 	commsv1 "github.com/openmanet/openmanetd/internal/api/openmanet/comms/v1"
 	"github.com/openmanet/openmanetd/internal/websocket"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -243,5 +245,24 @@ func TestBridge_HandleSendPTTEvent(t *testing.T) {
 
 	if len(comms.pttCalls) != 1 || comms.pttCalls[0] != 1 {
 		t.Errorf("expected PTT event 1, got %v", comms.pttCalls)
+	}
+}
+
+func TestBridge_HandleMessage_PTTEventValues(t *testing.T) {
+	tests := []struct {
+		name   string
+		opcode byte
+		want   int32
+	}{
+		{"press sends PTTDown (0)", websocket.OpcodePTTDown, 0},
+		{"release sends PTTUp (1)", websocket.OpcodePTTUp, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b, mock := newTestBridge()
+			b.HandleMessage(&websocket.Client{}, []byte{tt.opcode})
+			require.Len(t, mock.pttCalls, 1)
+			assert.Equal(t, tt.want, mock.pttCalls[0])
+		})
 	}
 }

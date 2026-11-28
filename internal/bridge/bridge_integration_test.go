@@ -160,11 +160,25 @@ func TestIntegration_WSClientToRPC(t *testing.T) {
 
 	select {
 	case req := <-commsHandler.pttCalls:
-		if req.Event != 1 {
-			t.Errorf("PTT event = %d, want 1", req.Event)
+		if req.Event != 0 {
+			t.Errorf("PTT event = %d, want 0 (PTTDown)", req.Event)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for SendPTTEvent RPC")
+	}
+
+	// Send a PTT-up message.
+	if err := conn.WriteMessage(websocket.BinaryMessage, []byte{ws.OpcodePTTUp}); err != nil {
+		t.Fatalf("WS write: %v", err)
+	}
+
+	select {
+	case req := <-commsHandler.pttCalls:
+		if req.Event != 1 {
+			t.Errorf("PTT event = %d, want 1 (PTTUp)", req.Event)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SendPTTEvent RPC (PTT up)")
 	}
 }
 
