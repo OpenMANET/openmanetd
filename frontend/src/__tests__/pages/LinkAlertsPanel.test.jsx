@@ -190,7 +190,7 @@ describe('LinkAlertsPanel', () => {
 
     it('ArrowRight and ArrowDown select the next preset and move focus', async () => {
       fetchLinkAlerts.mockResolvedValue(state());
-      updateLinkAlerts.mockReturnValue(new Promise(() => {}));
+      updateLinkAlerts.mockImplementation(async (fields) => state(fields));
       renderPanel();
       const three = await screen.findByRole('radio', { name: '3 MIN' });
 
@@ -200,13 +200,14 @@ describe('LinkAlertsPanel', () => {
       expect(screen.getByRole('radio', { name: '5 MIN' })).toHaveFocus();
       expect(screen.getByRole('radio', { name: '5 MIN' })).toHaveAttribute('tabindex', '0');
 
+      await act(async () => {});
       fireEvent.keyDown(screen.getByRole('radio', { name: '5 MIN' }), { key: 'ArrowDown' });
       expect(updateLinkAlerts).toHaveBeenLastCalledWith({ restoredAfterSec: 600 });
     });
 
     it('ArrowLeft and ArrowUp select the previous preset', async () => {
       fetchLinkAlerts.mockResolvedValue(state());
-      updateLinkAlerts.mockReturnValue(new Promise(() => {}));
+      updateLinkAlerts.mockImplementation(async (fields) => state(fields));
       renderPanel();
       const three = await screen.findByRole('radio', { name: '3 MIN' });
 
@@ -214,13 +215,14 @@ describe('LinkAlertsPanel', () => {
       expect(updateLinkAlerts).toHaveBeenCalledWith({ restoredAfterSec: 120 });
       expect(screen.getByRole('radio', { name: '2 MIN' })).toHaveFocus();
 
+      await act(async () => {});
       fireEvent.keyDown(screen.getByRole('radio', { name: '2 MIN' }), { key: 'ArrowUp' });
       expect(updateLinkAlerts).toHaveBeenLastCalledWith({ restoredAfterSec: 60 });
     });
 
     it('wraps at both ends', async () => {
       fetchLinkAlerts.mockResolvedValue(state({ restoredAfterSec: 900 }));
-      updateLinkAlerts.mockReturnValue(new Promise(() => {}));
+      updateLinkAlerts.mockImplementation(async (fields) => state(fields));
       renderPanel();
       const last = await screen.findByRole('radio', { name: '15 MIN' });
 
@@ -228,13 +230,14 @@ describe('LinkAlertsPanel', () => {
       expect(updateLinkAlerts).toHaveBeenLastCalledWith({ restoredAfterSec: 60 });
       expect(screen.getByRole('radio', { name: '1 MIN' })).toHaveFocus();
 
+      await act(async () => {});
       fireEvent.keyDown(screen.getByRole('radio', { name: '1 MIN' }), { key: 'ArrowLeft' });
       expect(updateLinkAlerts).toHaveBeenLastCalledWith({ restoredAfterSec: 900 });
     });
 
     it('steps from the focused radio, not the tab stop', async () => {
       fetchLinkAlerts.mockResolvedValue(state()); // 3 MIN is the tab stop
-      updateLinkAlerts.mockReturnValue(new Promise(() => {}));
+      updateLinkAlerts.mockImplementation(async (fields) => state(fields));
       renderPanel();
       const ten = await screen.findByRole('radio', { name: '10 MIN' });
       act(() => { ten.focus(); });
@@ -247,7 +250,7 @@ describe('LinkAlertsPanel', () => {
 
     it('falls back to the tab stop when the key does not come from a radio', async () => {
       fetchLinkAlerts.mockResolvedValue(state());
-      updateLinkAlerts.mockReturnValue(new Promise(() => {}));
+      updateLinkAlerts.mockImplementation(async (fields) => state(fields));
       renderPanel();
       await screen.findByRole('radio', { name: '3 MIN' });
 
@@ -281,5 +284,85 @@ describe('LinkAlertsPanel', () => {
     await act(async () => { vi.advanceTimersByTime(3000); });
 
     expect(screen.getByText('● ISOLATED · 48s')).toBeTruthy();
+  });
+
+  // Update calls that stay pending until the test resolves them.
+  function deferredWrites() {
+    const writes = [];
+    updateLinkAlerts.mockImplementation((fields) => new Promise((resolve) => writes.push({ fields, resolve })));
+    return writes;
+  }
+
+  async function renderReady() {
+    renderPanel();
+    await waitFor(() => expect(screen.getByRole('radio', { name: '3 MIN' })).toHaveAttribute('aria-checked', 'true'));
+  }
+
+  const radio = (name) => screen.getByRole('radio', { name });
+  const blockToggle = () => screen.getByRole('button', { name: 'Block PTT when isolated' });
+
+  it('sends one write per setting at a time and then only the latest value', async () => {
+    fetchLinkAlerts.mockResolvedValue(state());
+    const writes = deferredWrites();
+    await renderReady();
+
+    fireEvent.click(radio('2 MIN'));
+    fireEvent.click(radio('5 MIN'));
+    fireEvent.click(radio('10 MIN'));
+    expect(writes.map((w) => w.fields)).toEqual([{ restoredAfterSec: 120 }]);
+
+    await act(async () => writes[0].resolve(state({ restoredAfterSec: 120 })));
+    expect(writes.map((w) => w.fields)).toEqual([{ restoredAfterSec: 120 }, { restoredAfterSec: 600 }]);
+    expect(radio('10 MIN')).toHaveAttribute('aria-checked', 'true');
+
+    await act(async () => writes[1].resolve(state({ restoredAfterSec: 600 })));
+    expect(radio('10 MIN')).toHaveAttribute('aria-checked', 'true');
+    expect(writes).toHaveLength(2);
+  });
+
+  it('still sends a queued value after an earlier write fails', async () => {
+    fetchLinkAlerts.mockResolvedValue(state());
+    const writes = deferredWrites();
+    await renderReady();
+
+    fireEvent.click(radio('2 MIN'));
+    fireEvent.click(radio('5 MIN'));
+    await act(async () => writes[0].resolve(null));
+    expect(writes[1].fields).toEqual({ restoredAfterSec: 300 });
+
+    await act(async () => writes[1].resolve(state({ restoredAfterSec: 300 })));
+    expect(radio('5 MIN')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByText('Link alerts unavailable — request failed.')).toBeNull();
+  });
+
+  it('takes only the written setting from an update response', async () => {
+    fetchLinkAlerts.mockResolvedValue(state());
+    const writes = deferredWrites();
+    await renderReady();
+
+    fireEvent.click(blockToggle());
+    fireEvent.click(radio('5 MIN'));
+    await act(async () => writes[0].resolve(state({ noPeersBlock: false })));
+    // The threshold response was produced before the toggle took effect.
+    await act(async () => writes[1].resolve(state({ noPeersBlock: true, restoredAfterSec: 300 })));
+
+    expect(blockToggle()).toHaveAttribute('aria-pressed', 'false');
+    expect(radio('5 MIN')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('ignores settings from a poll that started before a write', async () => {
+    fetchLinkAlerts.mockResolvedValueOnce(state());
+    await renderReady();
+
+    let resolvePoll;
+    fetchLinkAlerts.mockImplementationOnce(() => new Promise((resolve) => { resolvePoll = resolve; }));
+    await act(async () => { vi.advanceTimersByTime(5000); });
+    expect(resolvePoll).toBeTypeOf('function');
+
+    updateLinkAlerts.mockResolvedValue(state({ restoredAfterSec: 300 }));
+    await act(async () => { fireEvent.click(radio('5 MIN')); });
+    await act(async () => resolvePoll(state({ restoredAfterSec: 180 })));
+
+    expect(radio('5 MIN')).toHaveAttribute('aria-checked', 'true');
   });
 });
