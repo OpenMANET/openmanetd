@@ -107,6 +107,10 @@ func (m *RadioSettings) CloneVT() *RadioSettings {
 		tmpVal := *rhs
 		r.AckTimeoutAdjust = &tmpVal
 	}
+	if rhs := m.LinkDistanceMeters; rhs != nil {
+		tmpVal := *rhs
+		r.LinkDistanceMeters = &tmpVal
+	}
 	if len(m.unknownFields) > 0 {
 		r.unknownFields = make([]byte, len(m.unknownFields))
 		copy(r.unknownFields, m.unknownFields)
@@ -281,6 +285,9 @@ func (this *RadioSettings) EqualVT(that *RadioSettings) bool {
 		return false
 	}
 	if p, q := this.AckTimeoutAdjust, that.AckTimeoutAdjust; (p == nil && q != nil) || (p != nil && (q == nil || *p != *q)) {
+		return false
+	}
+	if p, q := this.LinkDistanceMeters, that.LinkDistanceMeters; (p == nil && q != nil) || (p != nil && (q == nil || *p != *q)) {
 		return false
 	}
 	return string(this.unknownFields) == string(that.unknownFields)
@@ -554,6 +561,11 @@ func (m *RadioSettings) MarshalToSizedBufferVT(dAtA []byte) (int, error) {
 	if m.unknownFields != nil {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
+	}
+	if m.LinkDistanceMeters != nil {
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(*m.LinkDistanceMeters))
+		i--
+		dAtA[i] = 0x68
 	}
 	if m.AckTimeoutAdjust != nil {
 		i = protohelpers.EncodeVarint(dAtA, i, uint64(*m.AckTimeoutAdjust))
@@ -970,6 +982,11 @@ func (m *RadioSettings) MarshalToSizedBufferVTStrict(dAtA []byte) (int, error) {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if m.LinkDistanceMeters != nil {
+		i = protohelpers.EncodeVarint(dAtA, i, uint64(*m.LinkDistanceMeters))
+		i--
+		dAtA[i] = 0x68
+	}
 	if m.AckTimeoutAdjust != nil {
 		i = protohelpers.EncodeVarint(dAtA, i, uint64(*m.AckTimeoutAdjust))
 		i--
@@ -1310,6 +1327,9 @@ func (m *RadioSettings) SizeVT() (n int) {
 	}
 	if m.AckTimeoutAdjust != nil {
 		n += 1 + protohelpers.SizeOfVarint(uint64(*m.AckTimeoutAdjust))
+	}
+	if m.LinkDistanceMeters != nil {
+		n += 1 + protohelpers.SizeOfVarint(uint64(*m.LinkDistanceMeters))
 	}
 	n += len(m.unknownFields)
 	return n
@@ -2214,6 +2234,26 @@ func (m *RadioSettings) UnmarshalVT(dAtA []byte) error {
 				}
 			}
 			m.AckTimeoutAdjust = &v
+		case 13:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field LinkDistanceMeters", wireType)
+			}
+			var v uint32
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= uint32(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.LinkDistanceMeters = &v
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -3517,6 +3557,26 @@ func (m *RadioSettings) UnmarshalVTUnsafe(dAtA []byte) error {
 				}
 			}
 			m.AckTimeoutAdjust = &v
+		case 13:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field LinkDistanceMeters", wireType)
+			}
+			var v uint32
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= uint32(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.LinkDistanceMeters = &v
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])

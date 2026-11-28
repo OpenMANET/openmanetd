@@ -557,8 +557,10 @@ type RadioSettings struct {
 	MeshRssiThreshold *int32 `protobuf:"varint,11,opt,name=mesh_rssi_threshold,json=meshRssiThreshold,proto3,oneof" json:"mesh_rssi_threshold,omitempty"`
 	// Morse radio ACK timeout adjustment in microseconds. Omit on update to preserve it.
 	AckTimeoutAdjust *uint32 `protobuf:"varint,12,opt,name=ack_timeout_adjust,json=ackTimeoutAdjust,proto3,oneof" json:"ack_timeout_adjust,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Maximum direct radio-to-radio distance. Absent for legacy raw ACK values.
+	LinkDistanceMeters *uint32 `protobuf:"varint,13,opt,name=link_distance_meters,json=linkDistanceMeters,proto3,oneof" json:"link_distance_meters,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *RadioSettings) Reset() {
@@ -671,6 +673,13 @@ func (x *RadioSettings) GetMeshRssiThreshold() int32 {
 func (x *RadioSettings) GetAckTimeoutAdjust() uint32 {
 	if x != nil && x.AckTimeoutAdjust != nil {
 		return *x.AckTimeoutAdjust
+	}
+	return 0
+}
+
+func (x *RadioSettings) GetLinkDistanceMeters() uint32 {
+	if x != nil && x.LinkDistanceMeters != nil {
+		return *x.LinkDistanceMeters
 	}
 	return 0
 }
@@ -874,7 +883,7 @@ const file_openmanet_wifi_config_v1_wifi_config_proto_rawDesc = "" +
 	"\n" +
 	"mesh_peers\x18\n" +
 	" \x01(\x05R\tmeshPeers\x12?\n" +
-	"\twifi_mode\x18\v \x01(\x0e2\".openmanet.wifi_config.v1.WifiModeR\bwifiMode\"\x98\x06\n" +
+	"\twifi_mode\x18\v \x01(\x0e2\".openmanet.wifi_config.v1.WifiModeR\bwifiMode\"\xf1\x06\n" +
 	"\rRadioSettings\x12;\n" +
 	"\x04ssid\x18\x01 \x01(\tB'\xbaH$r\"\x10\x01\x18 \x92\x02\topenmanet\x92\x02\x0fmy-wifi-networkR\x04ssid\x126\n" +
 	"\amesh_id\x18\x02 \x01(\tB\x18\xbaH\x15r\x13\x18 \x92\x02\x0eopenmanet-meshH\x00R\x06meshId\x88\x01\x01\x12(\n" +
@@ -892,7 +901,8 @@ const file_openmanet_wifi_config_v1_wifi_config_proto_rawDesc = "" +
 	"\x04mode\x18\n" +
 	" \x01(\x0e2\".openmanet.wifi_config.v1.WifiModeR\x04mode\x12[\n" +
 	"\x13mesh_rssi_threshold\x18\v \x01(\x05B&\xbaH#\x1a!@\xb0\xff\xff\xff\xff\xff\xff\xff\xff\x01\x18\xba\xff\xff\xff\xff\xff\xff\xff\xff\x01(\xab\xff\xff\xff\xff\xff\xff\xff\xff\x01H\x04R\x11meshRssiThreshold\x88\x01\x01\x121\n" +
-	"\x12ack_timeout_adjust\x18\f \x01(\rH\x05R\x10ackTimeoutAdjust\x88\x01\x01B\n" +
+	"\x12ack_timeout_adjust\x18\f \x01(\rH\x05R\x10ackTimeoutAdjust\x88\x01\x01\x12>\n" +
+	"\x14link_distance_meters\x18\r \x01(\rB\a\xbaH\x04*\x02 \x00H\x06R\x12linkDistanceMeters\x88\x01\x01B\n" +
 	"\n" +
 	"\b_mesh_idB\v\n" +
 	"\t_passwordB\n" +
@@ -900,7 +910,8 @@ const file_openmanet_wifi_config_v1_wifi_config_proto_rawDesc = "" +
 	"\b_countryB\v\n" +
 	"\t_disabledB\x16\n" +
 	"\x14_mesh_rssi_thresholdB\x15\n" +
-	"\x13_ack_timeout_adjust\"\xe6\x01\n" +
+	"\x13_ack_timeout_adjustB\x17\n" +
+	"\x15_link_distance_meters\"\xe6\x01\n" +
 	"\x0fConnectedClient\x12\x1a\n" +
 	"\bhostname\x18\x01 \x01(\tR\bhostname\x12\x1f\n" +
 	"\vmac_address\x18\x02 \x01(\tR\n" +

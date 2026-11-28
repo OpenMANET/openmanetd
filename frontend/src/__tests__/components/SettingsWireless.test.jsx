@@ -868,23 +868,23 @@ describe('TestSettingsWirelessMobileCards', () => {
   });
 });
 
-describe('HaLow ACK timeout', () => {
-  it('shows guidance, validates the range and sends a custom timeout', async () => {
+describe('HaLow link distance', () => {
+  it('previews a distance estimate and saves only the distance', async () => {
     mockListRadios.mockResolvedValue({ radios: [RADIO_S1G] });
     mockGetRadioStatus.mockResolvedValue({ status: STATUS_S1G });
     mockGetRadioSettings.mockResolvedValue(SETTINGS_S1G);
     mockUpdateRadioSettings.mockResolvedValue({ success: true });
     render(<SettingsWireless />);
-    const input = await screen.findByLabelText('ACK timeout adjustment (µs)');
-    expect(input).toHaveValue(150);
-    fireEvent.click(screen.getByRole('button', { name: 'About ACK timeout' }));
-    expect(screen.getByText(/For a 20 km hop/)).toBeVisible();
-    fireEvent.change(input, { target: { value: '-1' } });
+    const input = await screen.findByLabelText('Link distance (meters)');
+    expect(input).toHaveValue(null);
+    expect(screen.getByText('Configured ACK adjustment: 150 µs')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'About link distance' }));
+    expect(screen.getByText(/Use the longest single hop/)).toBeVisible();
+    fireEvent.change(input, { target: { value: '0' } });
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
-    fireEvent.change(input, { target: { value: '212' } });
+    fireEvent.change(input, { target: { value: '20000' } });
+    expect(screen.getByText('Estimated ACK adjustment: 194 µs')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    expect(mockUpdateRadioSettings).toHaveBeenCalledWith(expect.objectContaining({
-      settings: expect.objectContaining({ ackTimeoutAdjust: 212 }),
-    }));
+    expect(mockUpdateRadioSettings).toHaveBeenCalledWith({ radioName: RADIO_S1G.name, linkDistanceMeters: 20000 });
   });
 });

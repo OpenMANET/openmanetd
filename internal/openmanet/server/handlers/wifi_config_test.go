@@ -2716,3 +2716,20 @@ func TestRadioSettingsAckTimeout(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint32(180), resp.GetSettings().GetAckTimeoutAdjust())
 }
+
+func TestLinkDistanceStoresMetersAndEstimatedTimeout(t *testing.T) {
+	svc := newTestWifiConfigService(t)
+	ctx := context.Background()
+
+	for meters, want := range map[uint32]uint32{1: 61, 5000: 94, 13500: 150, 20000: 194, 4294967295: 28633176} {
+		req := &wificonfigv1.UpdateRadioSettingsRequest{RadioName: "radio3", LinkDistanceMeters: proto.Uint32(meters)}
+		saved, err := svc.UpdateRadioSettings(ctx, req)
+		require.NoError(t, err)
+		require.True(t, saved.GetSuccess())
+
+		read, err := svc.GetRadioSettings(ctx, &wificonfigv1.GetRadioSettingsRequest{RadioName: "radio3"})
+		require.NoError(t, err)
+		require.Equal(t, meters, read.GetSettings().GetLinkDistanceMeters())
+		require.Equal(t, want, read.GetSettings().GetAckTimeoutAdjust())
+	}
+}

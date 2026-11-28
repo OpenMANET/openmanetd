@@ -103,7 +103,7 @@ function settingsEqual(a, b) {
     a.channel === b.channel &&
     a.bandwidth === b.bandwidth &&
     a.txPower === b.txPower &&
-    a.ackTimeoutAdjust === b.ackTimeoutAdjust &&
+    a.linkDistanceMeters === b.linkDistanceMeters &&
     (a.country ?? '') === (b.country ?? '') &&
     a.encryption === b.encryption &&
     (a.disabled ?? false) === (b.disabled ?? false) &&
@@ -370,10 +370,11 @@ function RadioCard({ radio, prefill, reloadKey = 0, onCardChange }) {
         delete payload.meshRssiThreshold;
       }
       if (payload.ackTimeoutAdjust === original?.ackTimeoutAdjust) delete payload.ackTimeoutAdjust;
-      const resp = await wifiClient.updateRadioSettings({
-        radioName: radio.name,
-        settings: payload,
-      });
+      const distanceChanged = draft.linkDistanceMeters !== original?.linkDistanceMeters;
+      if (!distanceChanged) delete payload.linkDistanceMeters;
+      const distanceOnly = distanceChanged && settingsEqual(original, { ...draft, linkDistanceMeters: original?.linkDistanceMeters });
+      const changes = distanceOnly ? { linkDistanceMeters: draft.linkDistanceMeters } : { settings: payload };
+      const resp = await wifiClient.updateRadioSettings({ radioName: radio.name, ...changes });
       if (resp.success === false) throw new Error(resp.message || 'Update failed');
       setSuccess('Settings saved. Wireless is restarting; your connection may drop if you are on this radio.');
       setTimeout(() => loadCard(), 2000);
@@ -414,8 +415,10 @@ function RadioCard({ radio, prefill, reloadKey = 0, onCardChange }) {
   const mesh = isMeshMode(draft?.mode);
   const showFloor = mesh && !isS1G;
   const showAck = isS1G && original?.ackTimeoutAdjust != null;
-  const ack = draft?.ackTimeoutAdjust;
-  const invalidAck = showAck && (!Number.isInteger(ack) || ack < 0 || ack > 0xffffffff);
+  const distance = draft?.linkDistanceMeters;
+  const validDistance = Number.isInteger(distance) && distance > 0 && distance <= 0xffffffff;
+  const invalidDistance = showAck && distance !== original?.linkDistanceMeters && !validDistance;
+  const estimate = validDistance ? 60 + Math.ceil(distance / 150) : null;
   const floorOptions = meshRssiOptions(draft?.meshRssiThreshold);
 
   return (
@@ -550,29 +553,30 @@ function RadioCard({ radio, prefill, reloadKey = 0, onCardChange }) {
           {showAck && (
             <div className="lat-field">
               <div>
-                <label htmlFor={`ack-${radio.name}`}>ACK timeout adjustment (µs)</label>{' '}
+                <label htmlFor={`distance-${radio.name}`}>Link distance (meters)</label>{' '}
                 <button type="button" className="lat-btn ghost ack-info"
-                  aria-label="About ACK timeout" aria-expanded={showAckInfo}
-                  aria-controls={`ack-help-${radio.name}`} onClick={() => setShowAckInfo(v => !v)}>
+                  aria-label="About link distance" aria-expanded={showAckInfo}
+                  aria-controls={`distance-help-${radio.name}`} onClick={() => setShowAckInfo(v => !v)}>
                   ⓘ
                 </button>
               </div>
-              <input id={`ack-${radio.name}`} className="lat-input" type="number"
-                min="0" max="4294967295" step="1" list={`ack-options-${radio.name}`}
-                value={ack ?? ''} aria-invalid={invalidAck}
-                onChange={e => update('ackTimeoutAdjust', e.target.value === '' ? null : e.target.valueAsNumber)} />
-              <datalist id={`ack-options-${radio.name}`}>
-                <option value="150">OpenMANET default</option>
-                <option value="180">20 km trial</option>
-                <option value="300">Longer wait</option>
-              </datalist>
-              {invalidAck && <span className="hint">Enter a whole number from 0 to 4294967295 µs.</span>}
-              <div className="hint" id={`ack-help-${radio.name}`} hidden={!showAckInfo}>
-                The radio waits for an acknowledgment before retrying. A short timeout can cause
-                unnecessary retries. A longer timeout delays retries when an ACK is lost.
-                Start with 150 µs for nearby peers. For a 20 km hop, compare 180 and 300 µs
-                and check retries and throughput at both ends. Round-trip travel takes about
-                7 µs per km, plus radio processing time. Use the longest single hop in a mesh.
+              <input id={`distance-${radio.name}`} className="lat-input" type="number"
+                min="1" max="4294967295" step="1" placeholder="e.g. 20000"
+                value={Number.isFinite(distance) ? distance : ''} aria-invalid={invalidDistance}
+                aria-describedby={`distance-hint-${radio.name}`}
+                onChange={e => update('linkDistanceMeters', e.target.value === '' && original?.linkDistanceMeters == null
+                  ? undefined : e.target.valueAsNumber)} />
+              <span className="hint" id={`distance-hint-${radio.name}`}>
+                Set this to the maximum range between any two directly connected radios.
+              </span>
+              {invalidDistance && <span className="hint">Enter a positive whole number of meters.</span>}
+              <output className="hint" aria-live="polite">
+                {estimate != null ? `Estimated ACK adjustment: ${estimate} µs` : `Configured ACK adjustment: ${original.ackTimeoutAdjust} µs`}
+              </output>
+              <div className="hint" id={`distance-help-${radio.name}`} hidden={!showAckInfo}>
+                Use the longest single hop in your mesh. The estimate starts at 60 µs and adds
+                about 6.67 µs per kilometer for round-trip travel. For example, 5,000 m gives
+                94 µs and 20,000 m gives 194 µs. Check retries and throughput on the actual link.
               </div>
             </div>
           )}
@@ -600,7 +604,7 @@ function RadioCard({ radio, prefill, reloadKey = 0, onCardChange }) {
 
       {dirty && (
         <div className="actions-row">
-          <button type="button" className="lat-btn primary" onClick={save} disabled={saving || invalidAck}>
+          <button type="button" className="lat-btn primary" onClick={save} disabled={saving || invalidDistance}>
             {saving ? 'Saving…' : 'Save'}
           </button>
           <button type="button" className="lat-btn ghost" onClick={cancel} disabled={saving}>
