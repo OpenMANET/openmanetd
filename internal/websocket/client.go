@@ -40,6 +40,7 @@ type Client struct {
 	rxEnabled  [MaxChannels]bool
 	txEnabled  [MaxChannels]bool
 	txBlocked  bool
+	pttHeld    bool
 }
 
 // NewClient creates a new Client bound to the given hub and connection.
@@ -101,6 +102,21 @@ func (c *Client) TXBlocked() bool {
 	defer c.mu.RUnlock()
 
 	return c.txBlocked
+}
+
+// SetPTTHeld sets whether this client holds a PTT press that was not refused.
+func (c *Client) SetPTTHeld(on bool) {
+	c.mu.Lock()
+	c.pttHeld = on
+	c.mu.Unlock()
+}
+
+// PTTHeld reports whether this client holds a PTT press that was not refused.
+func (c *Client) PTTHeld() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.pttHeld
 }
 
 // SetAllRX sets all channel RX states.
