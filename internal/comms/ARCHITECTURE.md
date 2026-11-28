@@ -845,10 +845,10 @@ PTTDown / (PTTToggle when not broadcasting)
 isReceivingRemote(rt)?  → log "channel busy"; return  ← half-duplex
   │
   ▼
-linkSettings().NoPeersBlock && rt.Link.IsolatedNow()?
+hardware && linkSettings().NoPeersBlock && rt.Link.IsolatedNow()?
+  │        (web mode is decided by the SendPTTEvent handler instead)
   ├─ yes → rt.Link.NotePTTBlocked(); log "PTT refused"
-  │        hardware: playCue(CueNoPeers) ("Denied", no settle wait)
-  │        web:      no device cue (bridge relays 0x0B 0x01 to browser)
+  │        playCue(CueNoPeers) ("Denied", no settle wait)
   │        return — Broadcasting stays false, TX gate never opens, so
   │        the matching PTTUp is a silent no-op
   └─ no  → continue                        ← fails open (nil watcher,
@@ -1303,10 +1303,12 @@ HTTP handlers.
 
 #### Web path: link-alert refusal
 
-`CommsService.SendPTTEvent` refuses an isolated web `PTTDown` itself
-(`svc.PTTBlockedNoPeers()`), returning `success=false` with
+`CommsService.SendPTTEvent` is the one place web PTT is decided:
+`beginTransmission` does not re-check in web mode. A press that would start
+TX (`PTTDown`, or a `PTTToggle` while idle) with no mesh peers
+(`svc.PTTBlockedNoPeers()`) is refused, returning `success=false` with
 `blocked_reason = PTT_BLOCK_REASON_NO_PEERS` and never pushing the event.
-Releases and toggles pass through. The bridge reacts to that reason by
+Releases always pass through. The bridge reacts to that reason by
 marking the client TX-blocked (its `TX_AUDIO` frames are dropped until
 PTT up or the next PTT down clears the block) and sending WebSocket
 opcode `0x0B 0x01` (no-peers). It also
@@ -1316,17 +1318,12 @@ client is connected the poll re-baselines `restored_cues` and makes no
 RPC, so a browser that connects later never hears a stale "Rise". In web
 mode the device stays silent; the browser plays both cues.
 
-In web mode that pair, the `SendPTTEvent` `PTTDown` check plus the bridge
-TX block, is the only refusal that keeps audio off the air. The web TX
-path (`StreamAudioTx` → `webaudio.Bridge.InjectTxFrame` →
-`sendToAllPorts`) is not gated by `Broadcasting`, so a refusal made only
-by `beginTransmission` does not stop audio. Two cases reach it: a
-`PTTToggle` that would start TX (only a third-party RPC client sends one;
-the bridge sends `PTTDown` and `PTTUp`), and a `PTTDown` that passed the
-`SendPTTEvent` check but found the node isolated by the time the event
-loop ran `beginTransmission`. Both are refused and counted in
-`ptt_blocked`, but frames the client streams to `StreamAudioTx` are still
-sent.
+Browser audio is not gated by `Broadcasting`, so the web bridge's send
+function also drops every frame while the node is isolated and the block is
+on (`webAudioBlocked`: `linkSettings().NoPeersBlock && rt.Link.Isolated()`,
+fail-open like the press check and without requesting a cache refresh).
+A client that ignores `blocked_reason`, or whose link drops between the
+press and its audio, therefore sends nothing.
 
 ### Registry
 

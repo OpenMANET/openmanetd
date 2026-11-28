@@ -929,8 +929,9 @@ func TestSendPTTEvent_ReleaseNeverRefused(t *testing.T) {
 	assert.Equal(t, control.PTTUp, ev)
 }
 
-func TestSendPTTEvent_ToggleNotRefusedWhenIsolated(t *testing.T) {
+func TestSendPTTEvent_ToggleStopNotRefusedWhenIsolated(t *testing.T) {
 	live, _ := linkService(t, 0)
+	live.Rt.Broadcasting.Store(true) // this toggle ends a transmission
 	next := pttEvents(t, live)
 	svc := &handlers.CommsService{Cfg: &config.Config{}, Log: zerolog.Nop(), Service: func() *comms.Service { return live }}
 
@@ -941,4 +942,23 @@ func TestSendPTTEvent_ToggleNotRefusedWhenIsolated(t *testing.T) {
 	ev, got := next()
 	require.True(t, got)
 	assert.Equal(t, control.PTTToggle, ev)
+}
+
+func TestSendPTTEvent_ToggleStartRefusedWhenIsolated(t *testing.T) {
+	live, w := linkService(t, 0)
+	next := pttEvents(t, live)
+	svc := &handlers.CommsService{Cfg: &config.Config{}, Log: zerolog.Nop(), Service: func() *comms.Service { return live }}
+
+	resp, err := svc.SendPTTEvent(context.Background(), &commsv1.SendPTTEventRequest{Event: 2})
+	require.NoError(t, err)
+	assert.False(t, resp.GetSuccess())
+	assert.Equal(t, commsv1.PTTBlockReason_PTT_BLOCK_REASON_NO_PEERS, resp.GetBlockedReason())
+
+	_, got := next()
+	assert.False(t, got, "refused toggle must not be pushed")
+
+	var snap linkwatch.Snapshot
+
+	w.Snapshot(&snap)
+	assert.Equal(t, int64(1), snap.PTTBlocked)
 }

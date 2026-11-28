@@ -405,23 +405,21 @@ func (c *CommsService) SendPTTEvent(_ context.Context, req *commsv1.SendPTTEvent
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid PTT event type"))
 	}
 
-	// A press that would start TX with no mesh peers is refused here so the
-	// browser can cue it. In web mode this check, together with the bridge's
-	// TX block on the refused client, is what keeps refused audio off the
-	// air: StreamAudioTx -> InjectTxFrame is not gated by Broadcasting.
-	// Releases and toggles pass. A toggle that would start TX (only a
-	// third-party RPC client sends one) or a press that passes here but
-	// finds the node isolated by the time the event loop runs it is refused
-	// by beginTransmission, which does not gate InjectTxFrame.
-	if ev == control.PTTDown {
-		if svc := c.commsService(); svc.PTTBlockedNoPeers() {
-			svc.NotePTTBlocked()
+	// Web PTT is decided here, once, so the client always learns the outcome:
+	// beginTransmission does not re-check in web mode. A press that would
+	// start TX (PTTDown, or a toggle while idle) with no mesh peers is
+	// refused. Releases are never refused. Browser audio is separately
+	// dropped while isolated, whatever the client does with the refusal.
+	svc := c.commsService()
+	starts := ev == control.PTTDown || (ev == control.PTTToggle && !svc.IsBroadcasting())
 
-			return &commsv1.SendPTTEventResponse{
-				Success:       false,
-				BlockedReason: commsv1.PTTBlockReason_PTT_BLOCK_REASON_NO_PEERS,
-			}, nil
-		}
+	if starts && svc.PTTBlockedNoPeers() {
+		svc.NotePTTBlocked()
+
+		return &commsv1.SendPTTEventResponse{
+			Success:       false,
+			BlockedReason: commsv1.PTTBlockReason_PTT_BLOCK_REASON_NO_PEERS,
+		}, nil
 	}
 
 	ws.Push(ev)

@@ -265,6 +265,13 @@ func (cfg *CommsConfig) blockedNoPeers(rt *CommsRuntime) bool {
 	return cfg.linkSettings().NoPeersBlock && rt.Link.IsolatedNow()
 }
 
+// webAudioBlocked reports whether browser audio must be dropped: the no-peers
+// block is on and no peer is heard. Asked once per frame, so it does not
+// request a cache refresh.
+func (cfg *CommsConfig) webAudioBlocked(rt *CommsRuntime) bool {
+	return cfg.linkSettings().NoPeersBlock && rt.Link.Isolated()
+}
+
 // playCue plays a link alert cue on the local speaker: through the
 // announcer when there is one, otherwise the stop beep stands in. Never
 // blocks: Cue is a latest-wins hand-off, and the fallback drains the
@@ -318,14 +325,13 @@ func (cfg *CommsConfig) beginTransmission(rt *CommsRuntime) {
 	// No mesh peer heard: refuse before Broadcasting is set, so the TX gate
 	// never opens and the matching release is a silent no-op. No settle
 	// wait: nothing is transmitted, and the cue should play at once.
-	if cfg.blockedNoPeers(rt) {
+	//
+	// Web mode is decided once, by the SendPTTEvent handler, which can tell
+	// the client. Refusing again here could not.
+	if rt.WebBridge == nil && cfg.blockedNoPeers(rt) {
 		rt.Link.NotePTTBlocked()
 		cfg.Log.Info().Msg("PTTDown refused; no mesh peers heard")
-
-		// Web mode: the browser plays the cue (relayed by the bridge).
-		if rt.WebBridge == nil {
-			cfg.playCue(rt, announce.CueNoPeers)
-		}
+		cfg.playCue(rt, announce.CueNoPeers)
 
 		return
 	}

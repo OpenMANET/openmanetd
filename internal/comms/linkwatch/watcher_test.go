@@ -550,3 +550,16 @@ func TestWatcher_ConcurrentAccess(t *testing.T) {
 	w.Snapshot(&s)
 	assert.Positive(t, s.Transitions)
 }
+
+// Isolated answers the same question as IsolatedNow without asking the cache to
+// refresh, for callers that ask once per audio frame.
+func TestWatcher_IsolatedDoesNotRequestRefresh(t *testing.T) {
+	w, p, _, r := fixture(t)
+
+	p.set(linkwatch.Counts{}, nil)
+	assert.True(t, w.Isolated())
+	assert.Equal(t, 0, r.getRefreshes())
+
+	p.set(linkwatch.Counts{Neighbors: 1}, nil)
+	assert.False(t, w.Isolated())
+}
