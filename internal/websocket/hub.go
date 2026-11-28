@@ -90,6 +90,22 @@ func (h *Hub) Run(ctx context.Context) {
 	}
 }
 
+// SendTo queues data for one client, dropping it if the client has been
+// removed or its buffer is full. Every close of a client's send channel happens
+// under h.mu.Lock together with its removal, so holding the read lock and
+// checking membership means the channel cannot be closed underneath the send.
+// The send is non-blocking, so the lock is never held across a wait.
+func (h *Hub) SendTo(client *Client, data []byte) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	if _, ok := h.clients[client]; !ok {
+		return
+	}
+
+	client.trySend(data)
+}
+
 // BroadcastAudioRX sends an audio RX frame to all clients subscribed to the given channel.
 func (h *Hub) BroadcastAudioRX(channel byte, data []byte) {
 	h.mu.RLock()
