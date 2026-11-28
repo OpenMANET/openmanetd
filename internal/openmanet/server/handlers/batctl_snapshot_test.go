@@ -275,3 +275,270 @@ func TestBatctlSnapshotter_BackgroundLoopStopsOnContextCancel(t *testing.T) {
 	assert.LessOrEqual(t, origCalls.Load()-settled, int64(1),
 		"goroutine should stop refreshing after context cancel")
 }
+
+func linkCountsSnapshotter(
+	orig []batmanadv.Originator,
+	neigh *batmanadv.Neighbors,
+	neighErr error,
+	now func() time.Time,
+) *handlers.BatctlSnapshotter {
+	s := newTestSnapshotter(
+		func() ([]batmanadv.Originator, error) { return orig, nil },
+		func() (*batmanadv.Neighbors, error) { return neigh, neighErr },
+		func(string) (*batmanadv.MeshConfig, error) { return nil, nil },
+		func(string) (*batmanadv.Gateways, error) { return nil, nil },
+		func(string) (*batmanadv.BatHosts, error) { return nil, nil },
+	)
+	s.Now = now
+
+	return s
+}
+
+func TestBatctlSnapshotter_LinkCountsNotReady(t *testing.T) {
+	s := newTestSnapshotter(nil, nil, nil, nil, nil)
+
+	n, r, err := s.LinkCounts(10 * time.Second)
+	require.ErrorIs(t, err, handlers.ErrBatctlSnapshotNotReady)
+	assert.Zero(t, n)
+	assert.Zero(t, r)
+}
+
+func TestBatctlSnapshotter_LinkCountsBoundary(t *testing.T) {
+	t0 := time.Unix(1_000_000, 0)
+	neigh := batmanadv.Neighbors{
+		{HardIfname: "vxlan0", LastSeenMsecs: 500},
+		{HardIfname: "wlan0", LastSeenMsecs: 9_000},
+		{HardIfname: "wlan0", LastSeenMsecs: 10_000},
+		{HardIfname: "wlan0", LastSeenMsecs: 10_001},
+		{HardIfname: "wlan0", LastSeenMsecs: 250_000},
+	}
+	orig := []batmanadv.Originator{
+		{Best: true, LastSeenMs: 1_000},
+		{Best: true, LastSeenMs: 10_000},
+		{Best: true, LastSeenMs: 10_001},
+		{Best: false, LastSeenMs: 1_000},
+	}
+	s := linkCountsSnapshotter(orig, &neigh, nil, func() time.Time { return t0 })
+	s.Start(t.Context())
+
+	n, r, err := s.LinkCounts(10 * time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+	assert.Equal(t, 2, r)
+}
+
+func TestBatctlSnapshotter_LinkCountsAgesByCache(t *testing.T) {
+	t0 := time.Unix(1_000_000, 0)
+
+	var offsetNs atomic.Int64
+
+	now := func() time.Time { return t0.Add(time.Duration(offsetNs.Load())) }
+	neigh := batmanadv.Neighbors{
+		{HardIfname: "wlan0", LastSeenMsecs: 6_000},
+		{HardIfname: "wlan0", LastSeenMsecs: 8_000},
+	}
+	s := linkCountsSnapshotter(nil, &neigh, nil, now)
+	s.Start(t.Context())
+
+	offsetNs.Store(int64(3 * time.Second))
+
+	n, _, err := s.LinkCounts(10 * time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+}
+
+// TestBatctlSnapshotter_LinkCountsStaleCacheIsError pins fail-open on a
+// wedged refresh: once the cache itself is older than maxAge no row can be
+// fresh, so LinkCounts must report Unknown (an error), never 0 neighbours.
+func TestBatctlSnapshotter_LinkCountsStaleCacheIsError(t *testing.T) {
+	t0 := time.Unix(1_000_000, 0)
+
+	var offsetNs atomic.Int64
+
+	now := func() time.Time { return t0.Add(time.Duration(offsetNs.Load())) }
+	neigh := batmanadv.Neighbors{{HardIfname: "wlan0", LastSeenMsecs: 100}}
+	s := linkCountsSnapshotter(nil, &neigh, nil, now)
+	s.Start(t.Context())
+
+	offsetNs.Store(int64(10 * time.Second))
+
+	n, _, err := s.LinkCounts(10 * time.Second)
+	require.NoError(t, err, "a cache exactly maxAge old is not stale")
+	assert.Zero(t, n)
+
+	offsetNs.Store(int64(time.Minute))
+
+	n, r, err := s.LinkCounts(10 * time.Second)
+	require.ErrorIs(t, err, handlers.ErrBatctlSnapshotStale)
+	assert.Zero(t, n)
+	assert.Zero(t, r)
+}
+
+// TestBatctlSnapshotter_RefreshStampsBeforeLinkFetches pins that the cache
+// time is taken just before the originator and neighbour fetches, after the
+// slow vis and gateway fetches, so a slow vis exec does not age live rows.
+func TestBatctlSnapshotter_RefreshStampsBeforeLinkFetches(t *testing.T) {
+	t0 := time.Unix(1_000_000, 0)
+
+	var offsetNs atomic.Int64
+
+	now := func() time.Time { return t0.Add(time.Duration(offsetNs.Load())) }
+	advance := func(d time.Duration) { offsetNs.Add(int64(d)) }
+
+	neigh := batmanadv.Neighbors{{HardIfname: "wlan0", LastSeenMsecs: 8_000}}
+	s := linkCountsSnapshotter(nil, &neigh, nil, now)
+	// The neighbour fetch itself takes 2 s. The stamp must precede it, so the
+	// cache is 2 s old when Start returns: 8 s + 2 s is exactly the timeout.
+	// A stamp taken after the fetch would read as age 0 and pass the 1 ms
+	// step below.
+	s.FetchNeighbors = func() (*batmanadv.Neighbors, error) {
+		advance(2 * time.Second)
+
+		return &neigh, nil
+	}
+	s.FetchGateways = func(string) (*batmanadv.Gateways, error) {
+		advance(1 * time.Second)
+
+		return nil, nil
+	}
+	s.FetchVis = func(context.Context) (*batmanadv.VisDoc, error) {
+		advance(3 * time.Second)
+
+		return nil, batmanadv.ErrVisUnavailable
+	}
+	s.Start(t.Context())
+
+	n, _, err := s.LinkCounts(10 * time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "an 8 s row is fresh after a refresh whose vis fetch took 4 s and neighbour fetch 2 s")
+
+	n, _, err = s.LinkCounts(10 * time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "8 s + 2 s cache age (stamped before the neighbour fetch) is exactly the timeout")
+
+	advance(time.Millisecond)
+
+	n, _, err = s.LinkCounts(10 * time.Second)
+	require.NoError(t, err)
+	assert.Zero(t, n, "1 ms past the timeout is stale")
+}
+
+// TestBatctlSnapshotter_LinkCountsOriginatorsErrorCountsNeighbors pins that a
+// failed originator fetch does not hide fresh neighbours: reachable is 0, the
+// neighbour count stands and the error is not surfaced.
+func TestBatctlSnapshotter_LinkCountsOriginatorsErrorCountsNeighbors(t *testing.T) {
+	t0 := time.Unix(1_000_000, 0)
+	neigh := batmanadv.Neighbors{
+		{HardIfname: "wlan0", LastSeenMsecs: 1_000},
+		{HardIfname: "wlan0", LastSeenMsecs: 2_000},
+	}
+	s := linkCountsSnapshotter(nil, &neigh, nil, func() time.Time { return t0 })
+	s.FetchOriginators = func() ([]batmanadv.Originator, error) {
+		return []batmanadv.Originator{{Best: true, LastSeenMs: 100}}, errors.New("originators failed")
+	}
+	s.Start(t.Context())
+
+	n, r, err := s.LinkCounts(10 * time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+	assert.Zero(t, r)
+}
+
+// TestBatctlSnapshotter_LinkCountsClockBehindCache pins that a clock stepping
+// back before the cache stamp does not give rows negative age.
+func TestBatctlSnapshotter_LinkCountsClockBehindCache(t *testing.T) {
+	t0 := time.Unix(1_000_000, 0)
+
+	var offsetNs atomic.Int64
+
+	now := func() time.Time { return t0.Add(time.Duration(offsetNs.Load())) }
+	neigh := batmanadv.Neighbors{{HardIfname: "wlan0", LastSeenMsecs: 10_001}}
+	s := linkCountsSnapshotter(nil, &neigh, nil, now)
+	s.Start(t.Context())
+
+	offsetNs.Store(int64(-5 * time.Second))
+
+	n, _, err := s.LinkCounts(10 * time.Second)
+	require.NoError(t, err)
+	assert.Zero(t, n, "a negative age must clamp to 0, not make a stale row fresh")
+}
+
+func TestBatctlSnapshotter_LinkCountsSurfacesNeighborError(t *testing.T) {
+	boom := errors.New("batctl failed")
+	s := linkCountsSnapshotter(nil, nil, boom, time.Now)
+	s.Start(t.Context())
+
+	n, r, err := s.LinkCounts(10 * time.Second)
+	require.ErrorIs(t, err, boom)
+	assert.Zero(t, n)
+	assert.Zero(t, r)
+}
+
+func TestBatctlSnapshotter_LinkCountsNilNeighbors(t *testing.T) {
+	s := linkCountsSnapshotter(nil, nil, nil, time.Now)
+	s.Start(t.Context())
+
+	n, r, err := s.LinkCounts(10 * time.Second)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	assert.Zero(t, r)
+}
+
+func TestBatctlSnapshotter_RequestRefreshTriggersRefresh(t *testing.T) {
+	calls := make(chan struct{}, 8)
+	// NewBatctlSnapshotter creates the refresh channel that the struct
+	// literal helper does not.
+	c := handlers.NewBatctlSnapshotter(zerolog.Nop(), "bat0", time.Hour)
+	c.FetchOriginators = func() ([]batmanadv.Originator, error) { return nil, nil }
+	c.FetchNeighbors = func() (*batmanadv.Neighbors, error) {
+		calls <- struct{}{}
+
+		return nil, nil
+	}
+	c.FetchMeshConfig = func(string) (*batmanadv.MeshConfig, error) { return nil, nil }
+	c.FetchGateways = func(string) (*batmanadv.Gateways, error) { return nil, nil }
+	c.FetchBatHosts = func(string) (*batmanadv.BatHosts, error) { return nil, nil }
+	c.FetchVis = nopVisFetch
+
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	c.Start(ctx)
+
+	select {
+	case <-calls:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial refresh did not run")
+	}
+
+	c.RequestRefresh()
+
+	select {
+	case <-calls:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RequestRefresh did not trigger a refresh")
+	}
+}
+
+func TestBatctlSnapshotter_RequestRefreshNeverBlocks(t *testing.T) {
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		c := handlers.NewBatctlSnapshotter(zerolog.Nop(), "bat0", time.Hour)
+		for range 100 {
+			c.RequestRefresh()
+		}
+
+		z := &handlers.BatctlSnapshotter{}
+		for range 100 {
+			z.RequestRefresh()
+		}
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RequestRefresh blocked")
+	}
+}

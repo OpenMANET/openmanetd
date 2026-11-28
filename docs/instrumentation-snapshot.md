@@ -43,7 +43,7 @@ Every snapshot is a single JSON object with this shape:
 
 ```json
 {
-  "schema_version": "1.6.0",
+  "schema_version": "1.7.0",
   "captured_at_start": "2026-04-09T12:34:56.789012345Z",
   "captured_at_end":   "2026-04-09T12:34:56.789013101Z",
   "daemon": { ... },
@@ -60,7 +60,7 @@ Every snapshot is a single JSON object with this shape:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | string | Semver of the envelope schema. Bump minor for additive fields, major for breaking changes. The current value is `1.6.0`. |
+| `schema_version` | string | Semver of the envelope schema. Bump minor for additive fields, major for breaking changes. The current value is `1.7.0`. |
 | `captured_at_start` | RFC3339 timestamp | Wall-clock time when the capture loop began reading counters. |
 | `captured_at_end` | RFC3339 timestamp | Wall-clock time when the capture loop finished. The difference `captured_at_end - captured_at_start` bounds the counter-read skew window; in practice this is microseconds, but it can stretch into milliseconds when the `wireless` section's cache is cold (the first `Refresh` after the 5 s TTL walks netlink under the registry mutex). |
 | `daemon.version` | string | openmanetd build version. Empty until the build system populates it. |
@@ -114,6 +114,7 @@ so reading them does not stall the TX or RX paths.
   "fec_adapter": { ... },
   "announcer": { ... },
   "gpio_selector": { ... },
+  "link_watch": { ... },
   "ports": [ ... ]
 }
 ```
@@ -131,6 +132,7 @@ so reading them does not stall the TX or RX paths.
 | `fec_adapter` | object | Adaptive Opus FEC control-loop state. See **comms.fec_adapter** below. |
 | `announcer` | object | Voice-announcement player counters. See **comms.talkgroup** below. |
 | `gpio_selector` | object | Hardware talk group selector counters. See **comms.talkgroup** below. |
+| `link_watch` | object | Mesh link watcher behind the no-peers PTT block and restored cue. See **comms.link_watch** below. |
 | `ports` | array | Per-talk-group counters. |
 
 #### `comms.broadcast_encoder`
@@ -201,9 +203,31 @@ wired in (web mode for the announcer, a non-Raven board or
 | `active_talkgroup` | channel number | 1-based talk group currently active; 0 = never selected or comms down. |
 | `talkgroup_events_dropped` | count | Talk group events shed by bounded-buffer stream subscribers. A rising value with an active `StreamTalkGroupEvents` client means that client reads too slowly. |
 | `announcer.plays` | count | Voice announcement playbacks started since comms start. |
-| `announcer.frame_drops` | count | Announcement frames refused by a full playback buffer. |
+| `announcer.frame_drops` | count | Announcement and cue frames that were not queued: the playback buffer was full, no playback stream could take them, or the node was transmitting (nothing plays during TX). |
+| `announcer.cue_plays` | count | Link alert cues (no-peers / restored) started since comms start. |
 | `gpio_selector.transitions` | count | Accepted hardware selector position changes. **Includes the one boot-time selection** — the selector emits the initial switch position at start, which counts as a transition, so a fresh daemon shows `transitions >= 1` even before the operator has touched the switch. |
 | `gpio_selector.held_glitches` | count | Selector edge wakeups where zero or multiple pins were active and the previous selection was held. |
+
+#### `comms.link_watch`
+
+The link watcher polls batman-adv neighbours every 2 s. It refuses PTT
+while the node has no live neighbour and plays a "restored" cue after a
+long outage. With comms down or no watcher wired it reads
+`state: "unknown"` and zeros. The watcher is rebuilt on every comms
+start, so every counter here and `last_outage_ns` restart from zero
+after any comms restart.
+
+| Field | Unit | Meaning |
+|---|---|---|
+| `state` | string | `unknown` (no successful probe yet, or comms is down or no watcher is wired), `connected` (at least one live neighbour), or `isolated` (no live neighbour; PTT is refused when the no-peers block is on). |
+| `live_neighbors` | count | Direct neighbours seen within the peer timeout at the last good probe. |
+| `reachable_nodes` | count | Mesh nodes reachable through those neighbours at the last good probe. |
+| `transitions` | count | State changes since the current comms start. Rapid growth means a flapping link. |
+| `probe_errors` | count | Neighbour probes that failed (for example `batctl` missing or erroring, or a batctl cache older than the peer timeout because a refresh is wedged). The state is held across a failure, and PTT is never refused on one. |
+| `ptt_blocked` | count | PTT presses refused because the node was isolated. |
+| `restored_cues` | count | Restored cues played since the current comms start. |
+| `restored_dropped` | count | Restored cues abandoned before they played: the channel stayed busy for more than 30 s after the link returned, the link dropped again while the cue waited, or the restored tone was turned off meanwhile. |
+| `last_outage_ns` | nanoseconds | Duration of the most recent completed outage; 0 if none yet. |
 
 #### `comms.ports[*]`
 
@@ -493,10 +517,11 @@ thumb in order and flag anything that fits.
    transition), so `transitions == 1` with zero held-glitches since
    boot is healthy, not stuck.
 18. **Announcement audibility.** `comms.announcer.plays` rising with
-   `comms.announcer.frame_drops` near zero is healthy. Sustained
-   `frame_drops` means the playback buffer is contended — check whether
-   the active port's stream is running
-   (`comms.ports[*].receive_enabled`).
+   `comms.announcer.frame_drops` near zero is healthy. A burst that
+   coincides with a transmission is expected (talk group changed during
+   TX). Sustained `frame_drops` while idle means
+   the playback buffer is contended — check whether the active port's
+   stream is running (`comms.ports[*].receive_enabled`).
 19. **2.4 GHz link fell back to HT.** On a `mesh1` (batmesh1) station,
    `wireless.interfaces[*].stations[*].tx_phy` of `"ht"` or
    `tx_width_mhz` of 20 while `signal_dbm` is above −70 means the HE40
@@ -516,6 +541,14 @@ thumb in order and flag anything that fits.
    across snapshots is a peering that predates the threshold write;
    `inactive_ms` growing without bound means the peer is gone and the
    plink will time out on its own.
+22. **Link watcher disagrees with the mesh.** `comms.link_watch.ptt_blocked`
+   rising while the Topology page lists neighbours is a detector problem,
+   not a radio one: check `probe_errors` (probe failing) and
+   `live_neighbors` (0 despite visible neighbours). `restored_dropped > 0`
+   means a restore cue was skipped: the channel stayed busy for 30 s after
+   the restore, or the link dropped again (or the tone was turned off)
+   before it could play. `transitions` climbing quickly with a small
+   `last_outage_ns` is a flapping link.
 
 ## Skew note
 

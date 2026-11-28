@@ -87,6 +87,7 @@ describe('TestMsgType', () => {
     'TX_ALL_OFF',
     'PTT_DOWN',
     'PTT_UP',
+    'LINK_CUE',
   ];
 
   it('has all expected keys', () => {
@@ -112,6 +113,7 @@ describe('TestMsgType', () => {
     expect(MSG_TYPE.RX_TOGGLE).toBe(0x04);
     expect(MSG_TYPE.PTT_DOWN).toBe(0x09);
     expect(MSG_TYPE.PTT_UP).toBe(0x0a);
+    expect(MSG_TYPE.LINK_CUE).toBe(0x0b);
   });
 });
 

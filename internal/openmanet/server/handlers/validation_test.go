@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"buf.build/go/protovalidate"
 	commsv1 "github.com/openmanet/openmanetd/internal/api/openmanet/comms/v1"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 // newValidator creates a protovalidate.Validator and fails the test on error.
@@ -397,4 +399,32 @@ func TestValidation_UpdateRadioSettingsRequest_MeshRssiThresholdUnset(t *testing
 
 	err := v.Validate(radioSettingsWithFloor(nil))
 	assert.NoError(t, err, "unset leaves UCI alone and must validate")
+}
+
+func TestValidation_UpdateLinkAlertsConfigRequest_RestoredAfterBounds(t *testing.T) {
+	v := newValidator(t)
+
+	tests := []struct {
+		name    string
+		after   *durationpb.Duration
+		wantErr bool
+	}{
+		{"absent", nil, false},
+		{"negative", durationpb.New(-time.Second), true},
+		{"below min 29s", durationpb.New(29 * time.Second), true},
+		{"min 30s", durationpb.New(30 * time.Second), false},
+		{"default 180s", durationpb.New(180 * time.Second), false},
+		{"max 3600s", durationpb.New(3600 * time.Second), false},
+		{"above max 3601s", durationpb.New(3601 * time.Second), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := v.Validate(&commsv1.UpdateLinkAlertsConfigRequest{RestoredAfter: tt.after})
+			if tt.wantErr {
+				assert.Error(t, err, "case %s", tt.name)
+			} else {
+				assert.NoError(t, err, "case %s", tt.name)
+			}
+		})
+	}
 }

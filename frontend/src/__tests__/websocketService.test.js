@@ -203,6 +203,21 @@ describe('TestRxAudioCallback', () => {
   });
 });
 
+describe('TestLinkCueCallback', () => {
+  it('dispatches LINK_CUE frames to the linkCue callback', async () => {
+    const ws = await import('../services/websocketService.js');
+    const cueFn = vi.fn();
+    ws.setCallbacks({ linkCue: cueFn });
+    ws.connect();
+
+    mockWsInstances[0].onmessage({ data: new Uint8Array([MSG_TYPE.LINK_CUE, 0x01]).buffer });
+    expect(cueFn).toHaveBeenCalledWith(1);
+
+    mockWsInstances[0].onmessage({ data: new Uint8Array([MSG_TYPE.LINK_CUE]).buffer });
+    expect(cueFn).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('TestReconnect', () => {
   it('schedules reconnect after disconnect', async () => {
     const ws = await import('../services/websocketService.js');

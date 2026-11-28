@@ -8,18 +8,21 @@
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import './Comms.css';
-import { CHANNELS_DEF, MSG_TYPE, RX_WAVE_HISTORY, VOX_HANGTIME_MS } from '../constants.js';
+import { CHANNELS_DEF, LINK_CUE, MSG_TYPE, RX_WAVE_HISTORY, VOX_HANGTIME_MS } from '../constants.js';
 import { connect as wsConnect, disconnect as wsDisconnect, setCallbacks as wsSetCallbacks, sendToggle as wsSendToggle, sendByte as wsSendByte, send as wsSend, isOpen as wsIsOpen } from '../services/websocketService.js';
-import { initAudio, decodeAndPlay, resetTxTimestamp, startMic, stopMic, setVolume, setMicGain, playBuffer, startMicMonitor, enumerateDevices, setOutputDevice, setMicDevice, setEncoderCallback, clearEncoderCallback } from '../services/audioEngine.js';
+import { initAudio, decodeAndPlay, resetTxTimestamp, startMic, stopMic, isMicActive, setVolume, setMicGain, playBuffer, startMicMonitor, enumerateDevices, setOutputDevice, setMicDevice, setEncoderCallback, clearEncoderCallback } from '../services/audioEngine.js';
 import { isReady as whisperIsReady, initWhisper, feedAudio as whisperFeedAudio, checkSilenceAndTranscribe, checkWhisperAvailable } from '../services/whisperService.js';
 import { fetchCommsStatus } from '../services/commsApi.js';
 import { useVisibleInterval } from '../hooks/useVisibleInterval.js';
 import { useMeshStatus } from '../hooks/useMeshStatus.js';
+import { synthCue } from '../services/linkCues.js';
 import { getReplayPcm } from '../services/replayBuffer.js';
+import { pttDisplay } from '../utils/pttDisplay.js';
 import ChannelGrid from '../components/ChannelGrid.jsx';
 import AudioControls from '../components/AudioControls.jsx';
 import AudioFileTxPanel from '../components/AudioFileTx.jsx';
 import DeviceAudioPanel from './DeviceAudioPanel.jsx';
+import LinkAlertsPanel from './LinkAlertsPanel.jsx';
 import Transcript from '../components/Transcript.jsx';
 import RxWaveform from '../components/RxWaveform.jsx';
 import MicMeter from '../components/MicMeter.jsx';
@@ -31,6 +34,9 @@ const COMMS_STATUS_POLL_INTERVAL = 10000;
 const MESH_STATUS_POLL_INTERVAL = 10000;
 const MAX_LOGS = 80;
 const MAX_CHAT = 200;
+// A restored cue that lands during the operator's own TX waits for the
+// release, but no longer than this; it matches the device's 30 s rule.
+const RESTORED_MAX_DEFER_MS = 30000;
 
 export default function CommsPage() {
   // ---------------------------------------------------------------------------
@@ -44,6 +50,7 @@ export default function CommsPage() {
   const meshData = useMeshStatus(MESH_STATUS_POLL_INTERVAL);
   const [commsStatus, setCommsStatus] = useState(null);
   const [pttActive, setPttActive] = useState(false);
+  const [pttBlocked, setPttBlocked] = useState(false);
   const [whisperEnabled, setWhisperEnabled] = useState(false);
   const [whisperStatus, setWhisperStatus] = useState('');
   const [speakerVol, setSpeakerVol] = useState(80);
@@ -104,6 +111,12 @@ export default function CommsPage() {
 
   // Callback refs
   const pttActiveRef = useRef(false);
+  const pttBlockedRef = useRef(false);
+  const restoredPendingAtRef = useRef(null); // Date.now() of a restored cue held for release
+  const fileTxRef = useRef(null);              // AudioFileTxPanel handle: { stop() }
+  const fileTxActiveRef = useRef(false);       // a file TX holds PTT
+  const micOpeningRef = useRef(false);         // startMic or a monitor restart is pending
+  const cueSourceRef = useRef(null);           // the last link cue played, so PTT can cut it off
   const whisperEnabledRef = useRef(false);
   const audioInitRef = useRef(false);
   const spaceDownRef = useRef(false);
@@ -168,6 +181,101 @@ export default function CommsPage() {
   }, [addLog]);
 
   // ---------------------------------------------------------------------------
+  // Mic level meter
+  // ---------------------------------------------------------------------------
+
+  const reportMicLevel = useCallback((samples) => {
+    let sum = 0;
+    for (let i = 0; i < samples.length; i++) {
+      sum += samples[i] * samples[i];
+    }
+    setMicLevel(Math.sqrt(sum / samples.length));
+  }, []);
+
+  // Reopens the meter-only monitor that VOX reads, after stopMic() closed it.
+  // Does nothing while a mic open is pending: two concurrent opens leak a
+  // stream.
+  const restartVoxMonitor = useCallback(async () => {
+    if (micOpeningRef.current) return;
+    micOpeningRef.current = true;
+    try {
+      await startMicMonitor(reportMicLevel);
+    } finally {
+      micOpeningRef.current = false;
+    }
+  }, [reportMicLevel]);
+
+  // ---------------------------------------------------------------------------
+  // Link cues (server -> client mesh alerts)
+  // ---------------------------------------------------------------------------
+
+  const stopCue = useCallback(() => {
+    cueSourceRef.current?.stop();
+    cueSourceRef.current = null;
+  }, []);
+
+  const playCue = useCallback((cue) => {
+    stopCue();
+    cueSourceRef.current = playBuffer(synthCue(cue));
+  }, [stopCue]);
+
+  const previewLinkCue = useCallback(async (cue) => {
+    await initAudioOnce();
+    playCue(cue);
+  }, [initAudioOnce, playCue]);
+
+  const handleLinkCue = useCallback((cue) => {
+    if (cue === LINK_CUE.NO_PEERS) {
+      // The blocked state only applies while PTT is still held.
+      if (pttActiveRef.current) {
+        // Set the ref first: startMic may still be pending, and pttDown
+        // stops the mic once it resolves.
+        pttBlockedRef.current = true;
+        setPttBlocked(true);
+        stopMic();
+        // VOX releases PTT from the mic level, so keep metering: the normal
+        // hangtime then releases once the operator stops talking. While
+        // startMic is pending, pttDown restarts the monitor instead.
+        if (voxEnabledRef.current) restartVoxMonitor();
+      }
+      // Every refused press replays the cue, including a quick tap that was
+      // released before the refusal arrived.
+      addLog('TX blocked: no mesh peers heard', 'err');
+      playCue(cue);
+      // A refused file TX would otherwise keep playing (forever in loop
+      // mode) with the ring stuck on NO PEERS: end it through its STOP path.
+      if (fileTxActiveRef.current) fileTxRef.current?.stop();
+    } else if (cue === LINK_CUE.RESTORED) {
+      addLog('Mesh link restored', 'ok');
+      // Never over the operator's own TX: hold it for the release.
+      if (pttActiveRef.current) {
+        restoredPendingAtRef.current = Date.now();
+        return;
+      }
+      playCue(cue);
+    }
+  }, [addLog, playCue, restartVoxMonitor]);
+
+  // Plays a restored cue held during TX, unless it has waited longer than
+  // RESTORED_MAX_DEFER_MS. Called on every PTT release.
+  const flushRestoredCue = useCallback(() => {
+    const at = restoredPendingAtRef.current;
+    restoredPendingAtRef.current = null;
+    if (at !== null && Date.now() - at <= RESTORED_MAX_DEFER_MS) {
+      playCue(LINK_CUE.RESTORED);
+    }
+  }, [playCue]);
+
+  // Releases PTT when the page is left while keyed, by mic or file TX.
+  const releaseOnLeave = useCallback(() => {
+    if (!pttActiveRef.current) return;
+    pttActiveRef.current = false;
+    fileTxActiveRef.current = false; // the file TX panel's own release is now a no-op
+    stopMic();
+    wsSendByte(MSG_TYPE.PTT_UP);
+  }, []);
+
+  // ---------------------------------------------------------------------------
   // WebSocket setup
   // ---------------------------------------------------------------------------
 
@@ -188,6 +296,7 @@ export default function CommsPage() {
       },
       error: (msg) => addLog(msg, 'err'),
       log: (msg, cls) => addLog(msg, cls),
+      linkCue: handleLinkCue,
     });
 
     // Mount-time log line: addLog appends to the on-screen log, which is local
@@ -197,9 +306,12 @@ export default function CommsPage() {
     wsConnect();
 
     return () => {
+      // Release while the socket is still open. Child cleanups, such as the
+      // file TX panel's, run after this one and are too late to send.
+      releaseOnLeave();
       wsDisconnect();
     };
-  }, [addLog]);
+  }, [addLog, handleLinkCue, releaseOnLeave]);
 
   useEffect(() => {
     const handler = () => initAudioOnce();
@@ -221,55 +333,61 @@ export default function CommsPage() {
       addLog('No TX channels!', 'err');
       return;
     }
+    // As on the hardware, transmitting cancels a cue in flight. A refusal's
+    // own cue arrives later and still plays.
+    stopCue();
     setPttActive(true);
     pttActiveRef.current = true;
+    pttBlockedRef.current = false;
+    setPttBlocked(false);
 
     wsSendByte(MSG_TYPE.PTT_DOWN);
     await initAudioOnce();
     resetTxTimestamp();
 
-    await startMic(
-      (encodedBuf) => {
-        if (wsIsOpen() && pttActiveRef.current) {
-          const msg = new Uint8Array(1 + encodedBuf.byteLength);
-          msg[0] = MSG_TYPE.TX_AUDIO;
-          msg.set(new Uint8Array(encodedBuf), 1);
-          wsSend(msg.buffer);
-        }
-      },
-      (gainedSamples) => {
-        let sum = 0;
-        for (let i = 0; i < gainedSamples.length; i++) {
-          sum += gainedSamples[i] * gainedSamples[i];
-        }
-        setMicLevel(Math.sqrt(sum / gainedSamples.length));
-      }
-    );
+    micOpeningRef.current = true;
+    try {
+      await startMic(
+        (encodedBuf) => {
+          if (wsIsOpen() && pttActiveRef.current && !pttBlockedRef.current) {
+            const msg = new Uint8Array(1 + encodedBuf.byteLength);
+            msg[0] = MSG_TYPE.TX_AUDIO;
+            msg.set(new Uint8Array(encodedBuf), 1);
+            wsSend(msg.buffer);
+          }
+        },
+        reportMicLevel
+      );
+    } finally {
+      micOpeningRef.current = false;
+    }
+
+    // A refusal can land while startMic is still pending; stop the mic now,
+    // unless the refusal handler already stopped it. That also closes the
+    // level meter, so VOX needs it reopened.
+    if (pttBlockedRef.current) {
+      if (isMicActive()) stopMic();
+      if (voxEnabledRef.current) restartVoxMonitor();
+      return;
+    }
 
     addLog('TX start', 'tx');
-  }, [addLog, initAudioOnce]);
+  }, [addLog, initAudioOnce, reportMicLevel, restartVoxMonitor, stopCue]);
 
   const pttUp = useCallback(() => {
     if (!pttActiveRef.current) return;
     setPttActive(false);
     pttActiveRef.current = false;
+    pttBlockedRef.current = false;
+    setPttBlocked(false);
 
-    if (voxEnabledRef.current) {
-      stopMic();
-      startMicMonitor((gainedSamples) => {
-        let sum = 0;
-        for (let i = 0; i < gainedSamples.length; i++) {
-          sum += gainedSamples[i] * gainedSamples[i];
-        }
-        setMicLevel(Math.sqrt(sum / gainedSamples.length));
-      });
-    } else {
-      stopMic();
-    }
+    stopMic();
+    if (voxEnabledRef.current) restartVoxMonitor();
 
     wsSendByte(MSG_TYPE.PTT_UP);
     addLog('TX end', 'tx');
-  }, [addLog]);
+    flushRestoredCue();
+  }, [addLog, flushRestoredCue, restartVoxMonitor]);
 
   useEffect(() => {
     const handleKeyDown = async (e) => {
@@ -309,13 +427,7 @@ export default function CommsPage() {
 
     if (enabled) {
       await initAudioOnce();
-      await startMicMonitor((gainedSamples) => {
-        let sum = 0;
-        for (let i = 0; i < gainedSamples.length; i++) {
-          sum += gainedSamples[i] * gainedSamples[i];
-        }
-        setMicLevel(Math.sqrt(sum / gainedSamples.length));
-      });
+      await startMicMonitor(reportMicLevel);
       addLog('VOX enabled', 'info');
     } else {
       if (voxActiveRef.current) {
@@ -337,7 +449,7 @@ export default function CommsPage() {
       setMicLevel(0);
       addLog('VOX disabled', 'info');
     }
-  }, [addLog, initAudioOnce]);
+  }, [addLog, initAudioOnce, reportMicLevel]);
 
   const voxThresholdRef = useRef(voxThreshold);
   useEffect(() => { voxThresholdRef.current = voxThreshold; }, [voxThreshold]);
@@ -548,8 +660,12 @@ export default function CommsPage() {
   // ---------------------------------------------------------------------------
 
   const handleFilePttSet = useCallback((active) => {
+    // Leaving the page releases a file TX first (releaseOnLeave); the panel
+    // then reports the same release as it unmounts.
+    if (!active && !fileTxActiveRef.current) return;
     setPttActive(active);
     pttActiveRef.current = active;
+    fileTxActiveRef.current = active;
     if (active) {
       setEncoderCallback((encodedBuf) => {
         if (wsIsOpen()) {
@@ -561,10 +677,14 @@ export default function CommsPage() {
       });
       wsSendByte(MSG_TYPE.PTT_DOWN);
     } else {
+      // Like pttUp: the release clears a refusal's blocked state.
+      pttBlockedRef.current = false;
+      setPttBlocked(false);
       clearEncoderCallback();
       wsSendByte(MSG_TYPE.PTT_UP);
+      flushRestoredCue();
     }
-  }, []);
+  }, [flushRestoredCue]);
 
   // ---------------------------------------------------------------------------
   // Log controls
@@ -635,9 +755,12 @@ export default function CommsPage() {
   }, []);
   useVisibleInterval(rxSourceExpireTick, 500);
 
-  const pttLabel = pttActive
-    ? `TRANSMITTING · CH ${activeCh} ${activeChName}`
-    : `TX · HOLD`;
+  const ptt = pttDisplay({
+    blocked: pttBlocked,
+    active: pttActive,
+    activeCh,
+    activeChName,
+  });
 
   // PTT mouse/touch handlers
   const pttBtnRef = useRef(null);
@@ -712,15 +835,15 @@ export default function CommsPage() {
           <div className="lat-panel comms-ptt-panel">
             <button
               ref={pttBtnRef}
-              className={`ptt-ring${pttActive ? ' tx' : ''}`}
+              className={`ptt-ring${ptt.ringClass}`}
               type="button"
               onMouseDown={(e) => { e.preventDefault(); pttDown(); }}
               onMouseUp={(e) => { e.preventDefault(); pttUp(); }}
               onMouseLeave={() => pttActiveRef.current && pttUp()}
             >
-              {pttActive ? 'TX · ON' : 'TX · HOLD'}
+              {ptt.buttonText}
             </button>
-            <div className="ptt-label">{pttLabel}</div>
+            <div className="ptt-label">{ptt.label}</div>
             <MicMeter level={micLevel} active={pttActive} voxEnabled={voxEnabled} segments={16} />
             <RxWaveform
               rxWaveDataRef={rxWaveDataRef}
@@ -764,12 +887,14 @@ export default function CommsPage() {
                   onMicDeviceChange={handleMicDeviceChange}
                 />
                 <AudioFileTxPanel
+                  ref={fileTxRef}
                   onLog={addLog}
                   onPttSet={handleFilePttSet}
                   txEnabled={txEnabled}
                 />
               </div>
               <DeviceAudioPanel />
+              <LinkAlertsPanel onPreview={previewLinkCue} />
             </>
           )}
         </div>

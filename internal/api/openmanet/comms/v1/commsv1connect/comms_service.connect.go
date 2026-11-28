@@ -70,6 +70,12 @@ const (
 	// CommsServiceUpdateAudioMixerProcedure is the fully-qualified name of the CommsService's
 	// UpdateAudioMixer RPC.
 	CommsServiceUpdateAudioMixerProcedure = "/openmanet.comms.v1.CommsService/UpdateAudioMixer"
+	// CommsServiceGetLinkAlertsConfigProcedure is the fully-qualified name of the CommsService's
+	// GetLinkAlertsConfig RPC.
+	CommsServiceGetLinkAlertsConfigProcedure = "/openmanet.comms.v1.CommsService/GetLinkAlertsConfig"
+	// CommsServiceUpdateLinkAlertsConfigProcedure is the fully-qualified name of the CommsService's
+	// UpdateLinkAlertsConfig RPC.
+	CommsServiceUpdateLinkAlertsConfigProcedure = "/openmanet.comms.v1.CommsService/UpdateLinkAlertsConfig"
 )
 
 // CommsServiceClient is a client for the openmanet.comms.v1.CommsService service.
@@ -105,6 +111,10 @@ type CommsServiceClient interface {
 	// Applies the provided fields to the hardware mixer and persists
 	// volumes and AGC so the levels survive a reboot.
 	UpdateAudioMixer(context.Context, *v1.UpdateAudioMixerRequest) (*v1.UpdateAudioMixerResponse, error)
+	// Retrieves the link alerts configuration and current link state.
+	GetLinkAlertsConfig(context.Context, *v1.GetLinkAlertsConfigRequest) (*v1.GetLinkAlertsConfigResponse, error)
+	// Applies a partial link alerts update and persists it; never restarts comms.
+	UpdateLinkAlertsConfig(context.Context, *v1.UpdateLinkAlertsConfigRequest) (*v1.UpdateLinkAlertsConfigResponse, error)
 }
 
 // NewCommsServiceClient constructs a client for the openmanet.comms.v1.CommsService service. By
@@ -190,23 +200,37 @@ func NewCommsServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(commsServiceMethods.ByName("UpdateAudioMixer")),
 			connect.WithClientOptions(opts...),
 		),
+		getLinkAlertsConfig: connect.NewClient[v1.GetLinkAlertsConfigRequest, v1.GetLinkAlertsConfigResponse](
+			httpClient,
+			baseURL+CommsServiceGetLinkAlertsConfigProcedure,
+			connect.WithSchema(commsServiceMethods.ByName("GetLinkAlertsConfig")),
+			connect.WithClientOptions(opts...),
+		),
+		updateLinkAlertsConfig: connect.NewClient[v1.UpdateLinkAlertsConfigRequest, v1.UpdateLinkAlertsConfigResponse](
+			httpClient,
+			baseURL+CommsServiceUpdateLinkAlertsConfigProcedure,
+			connect.WithSchema(commsServiceMethods.ByName("UpdateLinkAlertsConfig")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // commsServiceClient implements CommsServiceClient.
 type commsServiceClient struct {
-	getCommsConfig        *connect.Client[emptypb.Empty, v1.GetCommsConfigResponse]
-	updateCommsConfig     *connect.Client[v1.UpdateCommsConfigRequest, v1.UpdateCommsConfigResponse]
-	getCommsStatus        *connect.Client[emptypb.Empty, v1.GetCommsStatusResponse]
-	setSendTalkGroup      *connect.Client[v1.SetSendTalkGroupRequest, v1.SetSendTalkGroupResponse]
-	setReceiveTalkGroup   *connect.Client[v1.SetReceiveTalkGroupRequest, v1.SetReceiveTalkGroupResponse]
-	selectTalkGroup       *connect.Client[v1.SelectTalkGroupRequest, v1.SelectTalkGroupResponse]
-	streamTalkGroupEvents *connect.Client[emptypb.Empty, v1.StreamTalkGroupEventsResponse]
-	sendPTTEvent          *connect.Client[v1.SendPTTEventRequest, v1.SendPTTEventResponse]
-	streamAudioTx         *connect.Client[v1.StreamAudioTxRequest, v1.StreamAudioTxResponse]
-	streamAudioRx         *connect.Client[v1.StreamAudioRxRequest, v1.StreamAudioRxResponse]
-	getAudioMixer         *connect.Client[emptypb.Empty, v1.GetAudioMixerResponse]
-	updateAudioMixer      *connect.Client[v1.UpdateAudioMixerRequest, v1.UpdateAudioMixerResponse]
+	getCommsConfig         *connect.Client[emptypb.Empty, v1.GetCommsConfigResponse]
+	updateCommsConfig      *connect.Client[v1.UpdateCommsConfigRequest, v1.UpdateCommsConfigResponse]
+	getCommsStatus         *connect.Client[emptypb.Empty, v1.GetCommsStatusResponse]
+	setSendTalkGroup       *connect.Client[v1.SetSendTalkGroupRequest, v1.SetSendTalkGroupResponse]
+	setReceiveTalkGroup    *connect.Client[v1.SetReceiveTalkGroupRequest, v1.SetReceiveTalkGroupResponse]
+	selectTalkGroup        *connect.Client[v1.SelectTalkGroupRequest, v1.SelectTalkGroupResponse]
+	streamTalkGroupEvents  *connect.Client[emptypb.Empty, v1.StreamTalkGroupEventsResponse]
+	sendPTTEvent           *connect.Client[v1.SendPTTEventRequest, v1.SendPTTEventResponse]
+	streamAudioTx          *connect.Client[v1.StreamAudioTxRequest, v1.StreamAudioTxResponse]
+	streamAudioRx          *connect.Client[v1.StreamAudioRxRequest, v1.StreamAudioRxResponse]
+	getAudioMixer          *connect.Client[emptypb.Empty, v1.GetAudioMixerResponse]
+	updateAudioMixer       *connect.Client[v1.UpdateAudioMixerRequest, v1.UpdateAudioMixerResponse]
+	getLinkAlertsConfig    *connect.Client[v1.GetLinkAlertsConfigRequest, v1.GetLinkAlertsConfigResponse]
+	updateLinkAlertsConfig *connect.Client[v1.UpdateLinkAlertsConfigRequest, v1.UpdateLinkAlertsConfigResponse]
 }
 
 // GetCommsConfig calls openmanet.comms.v1.CommsService.GetCommsConfig.
@@ -305,6 +329,24 @@ func (c *commsServiceClient) UpdateAudioMixer(ctx context.Context, req *v1.Updat
 	return nil, err
 }
 
+// GetLinkAlertsConfig calls openmanet.comms.v1.CommsService.GetLinkAlertsConfig.
+func (c *commsServiceClient) GetLinkAlertsConfig(ctx context.Context, req *v1.GetLinkAlertsConfigRequest) (*v1.GetLinkAlertsConfigResponse, error) {
+	response, err := c.getLinkAlertsConfig.CallUnary(ctx, connect.NewRequest(req))
+	if response != nil {
+		return response.Msg, err
+	}
+	return nil, err
+}
+
+// UpdateLinkAlertsConfig calls openmanet.comms.v1.CommsService.UpdateLinkAlertsConfig.
+func (c *commsServiceClient) UpdateLinkAlertsConfig(ctx context.Context, req *v1.UpdateLinkAlertsConfigRequest) (*v1.UpdateLinkAlertsConfigResponse, error) {
+	response, err := c.updateLinkAlertsConfig.CallUnary(ctx, connect.NewRequest(req))
+	if response != nil {
+		return response.Msg, err
+	}
+	return nil, err
+}
+
 // CommsServiceHandler is an implementation of the openmanet.comms.v1.CommsService service.
 type CommsServiceHandler interface {
 	// Retrieves the current communications settings
@@ -338,6 +380,10 @@ type CommsServiceHandler interface {
 	// Applies the provided fields to the hardware mixer and persists
 	// volumes and AGC so the levels survive a reboot.
 	UpdateAudioMixer(context.Context, *v1.UpdateAudioMixerRequest) (*v1.UpdateAudioMixerResponse, error)
+	// Retrieves the link alerts configuration and current link state.
+	GetLinkAlertsConfig(context.Context, *v1.GetLinkAlertsConfigRequest) (*v1.GetLinkAlertsConfigResponse, error)
+	// Applies a partial link alerts update and persists it; never restarts comms.
+	UpdateLinkAlertsConfig(context.Context, *v1.UpdateLinkAlertsConfigRequest) (*v1.UpdateLinkAlertsConfigResponse, error)
 }
 
 // NewCommsServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -419,6 +465,18 @@ func NewCommsServiceHandler(svc CommsServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(commsServiceMethods.ByName("UpdateAudioMixer")),
 		connect.WithHandlerOptions(opts...),
 	)
+	commsServiceGetLinkAlertsConfigHandler := connect.NewUnaryHandlerSimple(
+		CommsServiceGetLinkAlertsConfigProcedure,
+		svc.GetLinkAlertsConfig,
+		connect.WithSchema(commsServiceMethods.ByName("GetLinkAlertsConfig")),
+		connect.WithHandlerOptions(opts...),
+	)
+	commsServiceUpdateLinkAlertsConfigHandler := connect.NewUnaryHandlerSimple(
+		CommsServiceUpdateLinkAlertsConfigProcedure,
+		svc.UpdateLinkAlertsConfig,
+		connect.WithSchema(commsServiceMethods.ByName("UpdateLinkAlertsConfig")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/openmanet.comms.v1.CommsService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case CommsServiceGetCommsConfigProcedure:
@@ -445,6 +503,10 @@ func NewCommsServiceHandler(svc CommsServiceHandler, opts ...connect.HandlerOpti
 			commsServiceGetAudioMixerHandler.ServeHTTP(w, r)
 		case CommsServiceUpdateAudioMixerProcedure:
 			commsServiceUpdateAudioMixerHandler.ServeHTTP(w, r)
+		case CommsServiceGetLinkAlertsConfigProcedure:
+			commsServiceGetLinkAlertsConfigHandler.ServeHTTP(w, r)
+		case CommsServiceUpdateLinkAlertsConfigProcedure:
+			commsServiceUpdateLinkAlertsConfigHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -500,4 +562,12 @@ func (UnimplementedCommsServiceHandler) GetAudioMixer(context.Context, *emptypb.
 
 func (UnimplementedCommsServiceHandler) UpdateAudioMixer(context.Context, *v1.UpdateAudioMixerRequest) (*v1.UpdateAudioMixerResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("openmanet.comms.v1.CommsService.UpdateAudioMixer is not implemented"))
+}
+
+func (UnimplementedCommsServiceHandler) GetLinkAlertsConfig(context.Context, *v1.GetLinkAlertsConfigRequest) (*v1.GetLinkAlertsConfigResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("openmanet.comms.v1.CommsService.GetLinkAlertsConfig is not implemented"))
+}
+
+func (UnimplementedCommsServiceHandler) UpdateLinkAlertsConfig(context.Context, *v1.UpdateLinkAlertsConfigRequest) (*v1.UpdateLinkAlertsConfigResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("openmanet.comms.v1.CommsService.UpdateLinkAlertsConfig is not implemented"))
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/openmanet/openmanetd/internal/comms/control"
+	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 	"github.com/openmanet/openmanetd/internal/comms/talkgroup"
 	"github.com/openmanet/openmanetd/internal/comms/webaudio"
 	"github.com/openmanet/openmanetd/internal/config"
@@ -143,16 +144,7 @@ func (s *Service) applyReceivePlayback(portIdx int) {
 
 	// Discard beeps queued while the stream was asleep — a stale start
 	// tone from minutes ago must not play the moment the port wakes.
-	if pc.PlaybackBuffer != nil {
-	drain:
-		for {
-			select {
-			case <-pc.PlaybackBuffer:
-			default:
-				break drain
-			}
-		}
-	}
+	drainFrames(pc.PlaybackBuffer)
 
 	if err := pc.startPlayback(); err != nil {
 		s.Cfg.Log.Warn().Err(err).Int("port", pc.cfg.Port).
@@ -427,4 +419,37 @@ func (s *Service) WebAudioBridge() *webaudio.Bridge {
 	}
 
 	return s.Rt.WebBridge
+}
+
+// PTTBlockedNoPeers reports whether a PTT press now would be refused for
+// lack of mesh peers: the same predicate beginTransmission applies, for
+// the web PTT path to check before queueing a press. A pure predicate: it
+// does not count a refusal. An isolated answer does ask the link cache to
+// refresh. False when comms is not running.
+func (s *Service) PTTBlockedNoPeers() bool {
+	if s == nil || s.Cfg == nil || s.Rt == nil {
+		return false
+	}
+
+	return s.Cfg.blockedNoPeers(s.Rt)
+}
+
+// NotePTTBlocked counts one PTT press refused outside the transmit path
+// (the web RPC). Nil-safe: a no-op when comms or the watcher is absent.
+func (s *Service) NotePTTBlocked() {
+	if s == nil || s.Rt == nil || s.Rt.Link == nil {
+		return
+	}
+
+	s.Rt.Link.NotePTTBlocked()
+}
+
+// LinkStatus returns the link watcher's current view. ok is false when
+// comms is not running or no link watcher is wired.
+func (s *Service) LinkStatus() (linkwatch.Status, bool) {
+	if s == nil || s.Rt == nil || s.Rt.Link == nil {
+		return linkwatch.Status{}, false
+	}
+
+	return s.Rt.Link.Status(), true
 }

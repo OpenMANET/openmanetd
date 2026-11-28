@@ -28,6 +28,25 @@ type integrationCommsHandler struct {
 	sendCalls    chan *commsv1.SetSendTalkGroupRequest
 	receiveCalls chan *commsv1.SetReceiveTalkGroupRequest
 	pttCalls     chan *commsv1.SendPTTEventRequest
+
+	txFrames chan []byte   // each audio TX frame received
+	txEnded  chan struct{} // closed when the bridge ends the audio TX stream
+	// endedAtPTTUp records whether the audio TX stream had already ended when
+	// PTTUp arrived.
+	endedAtPTTUp chan bool
+}
+
+func (h *integrationCommsHandler) StreamAudioTx(
+	_ context.Context,
+	stream *connect.ClientStream[commsv1.StreamAudioTxRequest],
+) (*commsv1.StreamAudioTxResponse, error) {
+	for stream.Receive() {
+		h.txFrames <- stream.Msg().GetOpusData()
+	}
+
+	close(h.txEnded)
+
+	return &commsv1.StreamAudioTxResponse{}, nil
 }
 
 func (h *integrationCommsHandler) GetCommsStatus(_ context.Context, _ *emptypb.Empty) (*commsv1.GetCommsStatusResponse, error) {
@@ -47,6 +66,15 @@ func (h *integrationCommsHandler) SetReceiveTalkGroup(_ context.Context, req *co
 }
 
 func (h *integrationCommsHandler) SendPTTEvent(_ context.Context, req *commsv1.SendPTTEventRequest) (*commsv1.SendPTTEventResponse, error) {
+	if req.GetEvent() == 1 { // PTTUp
+		select {
+		case <-h.txEnded:
+			h.endedAtPTTUp <- true
+		default:
+			h.endedAtPTTUp <- false
+		}
+	}
+
 	h.pttCalls <- req
 
 	return &commsv1.SendPTTEventResponse{Success: true}, nil
@@ -59,6 +87,9 @@ func TestIntegration_WSClientToRPC(t *testing.T) {
 		sendCalls:    make(chan *commsv1.SetSendTalkGroupRequest, 10),
 		receiveCalls: make(chan *commsv1.SetReceiveTalkGroupRequest, 10),
 		pttCalls:     make(chan *commsv1.SendPTTEventRequest, 10),
+		txFrames:     make(chan []byte, 10),
+		txEnded:      make(chan struct{}),
+		endedAtPTTUp: make(chan bool, 10),
 	}
 
 	mux := http.NewServeMux()
@@ -67,6 +98,9 @@ func TestIntegration_WSClientToRPC(t *testing.T) {
 
 	rpcServer := httptest.NewServer(mux)
 	t.Cleanup(rpcServer.Close)
+	// Runs before Close, which would otherwise wait on a TX stream that a
+	// failed test left open.
+	t.Cleanup(rpcServer.CloseClientConnections)
 
 	// Create the real ConnectRPC client pointing at the test server.
 	commsClient := commsv1connect.NewCommsServiceClient(rpcServer.Client(), rpcServer.URL)
@@ -167,6 +201,17 @@ func TestIntegration_WSClientToRPC(t *testing.T) {
 		t.Fatal("timed out waiting for SendPTTEvent RPC")
 	}
 
+	// Send one audio frame, which opens the TX stream.
+	if err := conn.WriteMessage(websocket.BinaryMessage, []byte{ws.OpcodeAudioTX, 0xAA, 0xBB}); err != nil {
+		t.Fatalf("WS write: %v", err)
+	}
+
+	select {
+	case <-commsHandler.txFrames:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the audio TX frame")
+	}
+
 	// Send a PTT-up message.
 	if err := conn.WriteMessage(websocket.BinaryMessage, []byte{ws.OpcodePTTUp}); err != nil {
 		t.Fatalf("WS write: %v", err)
@@ -179,6 +224,13 @@ func TestIntegration_WSClientToRPC(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for SendPTTEvent RPC (PTT up)")
+	}
+
+	// PTT up relies on the server holding every frame: the TX stream must end
+	// before the release reaches it. The handler records this before it
+	// publishes the call received above.
+	if !<-commsHandler.endedAtPTTUp {
+		t.Error("PTTUp reached the server before the audio TX stream ended")
 	}
 }
 

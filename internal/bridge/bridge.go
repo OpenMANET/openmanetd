@@ -20,7 +20,40 @@ const (
 	retryBaseDelay = 2 * time.Second
 	// retryMaxDelay is the maximum backoff delay.
 	retryMaxDelay = 30 * time.Second
+	// linkCuePollInterval is how often the bridge polls comms for restored cues.
+	linkCuePollInterval = 2 * time.Second
 )
+
+// wsClient is the subset of *websocket.Client used by the PTT handlers.
+type wsClient interface {
+	Send(data []byte)
+	SetTXBlocked(on bool)
+	TXBlocked() bool
+	RemoteAddr() string
+}
+
+// cueTracker detects increases of the daemon's restored-cue counter. The
+// counter resets to 0 when comms restarts, which re-baselines silently.
+type cueTracker struct {
+	seen bool
+	last uint32
+}
+
+// observe records n and reports whether the counter increased since the
+// previous observation. The first observation only baselines.
+func (t *cueTracker) observe(n uint32) bool {
+	if !t.seen {
+		t.seen = true
+		t.last = n
+
+		return false
+	}
+
+	fired := n > t.last
+	t.last = n
+
+	return fired
+}
 
 // PTT event values for SendPTTEventRequest.event. See
 // SendPTTEventRequest.event in proto/openmanet/comms/v1/comms.proto
@@ -44,14 +77,18 @@ type Bridge struct {
 	txStream *connect.ClientStreamForClientSimple[commsv1.StreamAudioTxRequest, commsv1.StreamAudioTxResponse]
 	txCancel context.CancelFunc
 	txMu     sync.Mutex
+	// linkCueTimeout bounds each link cue poll RPC. NewBridge sets it to
+	// linkCuePollInterval; tests shorten it.
+	linkCueTimeout time.Duration
 }
 
 // NewBridge creates a new Bridge.
 func NewBridge(hub *websocket.Hub, comms commsv1connect.CommsServiceClient) *Bridge {
 	return &Bridge{
-		hub:   hub,
-		comms: comms,
-		log:   logger.GetLogger("bridge"),
+		hub:            hub,
+		comms:          comms,
+		log:            logger.GetLogger("bridge"),
+		linkCueTimeout: linkCuePollInterval,
 	}
 }
 
@@ -67,6 +104,12 @@ func (b *Bridge) HandleMessage(client *websocket.Client, data []byte) {
 
 	switch opcode {
 	case websocket.OpcodeAudioTX:
+		if client.TXBlocked() {
+			b.log.Debug().Str("remote", client.RemoteAddr()).Msg("dropping audio TX: PTT refused")
+
+			return
+		}
+
 		b.handleAudioTX(ctx, client, data)
 
 	case websocket.OpcodeTXToggle:
@@ -92,26 +135,59 @@ func (b *Bridge) HandleMessage(client *websocket.Client, data []byte) {
 		b.log.Debug().Str("remote", client.RemoteAddr()).Msg("TX all off")
 
 	case websocket.OpcodePTTDown:
-		b.log.Debug().Str("remote", client.RemoteAddr()).Msg("PTT down")
-
-		if _, err := b.HandleSendPTTEvent(ctx, pttEventDown); err != nil {
-			b.log.Error().Err(err).Msg("PTT down event failed")
-		}
+		b.handlePTTDown(ctx, client)
 
 	case websocket.OpcodePTTUp:
-		b.log.Debug().Str("remote", client.RemoteAddr()).Msg("PTT up")
-		// Close the TX stream before sending PTT up so openmanetd
-		// receives all buffered frames before the PTT release.
-		b.txMu.Lock()
-		b.closeTXStream()
-		b.txMu.Unlock()
-
-		if _, err := b.HandleSendPTTEvent(ctx, pttEventUp); err != nil {
-			b.log.Error().Err(err).Msg("PTT up event failed")
-		}
+		b.handlePTTUp(ctx, client)
 
 	default:
 		b.log.Warn().Uint8("opcode", opcode).Msg("unknown opcode")
+	}
+}
+
+// handlePTTDown forwards a PTT press. When comms refuses it for lack of
+// peers, the client's TX audio is blocked until release and it gets a cue.
+func (b *Bridge) handlePTTDown(ctx context.Context, c wsClient) {
+	b.log.Debug().Str("remote", c.RemoteAddr()).Msg("PTT down")
+
+	// A block left by an earlier refusal, whose release never arrived, must not
+	// drop this press's audio or swallow its release.
+	c.SetTXBlocked(false)
+
+	resp, err := b.HandleSendPTTEvent(ctx, pttEventDown)
+	if err != nil {
+		b.log.Error().Err(err).Msg("PTT down event failed")
+
+		return
+	}
+
+	if resp.GetBlockedReason() == commsv1.PTTBlockReason_PTT_BLOCK_REASON_NO_PEERS {
+		c.SetTXBlocked(true)
+		c.Send(websocket.EncodeLinkCue(websocket.CueNoPeers))
+	}
+}
+
+// handlePTTUp forwards a PTT release. A TX-blocked client's press was refused
+// before it reached the server, so its release only clears the block: it must
+// not close the TX stream another client may be using, nor send PTT up.
+func (b *Bridge) handlePTTUp(ctx context.Context, c wsClient) {
+	if c.TXBlocked() {
+		c.SetTXBlocked(false)
+		b.log.Debug().Str("remote", c.RemoteAddr()).Msg("blocked PTT release")
+
+		return
+	}
+
+	b.log.Debug().Str("remote", c.RemoteAddr()).Msg("PTT up")
+
+	// Close the TX stream before sending PTT up so openmanetd
+	// receives all buffered frames before the PTT release.
+	b.txMu.Lock()
+	b.closeTXStream()
+	b.txMu.Unlock()
+
+	if _, err := b.HandleSendPTTEvent(ctx, pttEventUp); err != nil {
+		b.log.Error().Err(err).Msg("PTT up event failed")
 	}
 }
 
@@ -383,4 +459,62 @@ func (b *Bridge) HandleSendPTTEvent(ctx context.Context, event int32) (*commsv1.
 	}
 
 	return resp, nil
+}
+
+// pollLinkCues makes one GetLinkAlertsConfig call and reports whether the
+// restored-cue counter increased. The call is bounded by linkCueTimeout (one
+// poll interval), so a daemon that never answers cannot wedge the cue loop.
+func (b *Bridge) pollLinkCues(ctx context.Context, t *cueTracker) bool {
+	timeout := b.linkCueTimeout
+	if timeout <= 0 {
+		timeout = linkCuePollInterval
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	resp, err := b.comms.GetLinkAlertsConfig(ctx, &commsv1.GetLinkAlertsConfigRequest{})
+	if err != nil {
+		b.log.Debug().Err(err).Msg("link cue poll failed")
+
+		return false
+	}
+
+	return t.observe(resp.GetLink().GetRestoredCues())
+}
+
+// StartLinkCueLoop starts one goroutine that polls comms for restored-link
+// cues and broadcasts them to all WebSocket clients. It exits on ctx.Done.
+func (b *Bridge) StartLinkCueLoop(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(linkCuePollInterval)
+		defer ticker.Stop()
+
+		var tracker cueTracker
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+
+			if b.linkCueTick(ctx, &tracker, b.hub.ClientCount()) {
+				b.hub.BroadcastRaw(websocket.EncodeLinkCue(websocket.CueLinkRestored))
+			}
+		}
+	}()
+}
+
+// linkCueTick runs one poll tick and reports whether to broadcast a restored
+// cue. With no clients it resets the tracker (so the next connection
+// baselines silently instead of firing a stale cue) and makes no RPC.
+func (b *Bridge) linkCueTick(ctx context.Context, t *cueTracker, clients int) bool {
+	if clients == 0 {
+		*t = cueTracker{}
+
+		return false
+	}
+
+	return b.pollLinkCues(ctx, t)
 }

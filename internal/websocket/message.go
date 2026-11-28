@@ -17,7 +17,19 @@ const (
 	OpcodeTXAllOff byte = 0x08 // Client→Server: [0x08]
 	OpcodePTTDown  byte = 0x09 // Client→Server: [0x09] PTT pressed
 	OpcodePTTUp    byte = 0x0A // Client→Server: [0x0A] PTT released
+	OpcodeLinkCue  byte = 0x0B // Server→Client: [0x0B][cue] mesh link alert cue
 )
+
+// Link cue payloads carried by OpcodeLinkCue.
+const (
+	CueNoPeers      byte = 0x01 // PTT refused: no mesh peers
+	CueLinkRestored byte = 0x02 // mesh link restored after isolation
+)
+
+// EncodeLinkCue encodes a link cue message: [OpcodeLinkCue][cue].
+func EncodeLinkCue(cue byte) []byte {
+	return []byte{OpcodeLinkCue, cue}
+}
 
 // AudioRXHeader is the fixed-size portion of an AudioRX message.
 const AudioRXHeaderSize = 1 + 1 + 4 + 2 + 4 // opcode + ch + ssrc + seq + srcIP = 12

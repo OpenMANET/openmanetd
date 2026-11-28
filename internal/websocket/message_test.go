@@ -143,3 +143,22 @@ func TestExtractAudioTXPayload_TooShort(t *testing.T) {
 		t.Error("ExtractAudioTXPayload with 1 byte should return error")
 	}
 }
+
+func TestEncodeLinkCue(t *testing.T) {
+	tests := []struct {
+		name string
+		cue  byte
+		want []byte
+	}{
+		{"no peers", CueNoPeers, []byte{0x0B, 0x01}},
+		{"link restored", CueLinkRestored, []byte{0x0B, 0x02}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := EncodeLinkCue(tt.cue)
+			if string(got) != string(tt.want) {
+				t.Errorf("EncodeLinkCue(%#x) = %v, want %v", tt.cue, got, tt.want)
+			}
+		})
+	}
+}
