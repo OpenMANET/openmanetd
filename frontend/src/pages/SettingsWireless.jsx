@@ -574,7 +574,9 @@ function RadioCard({ radio, prefill, reloadKey = 0, onCardChange }) {
                 {estimate != null ? `Estimated ACK adjustment: ${estimate} µs` : `Configured ACK adjustment: ${original.ackTimeoutAdjust} µs`}
               </output>
               <div className="hint" id={`distance-help-${radio.name}`} hidden={!showAckInfo}>
-                Use the longest single hop in your mesh. The estimate starts at 60 µs and adds
+                Set both ends of the link to the same distance in meters. In a mesh, use the maximum
+                planned single-hop distance on every radio. The default is 5,000 m (94 µs).
+                The estimate starts at 60 µs and adds
                 about 6.67 µs per kilometer for round-trip travel. For example, 5,000 m gives
                 94 µs and 20,000 m gives 194 µs. Check retries and throughput on the actual link.
               </div>

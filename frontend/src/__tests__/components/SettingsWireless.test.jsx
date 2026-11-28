@@ -879,7 +879,8 @@ describe('HaLow link distance', () => {
     expect(input).toHaveValue(null);
     expect(screen.getByText('Configured ACK adjustment: 150 µs')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'About link distance' }));
-    expect(screen.getByText(/Use the longest single hop/)).toBeVisible();
+    expect(screen.getByText(/Set both ends of the link to the same distance in meters/)).toBeVisible();
+    expect(screen.getByText(/maximum planned single-hop distance on every radio/)).toBeVisible();
     fireEvent.change(input, { target: { value: '0' } });
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     fireEvent.change(input, { target: { value: '20000' } });
