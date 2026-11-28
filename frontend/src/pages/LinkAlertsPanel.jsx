@@ -7,7 +7,9 @@
 // is refused when no mesh node is heard, and whether a "link restored" tone
 // plays after an outage. Settings persist on the device and never restart
 // comms. State is polled so changes made elsewhere converge into the UI;
-// each control keeps an optimistic `pending` value until its update settles.
+// each control keeps an optimistic `pending` value until its writes settle.
+// A setting has at most one write in flight, followed by only the latest
+// value chosen meanwhile, and stale responses never replace newer state.
 
 import React, { useState, useRef, useCallback } from 'react';
 import { fetchLinkAlerts, updateLinkAlerts } from '../services/commsApi.js';
@@ -59,9 +61,18 @@ export default function LinkAlertsPanel({ onPreview }) {
   const [elapsedSinceFetchSec, setElapsed] = useState(0); // browser-monotonic seconds since the last poll
   const polledAtRef = useRef(0);                // performance.now() of the last successful poll
   const radioRefs = useRef([]);
+  const writesRef = useRef(new Map());          // setting -> { queued } while it has a write in flight
+  const writeEpochRef = useRef(0);              // bumps when a setting's writes start and settle
+  const pollSeqRef = useRef(0);                 // order polls were started in
+  const appliedPollRef = useRef(0);             // newest poll whose answer was used
 
   const poll = useCallback(async () => {
+    const seq = ++pollSeqRef.current;
+    const epoch = writeEpochRef.current;
     const next = await fetchLinkAlerts();
+    // A slow poll must not replace what a later one already showed.
+    if (seq < appliedPollRef.current) return;
+    appliedPollRef.current = seq;
     if (next === null) {
       setError(true);
       return;
@@ -69,7 +80,13 @@ export default function LinkAlertsPanel({ onPreview }) {
     setError(false);
     polledAtRef.current = performance.now();
     setElapsed(0);
-    setState(next);
+    // Settings read before or during a write may still be the old ones.
+    const staleSettings = epoch !== writeEpochRef.current || writesRef.current.size > 0;
+    setState((s) => {
+      if (!staleSettings || s === null) return next;
+      const { noPeersBlock, restoredTone, restoredAfterSec } = s;
+      return { ...next, noPeersBlock, restoredTone, restoredAfterSec };
+    });
   }, []);
 
   useVisibleInterval(poll, POLL_MS);
@@ -80,22 +97,41 @@ export default function LinkAlertsPanel({ onPreview }) {
   }, [isolated]);
   useVisibleInterval(tick, TICK_MS);
 
-  // Applies one control's change: show it immediately, send it, then drop
-  // the override and merge the server's answer (or flag the failure).
+  // Applies one control's change: show it immediately and send it. While that
+  // setting already has a write in flight, just remember the newest value; the
+  // running call sends it next. Then drop the override and merge the answer.
   const commit = useCallback(async (key, value) => {
     setPending((p) => ({ ...p, [key]: value }));
-    const cfg = await updateLinkAlerts({ [key]: value });
+    const writes = writesRef.current;
+    const inFlight = writes.get(key);
+    if (inFlight) {
+      inFlight.queued = value;
+      return;
+    }
+    const write = {};
+    writes.set(key, write);
+    writeEpochRef.current += 1;
+
+    let saved = null; // the last answer the server accepted
+    let result = null;
+    let sending = value;
+    while (sending !== undefined) {
+      result = await updateLinkAlerts({ [key]: sending });
+      if (result !== null) saved = result;
+      sending = write.queued;
+      write.queued = undefined;
+    }
+
+    writes.delete(key);
+    writeEpochRef.current += 1;
     setPending((p) => {
       const rest = { ...p };
       delete rest[key];
       return rest;
     });
-    if (cfg === null) {
-      setError(true);
-      return;
-    }
-    setError(false);
-    setState((s) => (s === null ? s : { ...s, ...cfg }));
+    setError(result === null);
+    // Only this setting: the response may predate another setting's write.
+    if (saved !== null) setState((s) => (s === null ? s : { ...s, [key]: saved[key] }));
   }, []);
 
   const loading = state === null && !error;
