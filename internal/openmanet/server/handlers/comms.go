@@ -408,8 +408,11 @@ func (c *CommsService) SendPTTEvent(_ context.Context, req *commsv1.SendPTTEvent
 	// Web PTT is decided here, once, so the client always learns the outcome:
 	// beginTransmission does not re-check in web mode. A press that would
 	// start TX (PTTDown, or a toggle while idle) with no mesh peers is
-	// refused. Releases are never refused. Browser audio is separately
-	// dropped while isolated, whatever the client does with the refusal.
+	// refused. Releases are never refused. With no transmission open, browser
+	// audio is separately dropped while isolated, whatever the client does
+	// with the refusal. IsBroadcasting trails the event queue, so toggles sent
+	// back to back by an RPC client can be judged on the previous state; the
+	// web UI never sends a toggle.
 	svc := c.commsService()
 	starts := ev == control.PTTDown || (ev == control.PTTToggle && !svc.IsBroadcasting())
 

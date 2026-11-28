@@ -287,17 +287,21 @@ func TestBeginTransmission_WebModeLeavesRefusalToTheRPC(t *testing.T) {
 	assert.Equal(t, int64(0), pttBlocked(t, rt.Link))
 }
 
-// Browser audio is not gated by the PTT state machine, so it is dropped while
-// no peer can hear it, whatever the client did after a refusal.
+// Browser audio is not gated by the PTT state machine, so with no transmission
+// open it is dropped while no peer can hear it, whatever the client did after a
+// refusal. An accepted transmission is never cut off mid-sentence, as on
+// hardware PTT.
 func TestWebAudio_DroppedWhileIsolated(t *testing.T) {
 	tests := []struct {
-		name      string
-		block     bool
-		neighbors int
-		probeErr  error
-		wantSends int
+		name         string
+		block        bool
+		neighbors    int
+		probeErr     error
+		broadcasting bool
+		wantSends    int
 	}{
 		{name: "isolated", block: true},
+		{name: "open transmission is not cut", block: true, broadcasting: true, wantSends: 1},
 		{name: "connected", block: true, neighbors: 2, wantSends: 1},
 		{name: "block off", wantSends: 1},
 		{name: "unknown link never drops", block: true, probeErr: errors.New("no snapshot"), wantSends: 1},
@@ -315,6 +319,7 @@ func TestWebAudio_DroppedWhileIsolated(t *testing.T) {
 			cfg.initAudioIO(context.Background(), rt)
 			require.NotNil(t, rt.WebBridge)
 
+			rt.Broadcasting.Store(tt.broadcasting)
 			rt.WebBridge.InjectTxFrame([]byte{1, 2, 3})
 
 			sender, ok := rt.Ports[0].RTPSess.(*mockRTPSender)

@@ -1318,12 +1318,13 @@ client is connected the poll re-baselines `restored_cues` and makes no
 RPC, so a browser that connects later never hears a stale "Rise". In web
 mode the device stays silent; the browser plays both cues.
 
-Browser audio is not gated by `Broadcasting`, so the web bridge's send
-function also drops every frame while the node is isolated and the block is
-on (`webAudioBlocked`: `linkSettings().NoPeersBlock && rt.Link.Isolated()`,
-fail-open like the press check and without requesting a cache refresh).
-A client that ignores `blocked_reason`, or whose link drops between the
-press and its audio, therefore sends nothing.
+Browser audio is not gated by the PTT state machine, so while no
+transmission is open (`!Broadcasting`) the web bridge's send function drops
+frames if the node is isolated and the block is on (`webAudioBlocked`:
+`linkSettings().NoPeersBlock && rt.Link.Isolated()`, fail-open like the
+press check and without requesting a cache refresh). A client that ignores
+`blocked_reason` therefore sends nothing. An accepted transmission is never
+cut off mid-sentence, as on hardware PTT.
 
 ### Registry
 
