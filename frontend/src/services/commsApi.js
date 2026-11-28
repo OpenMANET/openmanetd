@@ -11,6 +11,7 @@ import { CommsService } from '../gen/openmanet/comms/v1/comms_service_pb.js';
 import { LinkStatus } from '../gen/openmanet/comms/v1/status_pb.js';
 
 const commsClient = createClient(CommsService, transport);
+const UPDATE_TIMEOUT_MS = 10000;
 
 // Fetches comms status. Returns a mapped object on success, or null on error
 // (caller is expected to render placeholders when null).
@@ -122,7 +123,8 @@ export async function updateLinkAlerts(fields) {
     req.restoredAfter = { seconds: BigInt(fields.restoredAfterSec) };
   }
   try {
-    const resp = await commsClient.updateLinkAlertsConfig(req);
+    // A write that never answers would hold that setting's queue for good.
+    const resp = await commsClient.updateLinkAlertsConfig(req, { timeoutMs: UPDATE_TIMEOUT_MS });
     return mapLinkConfig(resp.config);
   } catch {
     return null;
