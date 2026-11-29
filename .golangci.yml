@@ -82,6 +82,11 @@ linters:
       - linters:
           - wrapcheck
         text: "sig:.*tailscale\\.com"
+      # connect.NewError is the handler error contract mandated by
+      # .claude/rules/api-design.md: a Connect error built in a handler is the wrapping.
+      - linters:
+          - wrapcheck
+        text: "sig:.*connectrpc\\.com/connect\\.NewError"
       - linters:
           - gocognit
           - nestif

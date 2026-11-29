@@ -35,9 +35,12 @@ type Stream struct {
 	Port      int
 }
 
+const srtProtocol = "srt"
+
 // URL returns the stream's playback URL.
 func (s Stream) URL() string {
 	u := s.endpoint()
+
 	return u.String()
 }
 
@@ -48,13 +51,15 @@ func (s Stream) endpoint() url.URL {
 		Path:   s.Path,
 	}
 
-	if s.Protocol == "srt" {
+	if s.Protocol == srtProtocol {
 		u.RawQuery = "streamid=read:" + strings.TrimPrefix(u.EscapedPath(), "/")
+
 		u.Path = ""
 		if s.LatencyMS > 0 {
 			u.RawQuery += "&latency=" + strconv.Itoa(s.LatencyMS*1000)
 		}
 	}
+
 	return u
 }
 
@@ -111,18 +116,22 @@ func resolveCameraStreamWith(ctx context.Context, reader configReader, lookup in
 		return Stream{}, fmt.Errorf("camera interface %q has no IPv4 address", deviceName)
 	}
 
-	protocol := firstConfigValue(reader, "openmanet_video", "playback", "transport", "srt")
+	protocol := firstConfigValue(reader, "openmanet_video", "playback", "transport", srtProtocol)
 	port := defaultSRTPort
+
 	var latency int
+
 	if protocol == "rtsp" {
 		port = defaultRTSPPort
 	} else {
-		protocol = "srt"
+		protocol = srtProtocol
+
 		ms, err := strconv.Atoi(firstConfigValue(reader, "openmanet_video", "playback", "srt_latency_ms", ""))
 		if err == nil && ms >= 20 && ms <= 8000 {
 			latency = ms
 		}
 	}
+
 	listener := firstConfigValue(reader, "mediamtx", "@mediamtx[0]", protocol+"_address", "")
 	rtspName := firstConfigValue(reader, "camera-onvif-server", "rpicamera", "rtsp_name", defaultRTSPName)
 

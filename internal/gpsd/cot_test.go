@@ -397,11 +397,13 @@ func TestSendIfRequiredAsCoT_InvalidPosition(t *testing.T) {
 func TestCameraCoTSettingAppliedOnNextUpdate(t *testing.T) {
 	dir := t.TempDir()
 	gps := &GPSService{cameraPresent: true, lastMulticastTime: time.Now()}
+
 	for _, enabled := range []bool{true, false, true} {
 		value := "0"
 		if enabled {
 			value = "1"
 		}
+
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "openmanet_video"), []byte("config video 'playback'\n option camera_cot_enabled '"+value+"'\n"), 0600))
 		assert.Equal(t, enabled, gps.sendCameraCoTIfPresent(context.Background(), dir))
 	}

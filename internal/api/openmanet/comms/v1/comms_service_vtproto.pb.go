@@ -60,6 +60,10 @@ type CommsServiceClient interface {
 	// Applies the provided fields to the hardware mixer and persists
 	// volumes and AGC so the levels survive a reboot.
 	UpdateAudioMixer(ctx context.Context, in *UpdateAudioMixerRequest, opts ...grpc.CallOption) (*UpdateAudioMixerResponse, error)
+	// Retrieves the link alerts configuration and current link state.
+	GetLinkAlertsConfig(ctx context.Context, in *GetLinkAlertsConfigRequest, opts ...grpc.CallOption) (*GetLinkAlertsConfigResponse, error)
+	// Applies a partial link alerts update and persists it; never restarts comms.
+	UpdateLinkAlertsConfig(ctx context.Context, in *UpdateLinkAlertsConfigRequest, opts ...grpc.CallOption) (*UpdateLinkAlertsConfigResponse, error)
 }
 
 type commsServiceClient struct {
@@ -249,6 +253,24 @@ func (c *commsServiceClient) UpdateAudioMixer(ctx context.Context, in *UpdateAud
 	return out, nil
 }
 
+func (c *commsServiceClient) GetLinkAlertsConfig(ctx context.Context, in *GetLinkAlertsConfigRequest, opts ...grpc.CallOption) (*GetLinkAlertsConfigResponse, error) {
+	out := new(GetLinkAlertsConfigResponse)
+	err := c.cc.Invoke(ctx, "/openmanet.comms.v1.CommsService/GetLinkAlertsConfig", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *commsServiceClient) UpdateLinkAlertsConfig(ctx context.Context, in *UpdateLinkAlertsConfigRequest, opts ...grpc.CallOption) (*UpdateLinkAlertsConfigResponse, error) {
+	out := new(UpdateLinkAlertsConfigResponse)
+	err := c.cc.Invoke(ctx, "/openmanet.comms.v1.CommsService/UpdateLinkAlertsConfig", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CommsServiceServer is the server API for CommsService service.
 // All implementations must embed UnimplementedCommsServiceServer
 // for forward compatibility
@@ -284,6 +306,10 @@ type CommsServiceServer interface {
 	// Applies the provided fields to the hardware mixer and persists
 	// volumes and AGC so the levels survive a reboot.
 	UpdateAudioMixer(context.Context, *UpdateAudioMixerRequest) (*UpdateAudioMixerResponse, error)
+	// Retrieves the link alerts configuration and current link state.
+	GetLinkAlertsConfig(context.Context, *GetLinkAlertsConfigRequest) (*GetLinkAlertsConfigResponse, error)
+	// Applies a partial link alerts update and persists it; never restarts comms.
+	UpdateLinkAlertsConfig(context.Context, *UpdateLinkAlertsConfigRequest) (*UpdateLinkAlertsConfigResponse, error)
 	mustEmbedUnimplementedCommsServiceServer()
 }
 
@@ -326,6 +352,12 @@ func (UnimplementedCommsServiceServer) GetAudioMixer(context.Context, *emptypb.E
 }
 func (UnimplementedCommsServiceServer) UpdateAudioMixer(context.Context, *UpdateAudioMixerRequest) (*UpdateAudioMixerResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method UpdateAudioMixer not implemented")
+}
+func (UnimplementedCommsServiceServer) GetLinkAlertsConfig(context.Context, *GetLinkAlertsConfigRequest) (*GetLinkAlertsConfigResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetLinkAlertsConfig not implemented")
+}
+func (UnimplementedCommsServiceServer) UpdateLinkAlertsConfig(context.Context, *UpdateLinkAlertsConfigRequest) (*UpdateLinkAlertsConfigResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method UpdateLinkAlertsConfig not implemented")
 }
 func (UnimplementedCommsServiceServer) mustEmbedUnimplementedCommsServiceServer() {}
 
@@ -570,6 +602,42 @@ func _CommsService_UpdateAudioMixer_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CommsService_GetLinkAlertsConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetLinkAlertsConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommsServiceServer).GetLinkAlertsConfig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/openmanet.comms.v1.CommsService/GetLinkAlertsConfig",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommsServiceServer).GetLinkAlertsConfig(ctx, req.(*GetLinkAlertsConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CommsService_UpdateLinkAlertsConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateLinkAlertsConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CommsServiceServer).UpdateLinkAlertsConfig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/openmanet.comms.v1.CommsService/UpdateLinkAlertsConfig",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CommsServiceServer).UpdateLinkAlertsConfig(ctx, req.(*UpdateLinkAlertsConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CommsService_ServiceDesc is the grpc.ServiceDesc for CommsService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -612,6 +680,14 @@ var CommsService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UpdateAudioMixer",
 			Handler:    _CommsService_UpdateAudioMixer_Handler,
+		},
+		{
+			MethodName: "GetLinkAlertsConfig",
+			Handler:    _CommsService_GetLinkAlertsConfig_Handler,
+		},
+		{
+			MethodName: "UpdateLinkAlertsConfig",
+			Handler:    _CommsService_UpdateLinkAlertsConfig_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

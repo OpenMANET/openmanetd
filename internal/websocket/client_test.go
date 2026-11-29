@@ -1,6 +1,7 @@
 package websocket
 
 import (
+	"sync"
 	"testing"
 )
 
@@ -115,4 +116,38 @@ func TestClient_RemoteAddr(t *testing.T) {
 	if got := client.RemoteAddr(); got != "192.168.1.1:5555" {
 		t.Errorf("RemoteAddr() = %q, want %q", got, "192.168.1.1:5555")
 	}
+}
+
+func TestClient_TXBlockedFlag(t *testing.T) {
+	c := &Client{}
+	if c.TXBlocked() {
+		t.Fatal("zero value TXBlocked = true, want false")
+	}
+
+	c.SetTXBlocked(true)
+
+	if !c.TXBlocked() {
+		t.Error("after set, TXBlocked = false")
+	}
+
+	c.SetTXBlocked(false)
+
+	if c.TXBlocked() {
+		t.Error("after clear, TXBlocked = true")
+	}
+
+	var wg sync.WaitGroup
+
+	for i := range 8 {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			c.SetTXBlocked(i%2 == 0)
+			_ = c.TXBlocked()
+		}()
+	}
+
+	wg.Wait()
 }

@@ -1,12 +1,14 @@
 package config
 
 import (
+	"math"
 	"net/netip"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/spf13/cast"
 	"github.com/spf13/viper"
 )
 
@@ -57,6 +59,16 @@ const (
 	// showed does not exist (the ADC clips first) and hard-clipped every
 	// sample at or above 4096 counts. Key comms.micGain.
 	DefaultCommsMicGain float32 = 2.0
+	// Comms link alert defaults and clamp bounds, keys under
+	// comms.linkAlerts.*. The peer timeout floor sits above the 5 s batctl
+	// snapshot interval: a shorter timeout would read a healthy link's cached
+	// rows as stale and refuse PTT spuriously.
+	DefaultCommsLinkAlertsRestoredAfter time.Duration = 180 * time.Second
+	CommsLinkAlertsRestoredAfterMin     time.Duration = 30 * time.Second
+	CommsLinkAlertsRestoredAfterMax     time.Duration = 3600 * time.Second
+	DefaultCommsLinkAlertsPeerTimeout   time.Duration = 10 * time.Second
+	CommsLinkAlertsPeerTimeoutMin       time.Duration = 8 * time.Second
+	CommsLinkAlertsPeerTimeoutMax       time.Duration = 60 * time.Second
 	// DefaultCommsAudioSpeakerVolume is the hardware speaker (DAC) volume
 	// percent applied when comms.audio.speakerVolume is unset. 100% maps to
 	// the CM108B DAC maximum of 0 dB — the chip has no positive playback
@@ -275,6 +287,10 @@ type Config struct {
 	CommsBluetoothPttEnable                   bool
 	CommsAudioAGC                             bool
 	CommsAudioAGCSet                          bool
+	CommsLinkAlertsNoPeersBlock               bool
+	CommsLinkAlertsRestoredTone               bool
+	CommsLinkAlertsRestoredAfter              time.Duration
+	CommsLinkAlertsPeerTimeout                time.Duration
 	ResetDBOnStart                            bool
 	EnableGNSS                                bool
 	GNSSSendAsNMEA                            bool
@@ -770,6 +786,24 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 	c.CommsAudioSpeakerControl = c.v.GetString("comms.audio.speakerControl")
 	c.CommsAudioMicControl = c.v.GetString("comms.audio.micControl")
 	c.CommsAudioAGCControl = c.v.GetString("comms.audio.agcControl")
+
+	// Load comms link alert settings. Booleans default to true when unset;
+	// durations are whole seconds, silently clamped to their bounds, and a
+	// non-numeric value falls back to the default (see linkAlertSeconds).
+	c.CommsLinkAlertsNoPeersBlock = true
+	if c.v.IsSet("comms.linkAlerts.noPeersBlock") {
+		c.CommsLinkAlertsNoPeersBlock = c.v.GetBool("comms.linkAlerts.noPeersBlock")
+	}
+
+	c.CommsLinkAlertsRestoredTone = true
+	if c.v.IsSet("comms.linkAlerts.restoredTone") {
+		c.CommsLinkAlertsRestoredTone = c.v.GetBool("comms.linkAlerts.restoredTone")
+	}
+
+	c.CommsLinkAlertsRestoredAfter = c.linkAlertSeconds("comms.linkAlerts.restoredAfterSeconds",
+		DefaultCommsLinkAlertsRestoredAfter, CommsLinkAlertsRestoredAfterMin, CommsLinkAlertsRestoredAfterMax)
+	c.CommsLinkAlertsPeerTimeout = c.linkAlertSeconds("comms.linkAlerts.peerTimeoutSeconds",
+		DefaultCommsLinkAlertsPeerTimeout, CommsLinkAlertsPeerTimeoutMin, CommsLinkAlertsPeerTimeoutMax)
 
 	// Load auth configuration
 	if c.v.IsSet("auth.enable") {
@@ -1447,6 +1481,42 @@ func (c *Config) GetCommsAudioAGC() (enabled, set bool) {
 	return c.CommsAudioAGC, c.CommsAudioAGCSet
 }
 
+// GetCommsLinkAlertsNoPeersBlock reports whether PTT is blocked when the
+// mesh has no peers. Defaults to true.
+func (c *Config) GetCommsLinkAlertsNoPeersBlock() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.CommsLinkAlertsNoPeersBlock
+}
+
+// GetCommsLinkAlertsRestoredTone reports whether the link-restored tone
+// plays. Defaults to true.
+func (c *Config) GetCommsLinkAlertsRestoredTone() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.CommsLinkAlertsRestoredTone
+}
+
+// GetCommsLinkAlertsRestoredAfter returns how long the link must have been
+// down before the restored tone plays, clamped to [30s, 3600s].
+func (c *Config) GetCommsLinkAlertsRestoredAfter() time.Duration {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.CommsLinkAlertsRestoredAfter
+}
+
+// GetCommsLinkAlertsPeerTimeout returns how long a peer may be silent
+// before it counts as gone, clamped to [8s, 60s].
+func (c *Config) GetCommsLinkAlertsPeerTimeout() time.Duration {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.CommsLinkAlertsPeerTimeout
+}
+
 // GetCommsAudioSpeakerControl returns the raw ALSA element-name override
 // for the playback volume control, or "" to use the built-in candidates.
 func (c *Config) GetCommsAudioSpeakerControl() string {
@@ -1586,4 +1656,39 @@ func parseDurationOrDefault(raw string, def time.Duration) time.Duration {
 	}
 
 	return d
+}
+
+func clampDuration(d, lo, hi time.Duration) time.Duration {
+	return min(max(d, lo), hi)
+}
+
+// linkAlertSeconds reads a whole-seconds comms.linkAlerts key and clamps it
+// to [lo, hi]. An unset or non-numeric value (such as "10s" or abc) returns
+// def, not lo. The config package has no logger, so that fallback is silent.
+//
+// The clamp runs on the bare number, before any conversion to an integer or a
+// time.Duration, so an absurd value cannot wrap on the way (int is 32 bits on
+// mipsle, and Duration overflows above about 9.2e9 seconds).
+func (c *Config) linkAlertSeconds(key string, def, lo, hi time.Duration) time.Duration {
+	if !c.v.IsSet(key) {
+		return def
+	}
+
+	raw := c.v.Get(key)
+
+	// cast reads "" as 0 and a boolean as 0 or 1; neither is a number here.
+	if _, isBool := raw.(bool); isBool || raw == "" {
+		return def
+	}
+
+	// One parse both decides whether the value is a number and reads it. min
+	// and max pass NaN (YAML .nan) through, so it is rejected before clamping.
+	sec, err := cast.ToFloat64E(raw)
+	if err != nil || math.IsNaN(sec) {
+		return def
+	}
+
+	sec = min(max(sec, lo.Seconds()), hi.Seconds())
+
+	return time.Duration(sec) * time.Second
 }

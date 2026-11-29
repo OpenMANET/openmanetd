@@ -1,17 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useVisibleInterval } from '../hooks/useVisibleInterval.js';
 
-const api = '/api/settings/video';
-
-async function request(path = '', method = 'GET', value) {
-  const response = await fetch(api + path, {
-    method, cache: 'no-store',
-    ...(value && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) }),
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'Video service unavailable');
-  return data;
-}
+import { videoClient } from '../services/videoApi.js';
 
 export default function SettingsVideo() {
   const [settings, setSettings] = useState(null);
@@ -25,7 +15,7 @@ export default function SettingsVideo() {
 
   useEffect(() => {
     let active = true;
-    request().then(data => {
+    videoClient.getVideoSettings({}).then(data => {
       if (active) { setSettings(data); setDraft(data.options); }
     }).catch(err => { if (active) setMessage(err.message); });
     return () => { active = false; };
@@ -34,7 +24,7 @@ export default function SettingsVideo() {
   useVisibleInterval(async () => {
     if (polling.current) return;
     polling.current = true;
-    try { setStatus(await request('/status')); setStatusError(''); }
+    try { setStatus(await videoClient.getVideoStatus({})); setStatusError(''); }
     catch (err) { setStatusError(err.message); setStatus(null); }
     finally { polling.current = false; }
   }, 3000);
@@ -47,7 +37,7 @@ export default function SettingsVideo() {
     finally { setBusy(false); }
   }
   function transfer(kind, action) {
-    return perform(() => request('/transfer', 'POST', { kind, action, source }), action === 'open' ? 'Transfer opened.' : 'Transfer closed.');
+    return perform(() => videoClient.executeVideoTransfer({ kind, action, source }), action === 'open' ? 'Transfer opened.' : 'Transfer closed.');
   }
 
   if (!draft) return <section className="lat-panel" role="status">{message || 'Loading video settings…'}</section>;
@@ -64,7 +54,7 @@ export default function SettingsVideo() {
     <form className="lat-panel" onSubmit={e => {
       e.preventDefault();
       perform(async () => {
-        const saved = await request('', 'PUT', draft);
+        const { options: saved } = await videoClient.updateVideoSettings({ options: draft });
         setSettings(previous => ({ ...previous, options: saved }));
         setDraft(saved);
       }, 'Video settings saved.');
@@ -79,8 +69,8 @@ export default function SettingsVideo() {
         <input className="lat-input" type="number" min="20" max="8000" step="1" placeholder="Client default" value={draft.latency || ''} onChange={e => change('latency', Number(e.target.value))} />
       </label>
       {urlField('Camera playback URL', playback)}
-      <label><input type="checkbox" checked={draft.cameraCoTEnabled ?? true}
-        onChange={e => change('cameraCoTEnabled', e.target.checked)} /> Advertise camera via CoT</label>
+      <label><input type="checkbox" checked={draft.cameraCotEnabled ?? true}
+        onChange={e => change('cameraCotEnabled', e.target.checked)} /> Advertise camera via CoT</label>
       <p>Camera announcements use the saved playback transport. Turning this off stops future camera announcements.</p>
       <h3>Local H.264 encoder</h3>
       <label className="lat-field">Resolution
@@ -129,19 +119,19 @@ export default function SettingsVideo() {
     </section>
     {message && <p role="status">{message}</p>}
     <section className="lat-panel"><h3>SRT connections</h3>
-      {statusError || (!status ? 'Loading statistics…' : !status.connections.items?.length && 'No active listener connections.')}
-      {status?.connections.items?.map(peer => <dl className="kv" key={peer.id}>
+      {statusError || (!status ? 'Loading statistics…' : !status.connections?.length && 'No active listener connections.')}
+      {status?.connections?.map(peer => <dl className="kv" key={peer.id}>
         <dt>{peer.state} · {peer.path}</dt><dd>{peer.remoteAddr}</dd>
         <dt>RTT / send buffer</dt><dd>{peer.rttMillis?.toFixed(1) ?? '—'} / {peer.sendBufferMillis ?? '—'} ms</dd>
         <dt>Sent / received</dt><dd>{peer.bytesSent} / {peer.bytesReceived} bytes</dd>
       </dl>)}
       {status?.adaptive && <dl className="kv"><dt>Adaptive bitrate target</dt><dd>{status.adaptive.kbps} kbit/s</dd>
         <dt>Bitrate decision</dt><dd>{status.adaptive.reason}</dd>
-        {Object.entries(status.adaptive.mesh_routes ?? {}).map(([host, hop]) =>
-          <React.Fragment key={host}><dt>Route to {host}</dt><dd>{hop.hard_ifname} via {hop.neigh_address}</dd></React.Fragment>)}
+        {Object.entries(status.adaptive.meshRoutes ?? {}).map(([host, hop]) =>
+          <React.Fragment key={host}><dt>Route to {host}</dt><dd>{hop.hardIfname} via {hop.neighAddress}</dd></React.Fragment>)}
       </dl>}
       {status?.push && <dl className="kv"><dt>Outgoing push</dt><dd>{status.push.state} {status.push.remoteAddr}</dd>
-        {status.push.state === 'Sending' && <><dt>RTT / send buffer</dt><dd>{status.push.rttMillis.toFixed(1)} / {status.push.sendBufferMillis} ms</dd>
+        {status.push.state === 'Sending' && <><dt>RTT / send buffer</dt><dd>{status.push.rttMillis?.toFixed(1) ?? '—'} / {status.push.sendBufferMillis} ms</dd>
           <dt>Sent / retransmitted</dt><dd>{status.push.bytesSent} bytes / {status.push.retransmissions} packets</dd></>}
       </dl>}
     </section>

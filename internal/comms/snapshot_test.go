@@ -2,9 +2,11 @@ package comms
 
 import (
 	"testing"
+	"time"
 
 	"github.com/openmanet/openmanetd/internal/comms/audio"
 	"github.com/openmanet/openmanetd/internal/comms/control"
+	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 	"github.com/openmanet/openmanetd/internal/comms/rtp"
 	"github.com/openmanet/openmanetd/internal/comms/talkgroup"
 	"github.com/openmanet/openmanetd/internal/comms/webaudio"
@@ -166,6 +168,7 @@ func TestService_Snapshot_ZeroAllocSteadyState(t *testing.T) {
 
 	rt := &CommsRuntime{
 		WebBridge: bridge,
+		Link:      newIsolatedWatcher(t),
 		Ports: []*PortChannel{
 			{cfg: McastPortConfig{Address: "a", Port: 1}, Jitter: rtp.NewJitterBuffer(rtp.PrebufferPackets, rtp.MaxDepth)},
 			{cfg: McastPortConfig{Address: "b", Port: 2}, Jitter: rtp.NewJitterBuffer(rtp.PrebufferPackets, rtp.MaxDepth)},
@@ -178,6 +181,7 @@ func TestService_Snapshot_ZeroAllocSteadyState(t *testing.T) {
 
 	// Warmup: establishes the Ports slice capacity.
 	svc.Snapshot(&dst)
+	require.Equal(t, "isolated", dst.LinkWatch.State)
 
 	allocs := testing.AllocsPerRun(100, func() {
 		svc.Snapshot(&dst)
@@ -285,4 +289,59 @@ func TestBroadcastEncoderAudioSnapshot_ZeroAlloc(t *testing.T) {
 	})
 
 	assert.Equal(t, 0.0, allocs, "audio.BroadcastEncoder.Snapshot must not allocate")
+}
+
+// newIsolatedWatcher returns a watcher driven to StateIsolated by one Step.
+func newIsolatedWatcher(t *testing.T) *linkwatch.Watcher {
+	t.Helper()
+
+	w := linkwatch.New(zerolog.Nop(), linkwatch.Deps{
+		Probe:    func(time.Duration) (linkwatch.Counts, error) { return linkwatch.Counts{}, nil },
+		Settings: func() linkwatch.Settings { return linkwatch.Settings{NoPeersBlock: true} },
+	})
+	require.NotNil(t, w)
+	w.Step()
+
+	return w
+}
+
+func TestService_Snapshot_LinkWatchSection(t *testing.T) {
+	t.Parallel()
+
+	w := newIsolatedWatcher(t)
+	w.NotePTTBlocked()
+
+	svc := &Service{Rt: &CommsRuntime{Link: w}}
+
+	var dst CommsSnapshot
+
+	svc.Snapshot(&dst)
+	assert.Equal(t, "isolated", dst.LinkWatch.State)
+	assert.EqualValues(t, 1, dst.LinkWatch.PTTBlocked)
+
+	unknown := linkwatch.Snapshot{State: linkwatch.StateUnknown.String()}
+
+	t.Run("nil runtime zeroes the section", func(t *testing.T) {
+		t.Parallel()
+
+		d := CommsSnapshot{LinkWatch: linkwatch.Snapshot{State: "isolated", PTTBlocked: 9}}
+		(&Service{}).Snapshot(&d)
+		assert.Equal(t, unknown, d.LinkWatch)
+	})
+
+	t.Run("nil service zeroes the section", func(t *testing.T) {
+		t.Parallel()
+
+		d := CommsSnapshot{LinkWatch: linkwatch.Snapshot{State: "isolated", PTTBlocked: 9}}
+		(*Service)(nil).Snapshot(&d)
+		assert.Equal(t, unknown, d.LinkWatch)
+	})
+
+	t.Run("runtime without watcher reads unknown", func(t *testing.T) {
+		t.Parallel()
+
+		d := CommsSnapshot{LinkWatch: linkwatch.Snapshot{State: "isolated"}}
+		(&Service{Rt: &CommsRuntime{}}).Snapshot(&d)
+		assert.Equal(t, unknown, d.LinkWatch)
+	})
 }

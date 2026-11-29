@@ -225,6 +225,19 @@
   padding: 10px 0;
 }
 
+.comms-link-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.comms-link-hint {
+  margin: 0 0 10px;
+}
+
 .audio-controls {
   display: flex;
   flex-direction: column;

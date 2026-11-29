@@ -10,6 +10,8 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/openmanet/openmanetd/internal/comms/audio"
 )
 
 // TestInitAudioIO_HardwareFailureIsNonFatal exercises the lifecycle invariant
@@ -278,4 +280,110 @@ func TestStartGPIOSelector_SkipsWhenDisabled(t *testing.T) {
 
 	svc.Cfg.startGPIOSelector(ctx, svc)
 	assert.Nil(t, svc.Rt.GPIOSel)
+}
+
+// ─── playback buffers ────────────────────────────────────────────────────────
+
+// playbackRuntime returns a runtime with one receive-capable port and a config
+// whose startStreamsFn stands in for the malgo device open, so the real
+// startHardwareAudio runs. The open fails with openErr when that is set. The
+// returned func reads the slots handed to the latest open.
+func playbackRuntime(t *testing.T, openErr error) (*CommsConfig, *CommsRuntime, func() []audio.PortSlot) {
+	t.Helper()
+
+	cfg := newSilentComms()
+	rt := newRunRuntime(&mockStream{})
+
+	t.Cleanup(func() { rt.Ports[0].Receiver.Close() })
+
+	var slots []audio.PortSlot
+
+	cfg.startStreamsFn = func(_ *audio.Init, s []audio.PortSlot) (*audio.BroadcastEncoder, func(), error) {
+		slots = s
+
+		if openErr != nil {
+			return nil, nil, openErr
+		}
+
+		return nil, func() {}, nil
+	}
+
+	return cfg, rt, func() []audio.PortSlot { return slots }
+}
+
+// TestStartHardwareAudio_ReusesPlaybackBuffer pins that hardware init never
+// replaces a port's PlaybackBuffer, at startup or on in-run recovery, whether
+// or not the device opens: other goroutines read the field without a lock once
+// the Service is published. Frames left over from before the stream came up
+// are discarded.
+func TestStartHardwareAudio_ReusesPlaybackBuffer(t *testing.T) {
+	tests := []struct {
+		openErr error
+		name    string
+	}{
+		{name: "device opens"},
+		{name: "device open fails", openErr: errors.New("no card")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, rt, slots := playbackRuntime(t, tt.openErr)
+			buf := rt.Ports[0].PlaybackBuffer
+
+			inits := []struct {
+				run  func()
+				name string
+			}{
+				{name: "startup", run: func() { cfg.initAudioIO(context.Background(), rt) }},
+				{name: "in-run recovery", run: func() { cfg.tryAudioRecovery(rt, 2) }},
+			}
+
+			for _, init := range inits {
+				buf <- rt.BeepBufferStart // stale: queued while no stream consumed it
+
+				init.run()
+
+				require.Len(t, slots(), 1, init.name)
+				assert.Equal(t, buf, rt.Ports[0].PlaybackBuffer, "%s: the field must not be reassigned", init.name)
+				assert.Equal(t, buf, slots()[0].BeepBuf, "%s: the stream drains the published buffer", init.name)
+				assert.Empty(t, buf, "%s: stale frames discarded", init.name)
+			}
+		})
+	}
+}
+
+// TestStartHardwareAudio_RecoveryDoesNotRaceReaders runs a recovery while
+// another goroutine queues announcement frames; under -race it fails if the
+// recovery writes PlaybackBuffer.
+func TestStartHardwareAudio_RecoveryDoesNotRaceReaders(t *testing.T) {
+	cfg, rt, _ := playbackRuntime(t, nil)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	started := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		close(started)
+
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				cfg.queueLocalAudioFrame(rt, rt.BeepBufferStart)
+			}
+		}
+	}()
+
+	t.Cleanup(func() {
+		close(stop)
+		<-done
+	})
+
+	<-started
+
+	for range 100 {
+		require.True(t, cfg.tryAudioRecovery(rt, 2))
+	}
 }

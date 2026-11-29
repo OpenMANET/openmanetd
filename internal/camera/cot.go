@@ -58,8 +58,9 @@ func BuildMessage(position Position, node Node, stream Stream) *cotproto.TakMess
 		xmlAttributeUID: videoUID,
 		"url":           stream.URL(),
 	}, "")
+
 	path := stream.Path
-	if stream.Protocol == "srt" {
+	if stream.Protocol == srtProtocol {
 		endpoint := stream.endpoint()
 		path = endpoint.RequestURI()
 	}

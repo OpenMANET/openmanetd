@@ -21,6 +21,7 @@ import (
 	services "github.com/openmanet/openmanetd/internal/api/openmanet/service/v1/servicev1connect"
 	setupconnect "github.com/openmanet/openmanetd/internal/api/openmanet/setup/v1/setupv1connect"
 	supconnect "github.com/openmanet/openmanetd/internal/api/openmanet/sysupgrade/v1/sysupgradev1connect"
+	videoconnect "github.com/openmanet/openmanetd/internal/api/openmanet/video/v1/videov1connect"
 	wificonfigconnect "github.com/openmanet/openmanetd/internal/api/openmanet/wifi_config/v1/wifi_configv1connect"
 	"github.com/openmanet/openmanetd/internal/auth"
 	batmanadv "github.com/openmanet/openmanetd/internal/batman-adv"
@@ -143,6 +144,8 @@ func NewAPIServer(cfg APIServer) *APIServer {
 	}
 
 	api.Handle(services.NewStatusServiceHandler(statusSvc, connect.WithInterceptors(validateInterceptor)))
+
+	api.Handle(videoconnect.NewVideoServiceHandler(&handlers.VideoService{}, connect.WithInterceptors(validateInterceptor)))
 
 	api.Handle(bluetoothconnect.NewBluetoothServiceHandler(&handlers.BluetoothService{Log: cfg.Log, Manager: cfg.BluetoothManager}, connect.WithInterceptors(validateInterceptor)))
 

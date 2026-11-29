@@ -9,6 +9,8 @@ package commsv1
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	durationpb "google.golang.org/protobuf/types/known/durationpb"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -20,6 +22,59 @@ const (
 	// Verify that runtime/protoimpl is sufficiently up-to-date.
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
+
+// LinkStatus is the mesh connectivity state as seen by this node.
+type LinkStatus int32
+
+const (
+	// Link state is unknown.
+	LinkStatus_LINK_STATUS_UNSPECIFIED LinkStatus = 0
+	// At least one mesh peer is reachable.
+	LinkStatus_LINK_STATUS_CONNECTED LinkStatus = 1
+	// No mesh peers are reachable.
+	LinkStatus_LINK_STATUS_ISOLATED LinkStatus = 2
+)
+
+// Enum value maps for LinkStatus.
+var (
+	LinkStatus_name = map[int32]string{
+		0: "LINK_STATUS_UNSPECIFIED",
+		1: "LINK_STATUS_CONNECTED",
+		2: "LINK_STATUS_ISOLATED",
+	}
+	LinkStatus_value = map[string]int32{
+		"LINK_STATUS_UNSPECIFIED": 0,
+		"LINK_STATUS_CONNECTED":   1,
+		"LINK_STATUS_ISOLATED":    2,
+	}
+)
+
+func (x LinkStatus) Enum() *LinkStatus {
+	p := new(LinkStatus)
+	*p = x
+	return p
+}
+
+func (x LinkStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (LinkStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_openmanet_comms_v1_status_proto_enumTypes[0].Descriptor()
+}
+
+func (LinkStatus) Type() protoreflect.EnumType {
+	return &file_openmanet_comms_v1_status_proto_enumTypes[0]
+}
+
+func (x LinkStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use LinkStatus.Descriptor instead.
+func (LinkStatus) EnumDescriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_status_proto_rawDescGZIP(), []int{0}
+}
 
 // GetCommsStatusResponse represents the current communication status of the OpenMANET node.
 type GetCommsStatusResponse struct {
@@ -125,11 +180,106 @@ func (x *GetCommsStatusResponse) GetRoundTripMs() int32 {
 	return 0
 }
 
+// LinkState is a point-in-time reading of mesh connectivity.
+type LinkState struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Current connectivity status.
+	Status LinkStatus `protobuf:"varint,1,opt,name=status,proto3,enum=openmanet.comms.v1.LinkStatus" json:"status,omitempty"`
+	// Number of mesh nodes currently reachable.
+	ReachableNodes int32 `protobuf:"varint,2,opt,name=reachable_nodes,json=reachableNodes,proto3" json:"reachable_nodes,omitempty"`
+	// When the node became isolated, on the device's wall clock. Unset while
+	// connected. Use isolated_for for elapsed time.
+	IsolatedSince *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=isolated_since,json=isolatedSince,proto3" json:"isolated_since,omitempty"`
+	// Duration of the most recent completed outage. Unset if none occurred.
+	LastOutage *durationpb.Duration `protobuf:"bytes,4,opt,name=last_outage,json=lastOutage,proto3" json:"last_outage,omitempty"`
+	// Count of link-restored cues fired since comms last started. It resets
+	// to zero whenever comms restarts (for example after UpdateCommsConfig).
+	RestoredCues uint32 `protobuf:"varint,5,opt,name=restored_cues,json=restoredCues,proto3" json:"restored_cues,omitempty"`
+	// Elapsed isolation, measured on the device's monotonic clock, so it stays
+	// correct on nodes without a real-time clock and when the wall clock steps
+	// at NTP or GPS sync. Set only while ISOLATED.
+	IsolatedFor   *durationpb.Duration `protobuf:"bytes,6,opt,name=isolated_for,json=isolatedFor,proto3" json:"isolated_for,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LinkState) Reset() {
+	*x = LinkState{}
+	mi := &file_openmanet_comms_v1_status_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LinkState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LinkState) ProtoMessage() {}
+
+func (x *LinkState) ProtoReflect() protoreflect.Message {
+	mi := &file_openmanet_comms_v1_status_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LinkState.ProtoReflect.Descriptor instead.
+func (*LinkState) Descriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_status_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *LinkState) GetStatus() LinkStatus {
+	if x != nil {
+		return x.Status
+	}
+	return LinkStatus_LINK_STATUS_UNSPECIFIED
+}
+
+func (x *LinkState) GetReachableNodes() int32 {
+	if x != nil {
+		return x.ReachableNodes
+	}
+	return 0
+}
+
+func (x *LinkState) GetIsolatedSince() *timestamppb.Timestamp {
+	if x != nil {
+		return x.IsolatedSince
+	}
+	return nil
+}
+
+func (x *LinkState) GetLastOutage() *durationpb.Duration {
+	if x != nil {
+		return x.LastOutage
+	}
+	return nil
+}
+
+func (x *LinkState) GetRestoredCues() uint32 {
+	if x != nil {
+		return x.RestoredCues
+	}
+	return 0
+}
+
+func (x *LinkState) GetIsolatedFor() *durationpb.Duration {
+	if x != nil {
+		return x.IsolatedFor
+	}
+	return nil
+}
+
 var File_openmanet_comms_v1_status_proto protoreflect.FileDescriptor
 
 const file_openmanet_comms_v1_status_proto_rawDesc = "" +
 	"\n" +
-	"\x1fopenmanet/comms/v1/status.proto\x12\x12openmanet.comms.v1\x1a\"openmanet/comms/v1/talkgroup.proto\"\xb6\x02\n" +
+	"\x1fopenmanet/comms/v1/status.proto\x12\x12openmanet.comms.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\"openmanet/comms/v1/talkgroup.proto\"\xb6\x02\n" +
 	"\x16GetCommsStatusResponse\x12)\n" +
 	"\x10active_talkgroup\x18\x01 \x01(\x05R\x0factiveTalkgroup\x121\n" +
 	"\x14available_talkgroups\x18\x02 \x03(\x05R\x13availableTalkgroups\x12M\n" +
@@ -137,7 +287,20 @@ const file_openmanet_comms_v1_status_proto_rawDesc = "" +
 	"\bcallsign\x18\x04 \x01(\tR\bcallsign\x12\x14\n" +
 	"\x05codec\x18\x05 \x01(\tR\x05codec\x12\x19\n" +
 	"\bptime_ms\x18\x06 \x01(\x05R\aptimeMs\x12\"\n" +
-	"\rround_trip_ms\x18\a \x01(\x05R\vroundTripMsB\xd8\x01\n" +
+	"\rround_trip_ms\x18\a \x01(\x05R\vroundTripMs\"\xce\x02\n" +
+	"\tLinkState\x126\n" +
+	"\x06status\x18\x01 \x01(\x0e2\x1e.openmanet.comms.v1.LinkStatusR\x06status\x12'\n" +
+	"\x0freachable_nodes\x18\x02 \x01(\x05R\x0ereachableNodes\x12A\n" +
+	"\x0eisolated_since\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\risolatedSince\x12:\n" +
+	"\vlast_outage\x18\x04 \x01(\v2\x19.google.protobuf.DurationR\n" +
+	"lastOutage\x12#\n" +
+	"\rrestored_cues\x18\x05 \x01(\rR\frestoredCues\x12<\n" +
+	"\fisolated_for\x18\x06 \x01(\v2\x19.google.protobuf.DurationR\visolatedFor*^\n" +
+	"\n" +
+	"LinkStatus\x12\x1b\n" +
+	"\x17LINK_STATUS_UNSPECIFIED\x10\x00\x12\x19\n" +
+	"\x15LINK_STATUS_CONNECTED\x10\x01\x12\x18\n" +
+	"\x14LINK_STATUS_ISOLATED\x10\x02B\xd8\x01\n" +
 	"\x16com.openmanet.comms.v1B\vStatusProtoP\x01ZGgithub.com/openmanet/openmanetd/internal/api/openmanet/comms/v1;commsv1\xa2\x02\x03OCX\xaa\x02\x12Openmanet.Comms.V1\xca\x02\x12Openmanet\\Comms\\V1\xe2\x02\x1eOpenmanet\\Comms\\V1\\GPBMetadata\xea\x02\x14Openmanet::Comms::V1b\x06proto3"
 
 var (
@@ -152,18 +315,27 @@ func file_openmanet_comms_v1_status_proto_rawDescGZIP() []byte {
 	return file_openmanet_comms_v1_status_proto_rawDescData
 }
 
-var file_openmanet_comms_v1_status_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
+var file_openmanet_comms_v1_status_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_openmanet_comms_v1_status_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_openmanet_comms_v1_status_proto_goTypes = []any{
-	(*GetCommsStatusResponse)(nil), // 0: openmanet.comms.v1.GetCommsStatusResponse
-	(*TalkGroupState)(nil),         // 1: openmanet.comms.v1.TalkGroupState
+	(LinkStatus)(0),                // 0: openmanet.comms.v1.LinkStatus
+	(*GetCommsStatusResponse)(nil), // 1: openmanet.comms.v1.GetCommsStatusResponse
+	(*LinkState)(nil),              // 2: openmanet.comms.v1.LinkState
+	(*TalkGroupState)(nil),         // 3: openmanet.comms.v1.TalkGroupState
+	(*timestamppb.Timestamp)(nil),  // 4: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),    // 5: google.protobuf.Duration
 }
 var file_openmanet_comms_v1_status_proto_depIdxs = []int32{
-	1, // 0: openmanet.comms.v1.GetCommsStatusResponse.talkgroup_states:type_name -> openmanet.comms.v1.TalkGroupState
-	1, // [1:1] is the sub-list for method output_type
-	1, // [1:1] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	3, // 0: openmanet.comms.v1.GetCommsStatusResponse.talkgroup_states:type_name -> openmanet.comms.v1.TalkGroupState
+	0, // 1: openmanet.comms.v1.LinkState.status:type_name -> openmanet.comms.v1.LinkStatus
+	4, // 2: openmanet.comms.v1.LinkState.isolated_since:type_name -> google.protobuf.Timestamp
+	5, // 3: openmanet.comms.v1.LinkState.last_outage:type_name -> google.protobuf.Duration
+	5, // 4: openmanet.comms.v1.LinkState.isolated_for:type_name -> google.protobuf.Duration
+	5, // [5:5] is the sub-list for method output_type
+	5, // [5:5] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_openmanet_comms_v1_status_proto_init() }
@@ -177,13 +349,14 @@ func file_openmanet_comms_v1_status_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_openmanet_comms_v1_status_proto_rawDesc), len(file_openmanet_comms_v1_status_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   1,
+			NumEnums:      1,
+			NumMessages:   2,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_openmanet_comms_v1_status_proto_goTypes,
 		DependencyIndexes: file_openmanet_comms_v1_status_proto_depIdxs,
+		EnumInfos:         file_openmanet_comms_v1_status_proto_enumTypes,
 		MessageInfos:      file_openmanet_comms_v1_status_proto_msgTypes,
 	}.Build()
 	File_openmanet_comms_v1_status_proto = out.File

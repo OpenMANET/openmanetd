@@ -84,6 +84,7 @@ func TestResolveStream_configuredEndpoint(t *testing.T) {
 	event := BuildMessage(testPosition(t), Node{UID: "camera-test"}, stream).GetCotEvent()
 	detail, err := cot.DetailsFromString(event.GetDetail().GetXmlDetail())
 	require.NoError(t, err)
+
 	video := detail.GetFirst("__video")
 	assert.Equal(t, "rtsp://10.41.0.1:8554/camera/main", video.GetAttr("url"))
 	entry := video.GetFirst("ConnectionEntry")

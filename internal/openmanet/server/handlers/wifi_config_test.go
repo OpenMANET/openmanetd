@@ -2701,8 +2701,8 @@ func TestRadioSettingsAckTimeout(t *testing.T) {
 	get := &wificonfigv1.GetRadioSettingsRequest{RadioName: "radio3"}
 	resp, err := svc.GetRadioSettings(ctx, get)
 	require.NoError(t, err)
-	require.Equal(t, uint32(94), resp.GetSettings().GetAckTimeoutAdjust())
-	require.Equal(t, uint32(5000), resp.GetSettings().GetLinkDistanceMeters())
+	require.Equal(t, uint32(100), resp.GetSettings().GetAckTimeoutAdjust())
+	require.Equal(t, uint32(6000), resp.GetSettings().GetLinkDistanceMeters())
 
 	update := &wificonfigv1.UpdateRadioSettingsRequest{RadioName: "radio3", Settings: resp.GetSettings()}
 	update.Settings.LinkDistanceMeters = nil // Legacy clients send only the raw timeout.
@@ -2723,7 +2723,7 @@ func TestLinkDistanceStoresMetersAndEstimatedTimeout(t *testing.T) {
 	svc := newTestWifiConfigService(t)
 	ctx := context.Background()
 
-	for meters, want := range map[uint32]uint32{1: 61, 5000: 94, 13500: 150, 20000: 194, 4294967295: 28633176} {
+	for meters, want := range map[uint32]uint32{1: 61, 300: 62, 600: 64, 5000: 94, 6000: 100, 13500: 150, 20000: 194, 4294967295: 28633176} {
 		req := &wificonfigv1.UpdateRadioSettingsRequest{RadioName: "radio3", LinkDistanceMeters: proto.Uint32(meters)}
 		saved, err := svc.UpdateRadioSettings(ctx, req)
 		require.NoError(t, err)

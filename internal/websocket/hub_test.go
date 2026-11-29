@@ -144,3 +144,110 @@ func TestHub_HandleMessage(t *testing.T) {
 		t.Errorf("handler received %v, want %v", receivedData, msg)
 	}
 }
+
+func TestHub_BroadcastRawAfterRunReturnsDoesNotBlock(t *testing.T) {
+	hub := NewHub(nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+
+	go func() {
+		hub.Run(ctx)
+		close(stopped)
+	}()
+
+	cancel()
+	<-stopped
+
+	// With Run gone nothing drains the 256-slot buffer, so more broadcasts
+	// than that would block forever without the done check.
+	returned := make(chan struct{})
+
+	go func() {
+		defer close(returned)
+
+		for range cap(hub.broadcast) + 10 {
+			hub.BroadcastRaw([]byte{0x01})
+		}
+	}()
+
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("BroadcastRaw blocked after Run returned")
+	}
+}
+
+func TestHub_RegisterUnregisterAfterRunReturnDoNotBlock(t *testing.T) {
+	hub := NewHub(nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+
+	go func() {
+		hub.Run(ctx)
+		close(stopped)
+	}()
+
+	cancel()
+	<-stopped
+
+	client := &Client{hub: hub, send: make(chan []byte, 1), remoteAddr: "test:1"}
+	returned := make(chan struct{})
+
+	go func() {
+		defer close(returned)
+
+		// More than either 16-slot queue holds, with nothing draining them.
+		for range cap(hub.register) + 5 {
+			hub.Register(client)
+		}
+
+		for range cap(hub.unregister) + 5 {
+			hub.Unregister(client)
+		}
+	}()
+
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Register or Unregister blocked after Run returned")
+	}
+}
+
+func TestHub_UnregisterAsyncExitsAfterRunReturns(t *testing.T) {
+	hub := NewHub(nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+
+	go func() {
+		hub.Run(ctx)
+		close(stopped)
+	}()
+
+	cancel()
+	<-stopped
+
+	client := &Client{hub: hub, send: make(chan []byte, 1), remoteAddr: "test:1"}
+
+	// Fill the queue: with Run gone nothing drains it, so the fallback send
+	// can only complete through the done check.
+	for range cap(hub.unregister) {
+		hub.unregister <- client
+	}
+
+	returned := make(chan struct{})
+
+	go func() {
+		defer close(returned)
+
+		hub.unregisterAsync(client)
+	}()
+
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("unregisterAsync leaked after Run returned")
+	}
+}

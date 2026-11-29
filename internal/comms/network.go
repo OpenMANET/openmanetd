@@ -38,6 +38,12 @@ const rtpMulticastTTL = 32
 // what we actually got so undersized rmem_max is observable.
 const rxSocketBufBytes = 1 << 20
 
+// beepChannelDepth is the depth of each receive-capable port's
+// PlaybackBuffer, the one-shot side channel through which the TX path, the
+// link alert cues and the announcer inject frames. The malgo playback callback
+// drains it before falling through to playoutOneFrame.
+const beepChannelDepth = 4
+
 // listenRTPReceiver opens a UDP socket bound to addr with SO_REUSEPORT enabled.
 //
 // SO_REUSEPORT lets a second socket bind to the same port while the current
@@ -383,6 +389,12 @@ func (cfg *CommsConfig) buildSinglePortChannel(
 		}
 
 		pc.Receiver = rtp.NewSwappableReceiver(recvConn)
+		// Allocated here, with the receiver, so it exists before the Service
+		// is published. RPC handlers, the announcer goroutine and the link
+		// watcher's fallback cue read the field without a lock, so it must
+		// never be assigned later: hardware init runs on the Run goroutine,
+		// at startup and on every in-run recovery, and only drains it.
+		pc.PlaybackBuffer = make(chan []int16, beepChannelDepth)
 		pc.Jitter = rtp.NewJitterBuffer(rtp.PrebufferPackets, rtp.MaxDepth)
 
 		if bufErr := recvConn.SetReadBuffer(rxSocketBufBytes); bufErr != nil {

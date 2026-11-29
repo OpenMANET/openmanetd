@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/rs/zerolog"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/openmanet/openmanetd/internal/comms"
 	"github.com/openmanet/openmanetd/internal/comms/control"
 	"github.com/openmanet/openmanetd/internal/comms/control/alsa"
+	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 	"github.com/openmanet/openmanetd/internal/comms/talkgroup"
 	"github.com/openmanet/openmanetd/internal/config"
 )
@@ -409,6 +413,26 @@ func (c *CommsService) SendPTTEvent(_ context.Context, req *commsv1.SendPTTEvent
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid PTT event type"))
 	}
 
+	// Web PTT is decided here, once, so the client always learns the outcome:
+	// beginTransmission does not re-check in web mode. A press that would
+	// start TX (PTTDown, or a toggle while idle) with no mesh peers is
+	// refused. Releases are never refused. With no transmission open, browser
+	// audio is separately dropped while isolated, whatever the client does
+	// with the refusal. IsBroadcasting trails the event queue, so toggles sent
+	// back to back by an RPC client can be judged on the previous state; the
+	// web UI never sends a toggle.
+	svc := c.commsService()
+	starts := ev == control.PTTDown || (ev == control.PTTToggle && !svc.IsBroadcasting())
+
+	if starts && svc.PTTBlockedNoPeers() {
+		svc.NotePTTBlocked()
+
+		return &commsv1.SendPTTEventResponse{
+			Success:       false,
+			BlockedReason: commsv1.PTTBlockReason_PTT_BLOCK_REASON_NO_PEERS,
+		}, nil
+	}
+
 	ws.Push(ev)
 
 	return &commsv1.SendPTTEventResponse{Success: true}, nil
@@ -599,4 +623,94 @@ func (c *CommsService) UpdateAudioMixer(ctx context.Context, req *commsv1.Update
 	}
 
 	return &commsv1.UpdateAudioMixerResponse{State: audioMixerStateToProto(st)}, nil
+}
+
+// linkAlertsConfigToProto maps the persisted link alert settings onto the wire message.
+func linkAlertsConfigToProto(cfg *config.Config) *commsv1.LinkAlertsConfig {
+	return &commsv1.LinkAlertsConfig{
+		NoPeersBlockEnabled: cfg.GetCommsLinkAlertsNoPeersBlock(),
+		RestoredToneEnabled: cfg.GetCommsLinkAlertsRestoredTone(),
+		RestoredAfter:       durationpb.New(cfg.GetCommsLinkAlertsRestoredAfter()),
+	}
+}
+
+// linkStateToProto maps a watcher status onto the wire message. Unknown
+// maps to UNSPECIFIED; IsolatedSince and IsolatedFor are set only while
+// isolated and LastOutage only when non-zero. IsolatedFor is measured on the
+// device's monotonic clock, so clients show elapsed time from it rather than
+// subtracting the wall-clock IsolatedSince from their own clock.
+func linkStateToProto(st linkwatch.Status) *commsv1.LinkState {
+	out := &commsv1.LinkState{
+		Status:         commsv1.LinkStatus_LINK_STATUS_UNSPECIFIED,
+		ReachableNodes: int32(min(max(st.Reachable, 0), math.MaxInt32)),
+		RestoredCues:   st.RestoredCues,
+	}
+
+	switch st.State {
+	case linkwatch.StateConnected:
+		out.Status = commsv1.LinkStatus_LINK_STATUS_CONNECTED
+	case linkwatch.StateIsolated:
+		out.Status = commsv1.LinkStatus_LINK_STATUS_ISOLATED
+		out.IsolatedFor = durationpb.New(st.IsolatedFor)
+
+		if !st.IsolatedSince.IsZero() {
+			out.IsolatedSince = timestamppb.New(st.IsolatedSince)
+		}
+	case linkwatch.StateUnknown:
+	}
+
+	if st.LastOutage > 0 {
+		out.LastOutage = durationpb.New(st.LastOutage)
+	}
+
+	return out
+}
+
+// GetLinkAlertsConfig returns the persisted link alert settings and the live
+// link state. With comms down the state is UNSPECIFIED with no timestamps.
+func (c *CommsService) GetLinkAlertsConfig(_ context.Context, _ *commsv1.GetLinkAlertsConfigRequest) (*commsv1.GetLinkAlertsConfigResponse, error) {
+	st, _ := c.commsService().LinkStatus()
+
+	return &commsv1.GetLinkAlertsConfigResponse{
+		Config:           linkAlertsConfigToProto(c.Cfg),
+		Link:             linkStateToProto(st),
+		AlertsSuppressed: strings.EqualFold(strings.TrimSpace(c.Cfg.GetCommsControlSource()), "roip"),
+		PeerTimeout:      durationpb.New(c.Cfg.GetCommsLinkAlertsPeerTimeout()),
+	}, nil
+}
+
+// UpdateLinkAlertsConfig persists the provided link alert settings. The
+// watcher re-reads settings on every use, so comms is never restarted.
+func (c *CommsService) UpdateLinkAlertsConfig(_ context.Context, req *commsv1.UpdateLinkAlertsConfigRequest) (*commsv1.UpdateLinkAlertsConfigResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	var (
+		noPeers  *bool
+		restored *bool
+		after    *time.Duration
+	)
+
+	if req.NoPeersBlockEnabled != nil {
+		v := req.GetNoPeersBlockEnabled()
+		noPeers = &v
+	}
+
+	if req.RestoredToneEnabled != nil {
+		v := req.GetRestoredToneEnabled()
+		restored = &v
+	}
+
+	if req.RestoredAfter != nil {
+		v := req.GetRestoredAfter().AsDuration()
+		after = &v
+	}
+
+	if err := c.Cfg.PersistCommsLinkAlerts(noPeers, restored, after); err != nil {
+		c.Log.Error().Err(err).Msg("Failed to persist comms link alerts config")
+
+		return nil, connect.NewError(connect.CodeInternal, errors.New("failed to persist link alerts config"))
+	}
+
+	return &commsv1.UpdateLinkAlertsConfigResponse{Config: linkAlertsConfigToProto(c.Cfg)}, nil
 }

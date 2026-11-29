@@ -881,6 +881,7 @@ describe('HaLow link distance', () => {
     fireEvent.click(screen.getByRole('button', { name: 'About link distance' }));
     expect(screen.getByText(/Set both ends of the link to the same distance in meters/)).toBeVisible();
     expect(screen.getByText(/maximum planned single-hop distance on every radio/)).toBeVisible();
+    expect(screen.getByText(/The default is 6,000 m \(100 µs\)/)).toBeVisible();
     fireEvent.change(input, { target: { value: '0' } });
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     fireEvent.change(input, { target: { value: '20000' } });

@@ -9,14 +9,16 @@
 //   onLog      — function(msg, cls) for logging
 //   onPttSet   — function(active) to control PTT state during file playback
 //   txEnabled  — object {ch: boolean} to check if any TX channels are active
+//   ref        — exposes { stop() }: ends playback through the STOP path, so
+//                the page can end a file TX the server refused
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
 
 import { loadFile, startPlayback, stopPlayback, isPlaying } from '../services/audioFileTx.js';
 import { getAudioContext, getEncoder, resetTxTimestamp } from '../services/audioEngine.js';
 import { CHANNELS_DEF } from '../constants.js';
 
-export default function AudioFileTxPanel({ onLog, onPttSet, txEnabled }) {
+const AudioFileTxPanel = forwardRef(function AudioFileTxPanel({ onLog, onPttSet, txEnabled }, ref) {
   const [fileLoaded, setFileLoaded] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [loop, setLoop] = useState(false);
@@ -25,6 +27,7 @@ export default function AudioFileTxPanel({ onLog, onPttSet, txEnabled }) {
   const stopFnRef = useRef(null);
   const handleStopRef = useRef(null);
   const pollIdRef = useRef(null);
+  const keyedRef = useRef(false); // PLAY keyed PTT and STOP has not released it
 
   // Stop the completion-poll interval. Shared by handleStop and the unmount
   // cleanup: a poll that survives unmount fires against a torn-down page
@@ -72,6 +75,7 @@ export default function AudioFileTxPanel({ onLog, onPttSet, txEnabled }) {
   const handleStop = useCallback(() => {
     clearPoll();
     stopPlayback();
+    keyedRef.current = false;
     onPttSet(false);
     setPlaying(false);
     if (audioBufferRef.current) {
@@ -80,10 +84,19 @@ export default function AudioFileTxPanel({ onLog, onPttSet, txEnabled }) {
     onLog('File TX stop', 'tx');
   }, [clearPoll, onLog, onPttSet]);
 
+  useImperativeHandle(ref, () => ({ stop: handleStop }), [handleStop]);
+
   // Keep ref in sync so polling interval always calls the latest version.
   useEffect(() => {
     handleStopRef.current = handleStop;
   }, [handleStop]);
+
+  // Unmounting mid-transmission (e.g. the AUDIO section collapsing) ends the
+  // file TX through the STOP path so PTT is not left keyed. isPlaying() is not
+  // enough: a file that ran out is still keyed until the next poll.
+  useEffect(() => () => {
+    if (keyedRef.current) handleStopRef.current?.();
+  }, []);
 
   // Start file playback.
   const handlePlay = useCallback(() => {
@@ -103,6 +116,7 @@ export default function AudioFileTxPanel({ onLog, onPttSet, txEnabled }) {
 
     // Activate PTT for file transmission.
     onPttSet(true);
+    keyedRef.current = true;
     setPlaying(true);
 
     const dur = audioBufferRef.current.duration.toFixed(1);
@@ -172,4 +186,6 @@ export default function AudioFileTxPanel({ onLog, onPttSet, txEnabled }) {
       <div className="audio-file-tx-status">{statusText}</div>
     </div>
   );
-}
+});
+
+export default AudioFileTxPanel;

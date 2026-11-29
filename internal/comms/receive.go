@@ -246,9 +246,14 @@ func (cfg *CommsConfig) receiveLoop(ctx context.Context, pc *PortChannel, rt *Co
 		// Muted port: the packet is discarded regardless of content, so
 		// skip the RTP unmarshal (and its parse-error accounting)
 		// entirely. RxPkts and RxLoopback above still count while muted;
-		// MarkRemoteRx below must not run for muted ports (unchanged —
-		// it already sat below this check before the hoist).
+		// MarkRemoteRx below must not run for muted ports, so that they
+		// never make the channel busy. The packet still proves a peer is
+		// there, so a header check is enough to stamp it for the link check.
 		if !pc.ReceiveEnabled.Load() {
+			if looksLikeRTP(buf[:n]) {
+				pc.mutedRxAt.Store(time.Now().UnixNano())
+			}
+
 			continue
 		}
 
@@ -620,4 +625,12 @@ func (cfg *CommsConfig) webPlayoutLoop(ctx context.Context, pc *PortChannel, jit
 			lastGapOver50 = gapOver50
 		}
 	}
+}
+
+// looksLikeRTP reports whether b has room for an RTP header and carries
+// version 2. It is the cheap check for packets that are discarded unparsed.
+func looksLikeRTP(b []byte) bool {
+	const headerLen = 12
+
+	return len(b) >= headerLen && b[0]>>6 == 2
 }

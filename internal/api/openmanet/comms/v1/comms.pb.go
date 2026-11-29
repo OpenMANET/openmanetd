@@ -22,6 +22,55 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// PTTBlockReason explains why a PTT press was not honored.
+type PTTBlockReason int32
+
+const (
+	// No reason; the event was not blocked.
+	PTTBlockReason_PTT_BLOCK_REASON_UNSPECIFIED PTTBlockReason = 0
+	// Transmit was refused because no mesh peers are reachable.
+	PTTBlockReason_PTT_BLOCK_REASON_NO_PEERS PTTBlockReason = 1
+)
+
+// Enum value maps for PTTBlockReason.
+var (
+	PTTBlockReason_name = map[int32]string{
+		0: "PTT_BLOCK_REASON_UNSPECIFIED",
+		1: "PTT_BLOCK_REASON_NO_PEERS",
+	}
+	PTTBlockReason_value = map[string]int32{
+		"PTT_BLOCK_REASON_UNSPECIFIED": 0,
+		"PTT_BLOCK_REASON_NO_PEERS":    1,
+	}
+)
+
+func (x PTTBlockReason) Enum() *PTTBlockReason {
+	p := new(PTTBlockReason)
+	*p = x
+	return p
+}
+
+func (x PTTBlockReason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (PTTBlockReason) Descriptor() protoreflect.EnumDescriptor {
+	return file_openmanet_comms_v1_comms_proto_enumTypes[0].Descriptor()
+}
+
+func (PTTBlockReason) Type() protoreflect.EnumType {
+	return &file_openmanet_comms_v1_comms_proto_enumTypes[0]
+}
+
+func (x PTTBlockReason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use PTTBlockReason.Descriptor instead.
+func (PTTBlockReason) EnumDescriptor() ([]byte, []int) {
+	return file_openmanet_comms_v1_comms_proto_rawDescGZIP(), []int{0}
+}
+
 // SendPTTEventRequest carries a PTT state change from the web client.
 type SendPTTEventRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -73,7 +122,9 @@ func (x *SendPTTEventRequest) GetEvent() int32 {
 type SendPTTEventResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Whether the PTT event was successfully delivered.
-	Success       bool `protobuf:"varint,1,opt,name=success,proto3" json:"success,omitempty"`
+	Success bool `protobuf:"varint,1,opt,name=success,proto3" json:"success,omitempty"`
+	// Why the event was blocked. Unspecified when it was not blocked.
+	BlockedReason PTTBlockReason `protobuf:"varint,2,opt,name=blocked_reason,json=blockedReason,proto3,enum=openmanet.comms.v1.PTTBlockReason" json:"blocked_reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -113,6 +164,13 @@ func (x *SendPTTEventResponse) GetSuccess() bool {
 		return x.Success
 	}
 	return false
+}
+
+func (x *SendPTTEventResponse) GetBlockedReason() PTTBlockReason {
+	if x != nil {
+		return x.BlockedReason
+	}
+	return PTTBlockReason_PTT_BLOCK_REASON_UNSPECIFIED
 }
 
 // StreamAudioTxRequest carries a single Opus-encoded audio frame (48 kHz,
@@ -596,9 +654,10 @@ const file_openmanet_comms_v1_comms_proto_rawDesc = "" +
 	"\n" +
 	"\x1eopenmanet/comms/v1/comms.proto\x12\x12openmanet.comms.v1\x1a\x1bbuf/validate/validate.proto\"+\n" +
 	"\x13SendPTTEventRequest\x12\x14\n" +
-	"\x05event\x18\x01 \x01(\x05R\x05event\"0\n" +
+	"\x05event\x18\x01 \x01(\x05R\x05event\"{\n" +
 	"\x14SendPTTEventResponse\x12\x18\n" +
-	"\asuccess\x18\x01 \x01(\bR\asuccess\"O\n" +
+	"\asuccess\x18\x01 \x01(\bR\asuccess\x12I\n" +
+	"\x0eblocked_reason\x18\x02 \x01(\x0e2\".openmanet.comms.v1.PTTBlockReasonR\rblockedReason\"O\n" +
 	"\x14StreamAudioTxRequest\x12\x1b\n" +
 	"\topus_data\x18\x01 \x01(\fR\bopusData\x12\x1a\n" +
 	"\bsequence\x18\x02 \x01(\rR\bsequence\"\x8a\x01\n" +
@@ -637,7 +696,10 @@ const file_openmanet_comms_v1_comms_proto_rawDesc = "" +
 	"\v_mic_volumeB\x0e\n" +
 	"\f_agc_enabled\"U\n" +
 	"\x18UpdateAudioMixerResponse\x129\n" +
-	"\x05state\x18\x01 \x01(\v2#.openmanet.comms.v1.AudioMixerStateR\x05stateB\xd7\x01\n" +
+	"\x05state\x18\x01 \x01(\v2#.openmanet.comms.v1.AudioMixerStateR\x05state*Q\n" +
+	"\x0ePTTBlockReason\x12 \n" +
+	"\x1cPTT_BLOCK_REASON_UNSPECIFIED\x10\x00\x12\x1d\n" +
+	"\x19PTT_BLOCK_REASON_NO_PEERS\x10\x01B\xd7\x01\n" +
 	"\x16com.openmanet.comms.v1B\n" +
 	"CommsProtoP\x01ZGgithub.com/openmanet/openmanetd/internal/api/openmanet/comms/v1;commsv1\xa2\x02\x03OCX\xaa\x02\x12Openmanet.Comms.V1\xca\x02\x12Openmanet\\Comms\\V1\xe2\x02\x1eOpenmanet\\Comms\\V1\\GPBMetadata\xea\x02\x14Openmanet::Comms::V1b\x06proto3"
 
@@ -653,27 +715,30 @@ func file_openmanet_comms_v1_comms_proto_rawDescGZIP() []byte {
 	return file_openmanet_comms_v1_comms_proto_rawDescData
 }
 
+var file_openmanet_comms_v1_comms_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_openmanet_comms_v1_comms_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_openmanet_comms_v1_comms_proto_goTypes = []any{
-	(*SendPTTEventRequest)(nil),      // 0: openmanet.comms.v1.SendPTTEventRequest
-	(*SendPTTEventResponse)(nil),     // 1: openmanet.comms.v1.SendPTTEventResponse
-	(*StreamAudioTxRequest)(nil),     // 2: openmanet.comms.v1.StreamAudioTxRequest
-	(*StreamAudioRxResponse)(nil),    // 3: openmanet.comms.v1.StreamAudioRxResponse
-	(*StreamAudioTxResponse)(nil),    // 4: openmanet.comms.v1.StreamAudioTxResponse
-	(*StreamAudioRxRequest)(nil),     // 5: openmanet.comms.v1.StreamAudioRxRequest
-	(*AudioMixerState)(nil),          // 6: openmanet.comms.v1.AudioMixerState
-	(*GetAudioMixerResponse)(nil),    // 7: openmanet.comms.v1.GetAudioMixerResponse
-	(*UpdateAudioMixerRequest)(nil),  // 8: openmanet.comms.v1.UpdateAudioMixerRequest
-	(*UpdateAudioMixerResponse)(nil), // 9: openmanet.comms.v1.UpdateAudioMixerResponse
+	(PTTBlockReason)(0),              // 0: openmanet.comms.v1.PTTBlockReason
+	(*SendPTTEventRequest)(nil),      // 1: openmanet.comms.v1.SendPTTEventRequest
+	(*SendPTTEventResponse)(nil),     // 2: openmanet.comms.v1.SendPTTEventResponse
+	(*StreamAudioTxRequest)(nil),     // 3: openmanet.comms.v1.StreamAudioTxRequest
+	(*StreamAudioRxResponse)(nil),    // 4: openmanet.comms.v1.StreamAudioRxResponse
+	(*StreamAudioTxResponse)(nil),    // 5: openmanet.comms.v1.StreamAudioTxResponse
+	(*StreamAudioRxRequest)(nil),     // 6: openmanet.comms.v1.StreamAudioRxRequest
+	(*AudioMixerState)(nil),          // 7: openmanet.comms.v1.AudioMixerState
+	(*GetAudioMixerResponse)(nil),    // 8: openmanet.comms.v1.GetAudioMixerResponse
+	(*UpdateAudioMixerRequest)(nil),  // 9: openmanet.comms.v1.UpdateAudioMixerRequest
+	(*UpdateAudioMixerResponse)(nil), // 10: openmanet.comms.v1.UpdateAudioMixerResponse
 }
 var file_openmanet_comms_v1_comms_proto_depIdxs = []int32{
-	6, // 0: openmanet.comms.v1.GetAudioMixerResponse.state:type_name -> openmanet.comms.v1.AudioMixerState
-	6, // 1: openmanet.comms.v1.UpdateAudioMixerResponse.state:type_name -> openmanet.comms.v1.AudioMixerState
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	0, // 0: openmanet.comms.v1.SendPTTEventResponse.blocked_reason:type_name -> openmanet.comms.v1.PTTBlockReason
+	7, // 1: openmanet.comms.v1.GetAudioMixerResponse.state:type_name -> openmanet.comms.v1.AudioMixerState
+	7, // 2: openmanet.comms.v1.UpdateAudioMixerResponse.state:type_name -> openmanet.comms.v1.AudioMixerState
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_openmanet_comms_v1_comms_proto_init() }
@@ -688,13 +753,14 @@ func file_openmanet_comms_v1_comms_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_openmanet_comms_v1_comms_proto_rawDesc), len(file_openmanet_comms_v1_comms_proto_rawDesc)),
-			NumEnums:      0,
+			NumEnums:      1,
 			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_openmanet_comms_v1_comms_proto_goTypes,
 		DependencyIndexes: file_openmanet_comms_v1_comms_proto_depIdxs,
+		EnumInfos:         file_openmanet_comms_v1_comms_proto_enumTypes,
 		MessageInfos:      file_openmanet_comms_v1_comms_proto_msgTypes,
 	}.Build()
 	File_openmanet_comms_v1_comms_proto = out.File

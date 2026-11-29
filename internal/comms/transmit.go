@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/openmanet/openmanetd/internal/comms/announce"
 	"github.com/openmanet/openmanetd/internal/comms/audiopool"
 	"github.com/openmanet/openmanetd/internal/comms/control"
 	"github.com/openmanet/openmanetd/internal/config"
@@ -162,7 +163,10 @@ func trySendPlaybackFrame(pc *PortChannel, frame []int16) bool {
 }
 
 // queueLocalAudioFrame queues one locally generated PCM frame (an
-// announcement) into a single audible playback stream. Preference:
+// announcement or link alert cue) into a single audible playback stream. While
+// the node is transmitting it refuses every frame and returns false, so nothing
+// plays into the mic; the start and stop beeps go through queueBeep, which is
+// not gated. Preference:
 //
 //  1. The active talk group's port, when its stream is running — the
 //     announcement should come out of the channel it announces.
@@ -181,6 +185,10 @@ func trySendPlaybackFrame(pc *PortChannel, frame []int16) bool {
 // player counts it) rather than wedge the player goroutine. Returns
 // whether a buffer accepted the frame.
 func (cfg *CommsConfig) queueLocalAudioFrame(rt *CommsRuntime, frame []int16) bool {
+	if rt.Broadcasting.Load() {
+		return false
+	}
+
 	if ch := int(rt.ActiveChannel.Load()); ch > 0 {
 		if port, err := config.TalkGroupPort(ch); err == nil {
 			for _, pc := range rt.Ports {
@@ -233,21 +241,61 @@ func (cfg *CommsConfig) isBroadcasting(rt *CommsRuntime) bool {
 
 func (cfg *CommsConfig) drainPlaybackBuffer(rt *CommsRuntime) {
 	for _, pc := range rt.Ports {
-		buf := pc.PlaybackBuffer
-		if buf == nil {
-			continue
-		}
+		drainFrames(pc.PlaybackBuffer)
+	}
+}
 
-		// Drain this port's buffer non-blockingly via a labeled break.
-	drain:
-		for {
-			select {
-			case <-buf:
-			default:
-				break drain
-			}
+// drainFrames discards every frame queued on buf without blocking. A nil buf
+// (a port with no playback) has nothing to discard.
+func drainFrames(buf chan []int16) {
+	for {
+		select {
+		case <-buf:
+		default:
+			return
 		}
 	}
+}
+
+// blockedNoPeers reports whether a PTT press must be refused because the
+// node hears no mesh peer. The setting is checked first, so with the block
+// off the probe is never consulted. Fails open: a nil watcher, a probe
+// error, or recent peer RTP all mean "not blocked".
+func (cfg *CommsConfig) blockedNoPeers(rt *CommsRuntime) bool {
+	return cfg.linkSettings().NoPeersBlock && rt.Link.IsolatedNow()
+}
+
+// webAudioBlocked reports whether the no-peers block applies to browser audio:
+// the block is on and no peer is heard. The caller only asks while no
+// transmission is open. Asked once per frame, so it does not request a cache
+// refresh.
+func (cfg *CommsConfig) webAudioBlocked(rt *CommsRuntime) bool {
+	return cfg.linkSettings().NoPeersBlock && rt.Link.Isolated()
+}
+
+// playCue plays a link alert cue on the local speaker: through the
+// announcer when there is one, otherwise the stop beep stands in. Never
+// blocks: Cue is a latest-wins hand-off, and the fallback drains the
+// playback buffers before queueing its single frame. Called from the Run
+// goroutine (PTT refusal) and the watcher goroutine (link restored).
+//
+// No cue plays while transmitting. A refused press calls this before
+// Broadcasting is ever set, so the Denied cue is unaffected. A restored cue can
+// arrive after a press (the watcher checks Busy before calling OnRestored), and
+// the fallback would then drain the start beep.
+func (cfg *CommsConfig) playCue(rt *CommsRuntime, c announce.Cue) {
+	if rt.Broadcasting.Load() {
+		return
+	}
+
+	if rt.Announcer != nil {
+		rt.Announcer.Cue(c)
+
+		return
+	}
+
+	cfg.drainPlaybackBuffer(rt)
+	cfg.queueBeep(rt, rt.BeepBufferStop)
 }
 
 // beginTransmission opens the TX gate on the always-on capture stream and
@@ -279,6 +327,20 @@ func (cfg *CommsConfig) beginTransmission(rt *CommsRuntime) {
 		return
 	}
 
+	// No mesh peer heard: refuse before Broadcasting is set, so the TX gate
+	// never opens and the matching release is a silent no-op. No settle
+	// wait: nothing is transmitted, and the cue should play at once.
+	//
+	// Web mode is decided once, by the SendPTTEvent handler, which can tell
+	// the client. Refusing again here could not.
+	if rt.WebBridge == nil && cfg.blockedNoPeers(rt) {
+		rt.Link.NotePTTBlocked()
+		cfg.Log.Info().Msg("PTTDown refused; no mesh peers heard")
+		cfg.playCue(rt, announce.CueNoPeers)
+
+		return
+	}
+
 	rt.Broadcasting.Store(true)
 
 	// Web mode: the browser provides its own audio I/O and UI feedback,
@@ -290,6 +352,12 @@ func (cfg *CommsConfig) beginTransmission(rt *CommsRuntime) {
 	}
 
 	cfg.Log.Debug().Msg("Begin transmission: playing start tone and opening TX gate")
+
+	// Stop any cue or talk group announcement in flight, so it neither
+	// overlaps the start beep nor plays into the mic once the gate opens.
+	// Only on this path: a refused press plays the Denied cue, which replaces
+	// whatever was playing.
+	rt.Announcer.Cancel()
 	cfg.drainPlaybackBuffer(rt)
 	cfg.queueBeep(rt, rt.BeepBufferStart)
 
@@ -348,6 +416,10 @@ func (cfg *CommsConfig) endTransmission(rt *CommsRuntime) {
 		bs.SetTxEnabled(false)
 	}
 
+	// Drop an announcement or cue requested mid-press before Broadcasting
+	// clears: the player kept pacing it out while the gate refused its
+	// frames, and its tail must not play after the release.
+	rt.Announcer.Cancel()
 	cfg.drainPlaybackBuffer(rt)
 	cfg.queueBeep(rt, rt.BeepBufferStop)
 
@@ -387,6 +459,10 @@ func (cfg *CommsConfig) Run(parentCtx context.Context, rt *CommsRuntime, src con
 
 	if rt.FECAdapter != nil {
 		go rt.FECAdapter.Run(ctx)
+	}
+
+	if rt.Link != nil {
+		go rt.Link.Run(ctx)
 	}
 
 	events := src.Events(ctx)
