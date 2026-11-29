@@ -277,11 +277,13 @@ func (x *GetRadioSettingsResponse) GetAvailableEncryptions() []WifiEncryption {
 
 // UpdateRadioSettingsRequest contains the radio name and new settings.
 type UpdateRadioSettingsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RadioName     string                 `protobuf:"bytes,1,opt,name=radio_name,json=radioName,proto3" json:"radio_name,omitempty"`
-	Settings      *RadioSettings         `protobuf:"bytes,2,opt,name=settings,proto3" json:"settings,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RadioName string                 `protobuf:"bytes,1,opt,name=radio_name,json=radioName,proto3" json:"radio_name,omitempty"`
+	Settings  *RadioSettings         `protobuf:"bytes,2,opt,name=settings,proto3" json:"settings,omitempty"`
+	// Update only the distance without rewriting the interface configuration.
+	LinkDistanceMeters *uint32 `protobuf:"varint,3,opt,name=link_distance_meters,json=linkDistanceMeters,proto3,oneof" json:"link_distance_meters,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *UpdateRadioSettingsRequest) Reset() {
@@ -326,6 +328,13 @@ func (x *UpdateRadioSettingsRequest) GetSettings() *RadioSettings {
 		return x.Settings
 	}
 	return nil
+}
+
+func (x *UpdateRadioSettingsRequest) GetLinkDistanceMeters() uint32 {
+	if x != nil && x.LinkDistanceMeters != nil {
+		return *x.LinkDistanceMeters
+	}
+	return 0
 }
 
 // UpdateRadioSettingsResponse indicates whether the update succeeded.
@@ -580,11 +589,13 @@ const file_openmanet_wifi_config_v1_wifi_config_service_proto_rawDesc = "" +
 	"\bsettings\x18\x01 \x01(\v2'.openmanet.wifi_config.v1.RadioSettingsR\bsettings\x12-\n" +
 	"\x12available_channels\x18\x02 \x03(\tR\x11availableChannels\x12W\n" +
 	"\x14available_bandwidths\x18\x03 \x03(\x0e2$.openmanet.wifi_config.v1.WifiHTModeR\x13availableBandwidths\x12]\n" +
-	"\x15available_encryptions\x18\x04 \x03(\x0e2(.openmanet.wifi_config.v1.WifiEncryptionR\x14availableEncryptions\"\xa4\x01\n" +
+	"\x15available_encryptions\x18\x04 \x03(\x0e2(.openmanet.wifi_config.v1.WifiEncryptionR\x14availableEncryptions\"\xfd\x01\n" +
 	"\x1aUpdateRadioSettingsRequest\x12A\n" +
 	"\n" +
 	"radio_name\x18\x01 \x01(\tB\"\xbaH\x1fr\x1d\x10\x01\x92\x02\x06radio0\x92\x02\x06radio1\x92\x02\x06radio2R\tradioName\x12C\n" +
-	"\bsettings\x18\x02 \x01(\v2'.openmanet.wifi_config.v1.RadioSettingsR\bsettings\"b\n" +
+	"\bsettings\x18\x02 \x01(\v2'.openmanet.wifi_config.v1.RadioSettingsR\bsettings\x12>\n" +
+	"\x14link_distance_meters\x18\x03 \x01(\rB\a\xbaH\x04*\x02 \x00H\x00R\x12linkDistanceMeters\x88\x01\x01B\x17\n" +
+	"\x15_link_distance_meters\"b\n" +
 	"\x1bUpdateRadioSettingsResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x1d\n" +
 	"\amessage\x18\x02 \x01(\tH\x00R\amessage\x88\x01\x01B\n" +
@@ -678,6 +689,7 @@ func file_openmanet_wifi_config_v1_wifi_config_service_proto_init() {
 		return
 	}
 	file_openmanet_wifi_config_v1_wifi_config_proto_init()
+	file_openmanet_wifi_config_v1_wifi_config_service_proto_msgTypes[5].OneofWrappers = []any{}
 	file_openmanet_wifi_config_v1_wifi_config_service_proto_msgTypes[6].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
