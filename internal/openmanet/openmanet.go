@@ -78,6 +78,8 @@ func Start(staticFS fs.FS) {
 	// The probe must be set before the first Enable, or that run has no watcher.
 	commsManager.SetLinkProbe(newLinkProbe(batctlSnapshotter))
 
+	bluetoothManager, stopBluetooth := startBluetooth(ctx, commsManager, cfg.GetConfigFilePath(), logger.GetLogger("bluetooth"))
+
 	if board.CommsSupported() && cfg.GetCommsEnable() {
 		if err := commsManager.Enable(); err != nil {
 			log.Error().Err(err).Msg("Failed to enable comms module")
@@ -306,6 +308,9 @@ func Start(staticFS fs.FS) {
 		interfaceProvider.WifiInterfaces = wifiProvider.Interfaces
 	}
 
+	if bluetoothManager != nil {
+		apiServer.BluetoothManager = bluetoothManager
+	}
 	api := server.NewAPIServer(apiServer)
 
 	log.Info().Msg("OpenMANETd API Server starting on port 8087")
@@ -350,6 +355,7 @@ func Start(staticFS fs.FS) {
 
 	_ = database.CloseConnection()
 
+	stopBluetooth()
 	commsManager.Disable()
 	blosManager.Disable()
 
