@@ -884,9 +884,32 @@ describe('HaLow link distance', () => {
     expect(screen.getByText(/The default is 6,000 m \(100 µs\)/)).toBeVisible();
     fireEvent.change(input, { target: { value: '0' } });
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.change(input, { target: { value: '' } });
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
     fireEvent.change(input, { target: { value: '20000' } });
     expect(screen.getByText('Estimated ACK adjustment: 194 µs')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(mockUpdateRadioSettings).toHaveBeenCalledWith({ radioName: RADIO_S1G.name, linkDistanceMeters: 20000 });
+  });
+
+  it('requires a valid replacement for a configured distance and saves it with other edits', async () => {
+    mockListRadios.mockResolvedValue({ radios: [RADIO_S1G] });
+    mockGetRadioStatus.mockResolvedValue({ status: STATUS_S1G });
+    mockGetRadioSettings.mockResolvedValue({
+      ...SETTINGS_S1G, settings: { ...SETTINGS_S1G.settings, linkDistanceMeters: 13500 },
+    });
+    mockUpdateRadioSettings.mockResolvedValue({ success: true });
+    render(<SettingsWireless />);
+    const input = await screen.findByLabelText('Link distance (meters)');
+    expect(input).toHaveValue(13500);
+    fireEvent.change(input, { target: { value: '' } });
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.change(input, { target: { value: '6000' } });
+    fireEvent.change(screen.getByDisplayValue('old-mesh'), { target: { value: 'field-mesh' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const [request] = mockUpdateRadioSettings.mock.calls[0];
+    expect(request.settings).toMatchObject({ linkDistanceMeters: 6000, meshId: 'field-mesh' });
+    expect(request.settings).not.toHaveProperty('ackTimeoutAdjust');
+    expect(request).not.toHaveProperty('linkDistanceMeters');
   });
 });
