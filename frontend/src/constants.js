@@ -99,8 +99,15 @@ export const MSG_TYPE = {
   RX_ALL_OFF: 0x06, // Client -> Server: disable RX on all channels
   TX_ALL_ON:  0x07, // Client -> Server: enable TX on all channels
   TX_ALL_OFF: 0x08, // Client -> Server: disable TX on all channels
-  PTT_DOWN:   0x09, // Client -> Server: push-to-talk pressed
+  PTT_DOWN:   0x09, // Client -> Server: [0x09][press] push-to-talk pressed
   PTT_UP:     0x0A, // Client -> Server: push-to-talk released
+  LINK_CUE:   0x0B, // Server -> Client: [0x0B][cue][press?] mesh link alert (see LINK_CUE)
+};
+
+// Payload byte of a MSG_TYPE.LINK_CUE frame.
+export const LINK_CUE = {
+  NO_PEERS: 0x01, // PTT refused, no mesh neighbour heard
+  RESTORED: 0x02, // a neighbour returned after an outage
 };
 
 // -----------------------------------------------------------------------------

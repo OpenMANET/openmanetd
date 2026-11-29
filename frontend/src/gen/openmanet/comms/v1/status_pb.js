@@ -2,14 +2,15 @@
 // @generated from file openmanet/comms/v1/status.proto (package openmanet.comms.v1, syntax proto3)
 /* eslint-disable */
 
-import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
+import { enumDesc, fileDesc, messageDesc, tsEnum } from "@bufbuild/protobuf/codegenv2";
+import { file_google_protobuf_duration, file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
 import { file_openmanet_comms_v1_talkgroup } from "./talkgroup_pb";
 
 /**
  * Describes the file openmanet/comms/v1/status.proto.
  */
 export const file_openmanet_comms_v1_status = /*@__PURE__*/
-  fileDesc("Ch9vcGVubWFuZXQvY29tbXMvdjEvc3RhdHVzLnByb3RvEhJvcGVubWFuZXQuY29tbXMudjEi2AEKFkdldENvbW1zU3RhdHVzUmVzcG9uc2USGAoQYWN0aXZlX3RhbGtncm91cBgBIAEoBRIcChRhdmFpbGFibGVfdGFsa2dyb3VwcxgCIAMoBRI8ChB0YWxrZ3JvdXBfc3RhdGVzGAMgAygLMiIub3Blbm1hbmV0LmNvbW1zLnYxLlRhbGtHcm91cFN0YXRlEhAKCGNhbGxzaWduGAQgASgJEg0KBWNvZGVjGAUgASgJEhAKCHB0aW1lX21zGAYgASgFEhUKDXJvdW5kX3RyaXBfbXMYByABKAVC2AEKFmNvbS5vcGVubWFuZXQuY29tbXMudjFCC1N0YXR1c1Byb3RvUAFaR2dpdGh1Yi5jb20vb3Blbm1hbmV0L29wZW5tYW5ldGQvaW50ZXJuYWwvYXBpL29wZW5tYW5ldC9jb21tcy92MTtjb21tc3YxogIDT0NYqgIST3Blbm1hbmV0LkNvbW1zLlYxygIST3Blbm1hbmV0XENvbW1zXFYx4gIeT3Blbm1hbmV0XENvbW1zXFYxXEdQQk1ldGFkYXRh6gIUT3Blbm1hbmV0OjpDb21tczo6VjFiBnByb3RvMw", [file_openmanet_comms_v1_talkgroup]);
+  fileDesc("Ch9vcGVubWFuZXQvY29tbXMvdjEvc3RhdHVzLnByb3RvEhJvcGVubWFuZXQuY29tbXMudjEi2AEKFkdldENvbW1zU3RhdHVzUmVzcG9uc2USGAoQYWN0aXZlX3RhbGtncm91cBgBIAEoBRIcChRhdmFpbGFibGVfdGFsa2dyb3VwcxgCIAMoBRI8ChB0YWxrZ3JvdXBfc3RhdGVzGAMgAygLMiIub3Blbm1hbmV0LmNvbW1zLnYxLlRhbGtHcm91cFN0YXRlEhAKCGNhbGxzaWduGAQgASgJEg0KBWNvZGVjGAUgASgJEhAKCHB0aW1lX21zGAYgASgFEhUKDXJvdW5kX3RyaXBfbXMYByABKAUigAIKCUxpbmtTdGF0ZRIuCgZzdGF0dXMYASABKA4yHi5vcGVubWFuZXQuY29tbXMudjEuTGlua1N0YXR1cxIXCg9yZWFjaGFibGVfbm9kZXMYAiABKAUSMgoOaXNvbGF0ZWRfc2luY2UYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KC2xhc3Rfb3V0YWdlGAQgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uEhUKDXJlc3RvcmVkX2N1ZXMYBSABKA0SLwoMaXNvbGF0ZWRfZm9yGAYgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uKl4KCkxpbmtTdGF0dXMSGwoXTElOS19TVEFUVVNfVU5TUEVDSUZJRUQQABIZChVMSU5LX1NUQVRVU19DT05ORUNURUQQARIYChRMSU5LX1NUQVRVU19JU09MQVRFRBACQtgBChZjb20ub3Blbm1hbmV0LmNvbW1zLnYxQgtTdGF0dXNQcm90b1ABWkdnaXRodWIuY29tL29wZW5tYW5ldC9vcGVubWFuZXRkL2ludGVybmFsL2FwaS9vcGVubWFuZXQvY29tbXMvdjE7Y29tbXN2MaICA09DWKoCEk9wZW5tYW5ldC5Db21tcy5WMcoCEk9wZW5tYW5ldFxDb21tc1xWMeICHk9wZW5tYW5ldFxDb21tc1xWMVxHUEJNZXRhZGF0YeoCFE9wZW5tYW5ldDo6Q29tbXM6OlYxYgZwcm90bzM", [file_google_protobuf_duration, file_google_protobuf_timestamp, file_openmanet_comms_v1_talkgroup]);
 
 /**
  * Describes the message openmanet.comms.v1.GetCommsStatusResponse.
@@ -17,4 +18,25 @@ export const file_openmanet_comms_v1_status = /*@__PURE__*/
  */
 export const GetCommsStatusResponseSchema = /*@__PURE__*/
   messageDesc(file_openmanet_comms_v1_status, 0);
+
+/**
+ * Describes the message openmanet.comms.v1.LinkState.
+ * Use `create(LinkStateSchema)` to create a new message.
+ */
+export const LinkStateSchema = /*@__PURE__*/
+  messageDesc(file_openmanet_comms_v1_status, 1);
+
+/**
+ * Describes the enum openmanet.comms.v1.LinkStatus.
+ */
+export const LinkStatusSchema = /*@__PURE__*/
+  enumDesc(file_openmanet_comms_v1_status, 0);
+
+/**
+ * LinkStatus is the mesh connectivity state as seen by this node.
+ *
+ * @generated from enum openmanet.comms.v1.LinkStatus
+ */
+export const LinkStatus = /*@__PURE__*/
+  tsEnum(LinkStatusSchema);
 

@@ -17,6 +17,7 @@ import (
 	"github.com/mdlayher/wifi"
 	"github.com/openmanet/openmanetd/internal/blos"
 	"github.com/openmanet/openmanetd/internal/comms/control/alsa"
+	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 	"github.com/openmanet/openmanetd/internal/database/models"
 	"github.com/openmanet/openmanetd/internal/gpsd"
 	"tailscale.com/ipn"
@@ -387,6 +388,48 @@ func (f *fakeAudioMixer) getApplyCalls() []alsa.Update {
 	copy(out, f.applyCalls)
 
 	return out
+}
+
+// ── fakeLinkProbe ─────────────────────────────────────────────────────────
+
+// fakeLinkProbe drives a linkwatch.Watcher in handler tests: probe reports a
+// settable neighbour count and now is a settable clock for Deps.Now.
+type fakeLinkProbe struct {
+	mu        sync.Mutex // protects the fields below
+	t         time.Time
+	neighbors int
+}
+
+func newFakeLinkProbe() *fakeLinkProbe {
+	return &fakeLinkProbe{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
+}
+
+func (f *fakeLinkProbe) probe(time.Duration) (linkwatch.Counts, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return linkwatch.Counts{Neighbors: f.neighbors, Reachable: f.neighbors}, nil
+}
+
+func (f *fakeLinkProbe) now() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.t
+}
+
+func (f *fakeLinkProbe) advance(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.t = f.t.Add(d)
+}
+
+func (f *fakeLinkProbe) setNeighbors(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.neighbors = n
 }
 
 // ── in-memory SQLite DB helper ───────────────────────────────────────────────

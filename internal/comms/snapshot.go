@@ -5,6 +5,7 @@ import (
 	"github.com/openmanet/openmanetd/internal/comms/audio"
 	"github.com/openmanet/openmanetd/internal/comms/control"
 	"github.com/openmanet/openmanetd/internal/comms/gpio"
+	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 	"github.com/openmanet/openmanetd/internal/comms/rtp"
 	"github.com/openmanet/openmanetd/internal/comms/webaudio"
 )
@@ -14,15 +15,21 @@ import (
 // in docs/instrumentation-snapshot.md — keep that file in sync when adding
 // or renaming fields here.
 type CommsSnapshot struct {
-	ControlSource    string                     `json:"control_source"`
-	Ports            []PortSnapshot             `json:"ports"`
-	BroadcastEncoder audio.AudioEncoderSnapshot `json:"broadcast_encoder"`
-	WebBridge        webaudio.BridgeSnapshot    `json:"web_bridge"`
-	FECAdapter       FECAdapterSnapshot         `json:"fec_adapter"`
+	ControlSource string         `json:"control_source"`
+	Ports         []PortSnapshot `json:"ports"`
+
+	// LinkWatch is the mesh link watcher section (state "unknown" before the
+	// first successful probe, or when comms is down or no watcher is wired).
+	LinkWatch linkwatch.Snapshot `json:"link_watch"`
 	// Announcer is the voice-announcement player section.
 	Announcer announce.Snapshot `json:"announcer"`
 	// GPIOSelector is the hardware selector section (zeros off-Raven).
 	GPIOSelector gpio.SelectorSnapshot `json:"gpio_selector"`
+
+	BroadcastEncoder audio.AudioEncoderSnapshot `json:"broadcast_encoder"`
+	WebBridge        webaudio.BridgeSnapshot    `json:"web_bridge"`
+	FECAdapter       FECAdapterSnapshot         `json:"fec_adapter"`
+
 	// ActiveTalkgroup is the 1-based active talk group (0 when nothing
 	// has been selected yet or comms is down).
 	ActiveTalkgroup int `json:"active_talkgroup"`
@@ -115,6 +122,7 @@ func (s *Service) Snapshot(dst *CommsSnapshot) {
 		dst.TalkgroupEventsDropped = 0
 		dst.Announcer = announce.Snapshot{}
 		dst.GPIOSelector = gpio.SelectorSnapshot{}
+		dst.LinkWatch = linkwatch.Snapshot{State: linkwatch.StateUnknown.String()}
 
 		return
 	}
@@ -137,6 +145,7 @@ func (s *Service) Snapshot(dst *CommsSnapshot) {
 		dst.TalkgroupEventsDropped = 0
 		dst.Announcer = announce.Snapshot{}
 		dst.GPIOSelector = gpio.SelectorSnapshot{}
+		dst.LinkWatch = linkwatch.Snapshot{State: linkwatch.StateUnknown.String()}
 
 		return
 	}
@@ -148,6 +157,7 @@ func (s *Service) Snapshot(dst *CommsSnapshot) {
 	dst.TalkgroupEventsDropped = rt.Events.Dropped()
 	rt.Announcer.Snapshot(&dst.Announcer)
 	rt.GPIOSel.Snapshot(&dst.GPIOSelector)
+	rt.Link.Snapshot(&dst.LinkWatch)
 
 	// BroadcastStream is an interface. In production the live instance is
 	// always a *audio.BroadcastEncoder; test fakes may substitute a

@@ -138,10 +138,6 @@ func (m *UpdateRadioSettingsRequest) CloneVT() *UpdateRadioSettingsRequest {
 	r := new(UpdateRadioSettingsRequest)
 	r.RadioName = m.RadioName
 	r.Settings = m.Settings.CloneVT()
-	if rhs := m.LinkDistanceMeters; rhs != nil {
-		tmpVal := *rhs
-		r.LinkDistanceMeters = &tmpVal
-	}
 	if len(m.unknownFields) > 0 {
 		r.unknownFields = make([]byte, len(m.unknownFields))
 		copy(r.unknownFields, m.unknownFields)
@@ -400,9 +396,6 @@ func (this *UpdateRadioSettingsRequest) EqualVT(that *UpdateRadioSettingsRequest
 		return false
 	}
 	if !this.Settings.EqualVT(that.Settings) {
-		return false
-	}
-	if p, q := this.LinkDistanceMeters, that.LinkDistanceMeters; (p == nil && q != nil) || (p != nil && (q == nil || *p != *q)) {
 		return false
 	}
 	return string(this.unknownFields) == string(that.unknownFields)
@@ -1121,11 +1114,6 @@ func (m *UpdateRadioSettingsRequest) MarshalToSizedBufferVT(dAtA []byte) (int, e
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
-	if m.LinkDistanceMeters != nil {
-		i = protohelpers.EncodeVarint(dAtA, i, uint64(*m.LinkDistanceMeters))
-		i--
-		dAtA[i] = 0x18
-	}
 	if m.Settings != nil {
 		size, err := m.Settings.MarshalToSizedBufferVT(dAtA[:i])
 		if err != nil {
@@ -1658,11 +1646,6 @@ func (m *UpdateRadioSettingsRequest) MarshalToSizedBufferVTStrict(dAtA []byte) (
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
-	if m.LinkDistanceMeters != nil {
-		i = protohelpers.EncodeVarint(dAtA, i, uint64(*m.LinkDistanceMeters))
-		i--
-		dAtA[i] = 0x18
-	}
 	if m.Settings != nil {
 		size, err := m.Settings.MarshalToSizedBufferVTStrict(dAtA[:i])
 		if err != nil {
@@ -2008,9 +1991,6 @@ func (m *UpdateRadioSettingsRequest) SizeVT() (n int) {
 	if m.Settings != nil {
 		l = m.Settings.SizeVT()
 		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
-	}
-	if m.LinkDistanceMeters != nil {
-		n += 1 + protohelpers.SizeOfVarint(uint64(*m.LinkDistanceMeters))
 	}
 	n += len(m.unknownFields)
 	return n
@@ -2785,26 +2765,6 @@ func (m *UpdateRadioSettingsRequest) UnmarshalVT(dAtA []byte) error {
 				return err
 			}
 			iNdEx = postIndex
-		case 3:
-			if wireType != 0 {
-				return fmt.Errorf("proto: wrong wireType = %d for field LinkDistanceMeters", wireType)
-			}
-			var v uint32
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return protohelpers.ErrIntOverflow
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				v |= uint32(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
-			m.LinkDistanceMeters = &v
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -3975,26 +3935,6 @@ func (m *UpdateRadioSettingsRequest) UnmarshalVTUnsafe(dAtA []byte) error {
 				return err
 			}
 			iNdEx = postIndex
-		case 3:
-			if wireType != 0 {
-				return fmt.Errorf("proto: wrong wireType = %d for field LinkDistanceMeters", wireType)
-			}
-			var v uint32
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return protohelpers.ErrIntOverflow
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				v |= uint32(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
-			m.LinkDistanceMeters = &v
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])

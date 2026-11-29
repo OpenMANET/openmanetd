@@ -9,10 +9,12 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/openmanet/openmanetd/internal/comms/announce"
+	"github.com/openmanet/openmanetd/internal/comms/audio"
 	"github.com/openmanet/openmanetd/internal/comms/codec"
 	"github.com/openmanet/openmanetd/internal/comms/control"
 	"github.com/openmanet/openmanetd/internal/comms/device"
 	"github.com/openmanet/openmanetd/internal/comms/gpio"
+	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 	"github.com/openmanet/openmanetd/internal/comms/talkgroup"
 	"github.com/openmanet/openmanetd/internal/comms/webaudio"
 	"github.com/openmanet/openmanetd/internal/config"
@@ -75,6 +77,12 @@ type CommsRuntime struct { //nolint:govet // fieldalignment: mu must sit directl
 	// GPIOSel is the hardware talk group selector; nil when the board
 	// doesn't wire one, the operator disabled it, or open failed.
 	GPIOSel *gpio.Selector
+	// Link is the mesh link watcher behind the no-peers PTT block and the
+	// link-restored cue. Set once by startLinkWatch before Start publishes
+	// the Service (SetDefault) and never written again; nil when no
+	// LinkProbe is wired (frontend-only mode, minimal test runtimes).
+	// Every *linkwatch.Watcher method is nil-receiver safe.
+	Link *linkwatch.Watcher
 
 	// selectMu serializes SelectTalkGroup's multi-port flip so two
 	// concurrent selections cannot interleave partial port states. Never
@@ -115,6 +123,20 @@ func (rt *CommsRuntime) SetBroadcast(bs BroadcastCapture) {
 	rt.broadcastStream = bs
 }
 
+// ─── LinkProbe ────────────────────────────────────────────────────────────────
+
+// LinkProbe is the mesh neighbor source for the link watcher. The daemon
+// wires it to the batctl snapshot cache. Both funcs are called from the
+// PTT path and the watcher goroutine, so they must be concurrency-safe
+// and must not block.
+type LinkProbe struct {
+	// Counts returns the neighbors and originators heard within maxAge.
+	// An error means "unknown" and never blocks PTT.
+	Counts func(maxAge time.Duration) (linkwatch.Counts, error)
+	// Refresh asks the cache to refresh early. Optional.
+	Refresh func()
+}
+
 // ─── CommsConfig ──────────────────────────────────────────────────────────────
 
 // CommsConfig holds the static configuration for the comms subsystem.
@@ -145,6 +167,9 @@ type CommsConfig struct {
 	// mixer is wired (tests, frontend-only mode).
 	AudioMixerStartup    func()
 	startHardwareAudioFn func(rt *CommsRuntime) (func(), error)
+	// startStreamsFn overrides the malgo device open inside
+	// startHardwareAudio for tests. Nil means audio.Init.StartHardware.
+	startStreamsFn func(in *audio.Init, slots []audio.PortSlot) (*audio.BroadcastEncoder, func(), error)
 	// detectALSACardFn overrides ALSA card auto-detection for tests. When
 	// nil, detectALSACard falls back to control.DetectAndSetALSACard(cfg.Log).
 	detectALSACardFn func()
@@ -153,7 +178,18 @@ type CommsConfig struct {
 	readUDPDropsFn func(localPort int) (int64, error)
 	// gpioSelectorSupportedFn overrides the board capability check for
 	// tests. Nil means board.GPIOSelectorSupported.
-	gpioSelectorSupportedFn  func() bool
+	gpioSelectorSupportedFn func() bool
+	// LinkAlerts returns the live comms.linkAlerts.* settings. It is
+	// called on every PTT press and watcher tick, so a persisted change
+	// applies without restarting comms. Nil means both features off.
+	// Read through linkSettings, which also applies the ROIP override.
+	LinkAlerts func() linkwatch.Settings
+	// linkNow overrides the link watcher's clock for tests. Nil means
+	// time.Now.
+	linkNow func() time.Time
+	// LinkProbe feeds the link watcher. A nil Counts leaves rt.Link nil,
+	// so PTT and cues behave as they did before link alerts.
+	LinkProbe                LinkProbe
 	BluetoothOutputDevice    string
 	NanoPTTDevicePath        string
 	CommKey                  string
@@ -244,6 +280,8 @@ func NewComms(cfg CommsConfig) *CommsConfig {
 		PttStartDelayMs:          cfg.PttStartDelayMs,
 		AuxHandler:               cfg.AuxHandler,
 		AudioMixerStartup:        cfg.AudioMixerStartup,
+		LinkProbe:                cfg.LinkProbe,
+		LinkAlerts:               cfg.LinkAlerts,
 	}
 }
 
@@ -354,4 +392,24 @@ func (cfg *CommsConfig) applyDefaults() {
 	if cfg.audioRecoveryInterval == 0 {
 		cfg.audioRecoveryInterval = defaultAudioRecoveryInterval
 	}
+}
+
+// linkSettings returns the live link alert settings. Nil LinkAlerts means
+// both features off. ROIP forces both off whatever the config says: the
+// speaker output feeds the attached radio, so a cue would go out over the
+// air. Called on every PTT press and from the watcher goroutine; it reads
+// only fields fixed before Start publishes the Service and does not allocate.
+func (cfg *CommsConfig) linkSettings() linkwatch.Settings {
+	if cfg.LinkAlerts == nil {
+		return linkwatch.Settings{}
+	}
+
+	s := cfg.LinkAlerts()
+
+	if normalizeControlSource(cfg.ControlSource) == controlSourceROIP {
+		s.NoPeersBlock = false
+		s.RestoredTone = false
+	}
+
+	return s
 }

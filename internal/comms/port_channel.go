@@ -92,13 +92,16 @@ type PortChannel struct { //nolint:govet // fieldalignment: playbackMu must sit 
 	// back-to-back beeps extend the window instead of truncating.
 	beepStopTimer *time.Timer
 
-	Sender            *rtp.SwappableSender
-	RTCPSend          *rtp.SwappableSender
-	Receiver          *rtp.SwappableReceiver
-	Jitter            *rtp.JitterBuffer
-	PlaybackBuffer    chan []int16
-	cfg               McastPortConfig
-	RxGate            control.HalfDuplexGate
+	Sender         *rtp.SwappableSender
+	RTCPSend       *rtp.SwappableSender
+	Receiver       *rtp.SwappableReceiver
+	Jitter         *rtp.JitterBuffer
+	PlaybackBuffer chan []int16 // set once, with Receiver (buildSinglePortChannel); read lock-free
+	cfg            McastPortConfig
+	RxGate         control.HalfDuplexGate
+	// mutedRxAt is the unix nanos of the last peer RTP that arrived while the
+	// port was muted. RxGate skips those; the link check counts both.
+	mutedRxAt         atomic.Int64
 	ConsecutivePLC    int
 	PlaybackUnderruns atomic.Int64
 	RxPkts            atomic.Int64

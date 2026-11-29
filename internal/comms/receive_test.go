@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/openmanet/openmanetd/internal/comms/audiopool"
 	"github.com/openmanet/openmanetd/internal/comms/control"
@@ -698,6 +700,57 @@ func TestReceiveLoop_StampsLastRemoteRx(t *testing.T) {
 
 	if pc.RxGate.LastUnixNano() == 0 {
 		t.Error("expected rxGate to be marked after receiving a remote packet")
+	}
+}
+
+// A muted talk group still proves a peer is out there, so its arrivals count
+// toward the link check without making the channel busy.
+func TestReceiveLoop_MutedPortStampsLastRemoteRx(t *testing.T) {
+	raw := makeRTPBytes(t, 0)
+
+	tests := []struct {
+		name    string
+		payload []byte
+		heard   bool
+	}{
+		{name: "RTP", payload: raw, heard: true},
+		{name: "short datagram", payload: raw[:11], heard: false},
+		{name: "not RTP version 2", payload: make([]byte, 32), heard: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &CommsConfig{Log: zerolog.Nop(), Loopback: true}
+			reader := newMockReader(mockPacket{data: tt.payload, src: netip.MustParseAddrPort("1.2.3.4:5004")})
+			pc := &PortChannel{
+				cfg:      McastPortConfig{Send: true, Receive: true},
+				Receiver: rtp.NewSwappableReceiver(reader),
+			}
+			pc.SendEnabled.Store(true)
+			pc.ReceiveEnabled.Store(false)
+
+			rt := &CommsRuntime{Ports: []*PortChannel{pc}}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+
+			go func() {
+				defer close(done)
+
+				cfg.receiveLoop(ctx, pc, rt)
+			}()
+
+			// The loop has handled the packet once it is blocked reading the next.
+			require.Eventually(t, func() bool { return reader.remaining() == 0 }, 2*time.Second, time.Millisecond)
+
+			cancel()
+			pc.Receiver.Close()
+			<-done
+
+			assert.Equal(t, tt.heard, !rt.lastRemoteRx().IsZero())
+			assert.Zero(t, pc.RxGate.LastUnixNano(), "half-duplex gate must not see a muted port")
+			assert.False(t, rt.RemoteRxActive.Load())
+		})
 	}
 }
 

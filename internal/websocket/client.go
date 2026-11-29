@@ -39,6 +39,8 @@ type Client struct {
 	mu         sync.RWMutex
 	rxEnabled  [MaxChannels]bool
 	txEnabled  [MaxChannels]bool
+	txBlocked  bool
+	pttHeld    bool
 }
 
 // NewClient creates a new Client bound to the given hub and connection.
@@ -84,6 +86,37 @@ func (c *Client) SetTX(channel byte, on bool) {
 	c.mu.Lock()
 	c.txEnabled[channel] = on
 	c.mu.Unlock()
+}
+
+// SetTXBlocked sets whether this client's TX audio is dropped (a refused PTT
+// press stays blocked until release).
+func (c *Client) SetTXBlocked(on bool) {
+	c.mu.Lock()
+	c.txBlocked = on
+	c.mu.Unlock()
+}
+
+// TXBlocked reports whether this client's TX audio is being dropped.
+func (c *Client) TXBlocked() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.txBlocked
+}
+
+// SetPTTHeld sets whether this client holds a PTT press that was not refused.
+func (c *Client) SetPTTHeld(on bool) {
+	c.mu.Lock()
+	c.pttHeld = on
+	c.mu.Unlock()
+}
+
+// PTTHeld reports whether this client holds a PTT press that was not refused.
+func (c *Client) PTTHeld() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.pttHeld
 }
 
 // SetAllRX sets all channel RX states.
@@ -188,8 +221,22 @@ func (c *Client) WritePump() {
 	}
 }
 
-// Send queues a message for writing to the client's WebSocket connection.
+// Send queues data for the client without blocking. It is safe to call from any
+// goroutine, including after the hub has removed the client: a client that
+// belongs to a hub is sent to through Hub.SendTo.
 func (c *Client) Send(data []byte) {
+	if c.hub != nil {
+		c.hub.SendTo(c, data)
+
+		return
+	}
+
+	c.trySend(data)
+}
+
+// trySend queues data, dropping it when the buffer is full. The caller must know
+// that c.send cannot be closed concurrently.
+func (c *Client) trySend(data []byte) {
 	select {
 	case c.send <- data:
 	default:

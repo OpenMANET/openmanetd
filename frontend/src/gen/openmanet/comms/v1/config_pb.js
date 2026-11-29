@@ -4,13 +4,15 @@
 
 import { enumDesc, fileDesc, messageDesc, tsEnum } from "@bufbuild/protobuf/codegenv2";
 import { file_buf_validate_validate } from "../../../buf/validate/validate_pb";
+import { file_google_protobuf_duration } from "@bufbuild/protobuf/wkt";
 import { file_openmanet_common_v1_options } from "../../common/v1/options_pb";
+import { file_openmanet_comms_v1_status } from "./status_pb";
 
 /**
  * Describes the file openmanet/comms/v1/config.proto.
  */
 export const file_openmanet_comms_v1_config = /*@__PURE__*/
-  fileDesc("Ch9vcGVubWFuZXQvY29tbXMvdjEvY29uZmlnLnByb3RvEhJvcGVubWFuZXQuY29tbXMudjEihQEKFkdldENvbW1zQ29uZmlnUmVzcG9uc2USFQoNY29tbXNfZW5hYmxlZBgBIAEoCBI5Cg5jb250cm9sX3NvdXJjZRgCIAEoDjIhLm9wZW5tYW5ldC5jb21tcy52MS5Db250cm9sU291cmNlEhkKCGNhbGxzaWduGAMgASgJQge6SARyAhgMIoYBChhVcGRhdGVDb21tc0NvbmZpZ1JlcXVlc3QSFAoMZW5hYmxlX2NvbW1zGAEgASgIEjkKDmNvbnRyb2xfc291cmNlGAIgASgOMiEub3Blbm1hbmV0LmNvbW1zLnYxLkNvbnRyb2xTb3VyY2USGQoIY2FsbHNpZ24YAyABKAlCB7pIBHICGAwiGwoZVXBkYXRlQ29tbXNDb25maWdSZXNwb25zZSqIAgoNQ29udHJvbFNvdXJjZRIeChpDT05UUk9MX1NPVVJDRV9VTlNQRUNJRklFRBAAEikKFkNPTlRST0xfU09VUkNFX09QRU5WTE0QARoNqtH51gMHb3BlbnZsbRIpChZDT05UUk9MX1NPVVJDRV9OQU5PUFRUEAIaDarR+dYDB25hbm9wdHQSIQoSQ09OVFJPTF9TT1VSQ0VfV0VCEAMaCarR+dYDA3dlYhIjChNDT05UUk9MX1NPVVJDRV9CUzIyEAQaCqrR+dYDBGJzMjISOQoeQ09OVFJPTF9TT1VSQ0VfQkxVRUFMU0FfWEVWRU5UEAUaFarR+dYDD2JsdWVhbHNhX3hldmVudELYAQoWY29tLm9wZW5tYW5ldC5jb21tcy52MUILQ29uZmlnUHJvdG9QAVpHZ2l0aHViLmNvbS9vcGVubWFuZXQvb3Blbm1hbmV0ZC9pbnRlcm5hbC9hcGkvb3Blbm1hbmV0L2NvbW1zL3YxO2NvbW1zdjGiAgNPQ1iqAhJPcGVubWFuZXQuQ29tbXMuVjHKAhJPcGVubWFuZXRcQ29tbXNcVjHiAh5PcGVubWFuZXRcQ29tbXNcVjFcR1BCTWV0YWRhdGHqAhRPcGVubWFuZXQ6OkNvbW1zOjpWMWIGcHJvdG8z", [file_buf_validate_validate, file_openmanet_common_v1_options]);
+  fileDesc("Ch9vcGVubWFuZXQvY29tbXMvdjEvY29uZmlnLnByb3RvEhJvcGVubWFuZXQuY29tbXMudjEihQEKFkdldENvbW1zQ29uZmlnUmVzcG9uc2USFQoNY29tbXNfZW5hYmxlZBgBIAEoCBI5Cg5jb250cm9sX3NvdXJjZRgCIAEoDjIhLm9wZW5tYW5ldC5jb21tcy52MS5Db250cm9sU291cmNlEhkKCGNhbGxzaWduGAMgASgJQge6SARyAhgMIoYBChhVcGRhdGVDb21tc0NvbmZpZ1JlcXVlc3QSFAoMZW5hYmxlX2NvbW1zGAEgASgIEjkKDmNvbnRyb2xfc291cmNlGAIgASgOMiEub3Blbm1hbmV0LmNvbW1zLnYxLkNvbnRyb2xTb3VyY2USGQoIY2FsbHNpZ24YAyABKAlCB7pIBHICGAwiGwoZVXBkYXRlQ29tbXNDb25maWdSZXNwb25zZSKEAQoQTGlua0FsZXJ0c0NvbmZpZxIeChZub19wZWVyc19ibG9ja19lbmFibGVkGAEgASgIEh0KFXJlc3RvcmVkX3RvbmVfZW5hYmxlZBgCIAEoCBIxCg5yZXN0b3JlZF9hZnRlchgDIAEoCzIZLmdvb2dsZS5wcm90b2J1Zi5EdXJhdGlvbiIcChpHZXRMaW5rQWxlcnRzQ29uZmlnUmVxdWVzdCLMAQobR2V0TGlua0FsZXJ0c0NvbmZpZ1Jlc3BvbnNlEjQKBmNvbmZpZxgBIAEoCzIkLm9wZW5tYW5ldC5jb21tcy52MS5MaW5rQWxlcnRzQ29uZmlnEisKBGxpbmsYAiABKAsyHS5vcGVubWFuZXQuY29tbXMudjEuTGlua1N0YXRlEhkKEWFsZXJ0c19zdXBwcmVzc2VkGAMgASgIEi8KDHBlZXJfdGltZW91dBgEIAEoCzIZLmdvb2dsZS5wcm90b2J1Zi5EdXJhdGlvbiLhAQodVXBkYXRlTGlua0FsZXJ0c0NvbmZpZ1JlcXVlc3QSIwoWbm9fcGVlcnNfYmxvY2tfZW5hYmxlZBgBIAEoCEgAiAEBEiIKFXJlc3RvcmVkX3RvbmVfZW5hYmxlZBgCIAEoCEgBiAEBEkIKDnJlc3RvcmVkX2FmdGVyGAMgASgLMhkuZ29vZ2xlLnByb3RvYnVmLkR1cmF0aW9uQg+6SAyqAQkiAwiQHDICCB5CGQoXX25vX3BlZXJzX2Jsb2NrX2VuYWJsZWRCGAoWX3Jlc3RvcmVkX3RvbmVfZW5hYmxlZCJWCh5VcGRhdGVMaW5rQWxlcnRzQ29uZmlnUmVzcG9uc2USNAoGY29uZmlnGAEgASgLMiQub3Blbm1hbmV0LmNvbW1zLnYxLkxpbmtBbGVydHNDb25maWcqiAIKDUNvbnRyb2xTb3VyY2USHgoaQ09OVFJPTF9TT1VSQ0VfVU5TUEVDSUZJRUQQABIpChZDT05UUk9MX1NPVVJDRV9PUEVOVkxNEAEaDarR+dYDB29wZW52bG0SKQoWQ09OVFJPTF9TT1VSQ0VfTkFOT1BUVBACGg2q0fnWAwduYW5vcHR0EiEKEkNPTlRST0xfU09VUkNFX1dFQhADGgmq0fnWAwN3ZWISIwoTQ09OVFJPTF9TT1VSQ0VfQlMyMhAEGgqq0fnWAwRiczIyEjkKHkNPTlRST0xfU09VUkNFX0JMVUVBTFNBX1hFVkVOVBAFGhWq0fnWAw9ibHVlYWxzYV94ZXZlbnRC2AEKFmNvbS5vcGVubWFuZXQuY29tbXMudjFCC0NvbmZpZ1Byb3RvUAFaR2dpdGh1Yi5jb20vb3Blbm1hbmV0L29wZW5tYW5ldGQvaW50ZXJuYWwvYXBpL29wZW5tYW5ldC9jb21tcy92MTtjb21tc3YxogIDT0NYqgIST3Blbm1hbmV0LkNvbW1zLlYxygIST3Blbm1hbmV0XENvbW1zXFYx4gIeT3Blbm1hbmV0XENvbW1zXFYxXEdQQk1ldGFkYXRh6gIUT3Blbm1hbmV0OjpDb21tczo6VjFiBnByb3RvMw", [file_buf_validate_validate, file_google_protobuf_duration, file_openmanet_common_v1_options, file_openmanet_comms_v1_status]);
 
 /**
  * Describes the message openmanet.comms.v1.GetCommsConfigResponse.
@@ -32,6 +34,41 @@ export const UpdateCommsConfigRequestSchema = /*@__PURE__*/
  */
 export const UpdateCommsConfigResponseSchema = /*@__PURE__*/
   messageDesc(file_openmanet_comms_v1_config, 2);
+
+/**
+ * Describes the message openmanet.comms.v1.LinkAlertsConfig.
+ * Use `create(LinkAlertsConfigSchema)` to create a new message.
+ */
+export const LinkAlertsConfigSchema = /*@__PURE__*/
+  messageDesc(file_openmanet_comms_v1_config, 3);
+
+/**
+ * Describes the message openmanet.comms.v1.GetLinkAlertsConfigRequest.
+ * Use `create(GetLinkAlertsConfigRequestSchema)` to create a new message.
+ */
+export const GetLinkAlertsConfigRequestSchema = /*@__PURE__*/
+  messageDesc(file_openmanet_comms_v1_config, 4);
+
+/**
+ * Describes the message openmanet.comms.v1.GetLinkAlertsConfigResponse.
+ * Use `create(GetLinkAlertsConfigResponseSchema)` to create a new message.
+ */
+export const GetLinkAlertsConfigResponseSchema = /*@__PURE__*/
+  messageDesc(file_openmanet_comms_v1_config, 5);
+
+/**
+ * Describes the message openmanet.comms.v1.UpdateLinkAlertsConfigRequest.
+ * Use `create(UpdateLinkAlertsConfigRequestSchema)` to create a new message.
+ */
+export const UpdateLinkAlertsConfigRequestSchema = /*@__PURE__*/
+  messageDesc(file_openmanet_comms_v1_config, 6);
+
+/**
+ * Describes the message openmanet.comms.v1.UpdateLinkAlertsConfigResponse.
+ * Use `create(UpdateLinkAlertsConfigResponseSchema)` to create a new message.
+ */
+export const UpdateLinkAlertsConfigResponseSchema = /*@__PURE__*/
+  messageDesc(file_openmanet_comms_v1_config, 7);
 
 /**
  * Describes the enum openmanet.comms.v1.ControlSource.

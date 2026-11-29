@@ -268,6 +268,14 @@ html, body {
   padding: 0;
   align-self: flex-start;
 }
+.lat-toggle:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Secondary helper text under a control. */
+.lat-hint {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
 .lat-toggle .track {
   width: 40px;
   height: 20px;
@@ -322,6 +330,11 @@ html, body {
   border-color: var(--accent);
   background: var(--accent-glow-mid);
 }
+.lat-seg button:disabled { color: var(--dim); cursor: not-allowed; opacity: 0.5; }
+/* A selected but disabled option keeps its accent text; hover is inert. */
+.lat-seg button.active:disabled { color: var(--accent); }
+.lat-seg button:disabled:hover { background: transparent; color: var(--dim); }
+.lat-seg button.active:disabled:hover { background: var(--accent-glow-mid); color: var(--accent); }
 .lat-seg button:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--accent); }
 
 /* ------------------------------------------------------------------ check */
@@ -870,6 +883,15 @@ input[type="range"].lat-slider:disabled {
   background: rgba(0, 229, 255, 0.15);
   box-shadow: 0 0 40px rgba(0, 229, 255, 0.5);
 }
+.ptt-ring.blocked {
+  border-color: var(--crit);
+  color: var(--crit);
+  background: transparent;
+  box-shadow: none;
+}
+/* Halos follow the refusal at the same weights as the cyan ones; no glow. */
+.ptt-ring.blocked::before { border-color: color-mix(in srgb, var(--crit) 20%, transparent); }
+.ptt-ring.blocked::after { border-color: color-mix(in srgb, var(--crit) 8%, transparent); }
 
 /* ------------------------------------------------------------------ channels */
 

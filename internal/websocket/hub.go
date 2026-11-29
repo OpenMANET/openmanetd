@@ -19,6 +19,7 @@ type Hub struct {
 	register   chan *Client
 	unregister chan *Client
 	broadcast  chan []byte
+	done       chan struct{} // closed when Run returns
 	handler    MessageHandler
 	mu         sync.RWMutex
 }
@@ -30,6 +31,7 @@ func NewHub(handler MessageHandler) *Hub {
 		register:   make(chan *Client, 16),
 		unregister: make(chan *Client, 16),
 		broadcast:  make(chan []byte, 256),
+		done:       make(chan struct{}),
 		handler:    handler,
 		log:        logger.GetLogger("websocket.hub"),
 	}
@@ -38,6 +40,8 @@ func NewHub(handler MessageHandler) *Hub {
 // Run starts the hub's event loop. It should be called in a goroutine.
 // It returns when ctx is canceled, closing all client send channels.
 func (h *Hub) Run(ctx context.Context) {
+	defer close(h.done)
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -76,9 +80,7 @@ func (h *Hub) Run(ctx context.Context) {
 					select {
 					case h.unregister <- client:
 					default:
-						go func(c *Client) {
-							h.unregister <- c
-						}(client)
+						go h.unregisterAsync(client)
 					}
 				}
 			}
@@ -86,6 +88,22 @@ func (h *Hub) Run(ctx context.Context) {
 			h.mu.RUnlock()
 		}
 	}
+}
+
+// SendTo queues data for one client, dropping it if the client has been
+// removed or its buffer is full. Every close of a client's send channel happens
+// under h.mu.Lock together with its removal, so holding the read lock and
+// checking membership means the channel cannot be closed underneath the send.
+// The send is non-blocking, so the lock is never held across a wait.
+func (h *Hub) SendTo(client *Client, data []byte) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	if _, ok := h.clients[client]; !ok {
+		return
+	}
+
+	client.trySend(data)
 }
 
 // BroadcastAudioRX sends an audio RX frame to all clients subscribed to the given channel.
@@ -101,9 +119,7 @@ func (h *Hub) BroadcastAudioRX(channel byte, data []byte) {
 				select {
 				case h.unregister <- client:
 				default:
-					go func(c *Client) {
-						h.unregister <- c
-					}(client)
+					go h.unregisterAsync(client)
 				}
 			}
 		}
@@ -127,18 +143,27 @@ func (h *Hub) RelayToOthers(sender *Client, data []byte) {
 				select {
 				case h.unregister <- client:
 				default:
-					go func(c *Client) {
-						h.unregister <- c
-					}(client)
+					go h.unregisterAsync(client)
 				}
 			}
 		}
 	}
 }
 
-// BroadcastRaw sends raw bytes to all connected clients.
+// BroadcastRaw sends raw bytes to all connected clients. After Run has
+// returned nothing drains the queue, so the message is dropped instead of
+// blocking the caller.
 func (h *Hub) BroadcastRaw(data []byte) {
-	h.broadcast <- data
+	select {
+	case <-h.done:
+		return
+	default:
+	}
+
+	select {
+	case h.broadcast <- data:
+	case <-h.done:
+	}
 }
 
 // ClientCount returns the number of connected clients.
@@ -151,12 +176,27 @@ func (h *Hub) ClientCount() int {
 
 // Register queues a client for registration.
 func (h *Hub) Register(client *Client) {
-	h.register <- client
+	select {
+	case h.register <- client:
+	case <-h.done:
+	}
 }
 
 // Unregister queues a client for removal.
 func (h *Hub) Unregister(client *Client) {
-	h.unregister <- client
+	select {
+	case h.unregister <- client:
+	case <-h.done:
+	}
+}
+
+// unregisterAsync queues a removal from a goroutine when the queue is full. It
+// gives up once Run has returned, so it cannot leak.
+func (h *Hub) unregisterAsync(c *Client) {
+	select {
+	case h.unregister <- c:
+	case <-h.done:
+	}
 }
 
 // HandleMessage dispatches a message from a client to the configured handler.
