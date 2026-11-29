@@ -2772,6 +2772,7 @@ func TestRadioSettingsLinkDistanceWithOtherChanges(t *testing.T) {
 	resp, err := svc.UpdateRadioSettings(t.Context(), req)
 	require.NoError(t, err)
 	require.True(t, resp.GetSuccess(), resp.GetMessage())
+
 	for option, want := range map[string]string{"channel": "28", "link_distance_meters": "5000", "ack_timeout_adjust": "94"} {
 		got, ok := reader.Get("wireless", "radio3", option)
 		require.True(t, ok)
@@ -2782,6 +2783,7 @@ func TestRadioSettingsLinkDistanceWithOtherChanges(t *testing.T) {
 	resp, err = svc.UpdateRadioSettings(t.Context(), req)
 	require.NoError(t, err)
 	require.True(t, resp.GetSuccess(), resp.GetMessage())
+
 	_, ok := reader.Get("wireless", "radio3", "link_distance_meters")
 	require.False(t, ok)
 	read, err := svc.GetRadioSettings(t.Context(), &wificonfigv1.GetRadioSettingsRequest{RadioName: "radio3"})

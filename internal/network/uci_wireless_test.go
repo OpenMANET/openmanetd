@@ -1295,6 +1295,7 @@ func TestWirelessReloadConfig_missingFile(t *testing.T) {
 
 func TestLinkTimingWriteErrors(t *testing.T) {
 	writeErr := errors.New("write denied")
+
 	for _, tc := range []struct {
 		name          string
 		config        UCIWirelessDevice
@@ -1313,6 +1314,7 @@ func TestLinkTimingWriteErrors(t *testing.T) {
 			} else {
 				reader.setTypeError = writeErr
 			}
+
 			err := SetWirelessDeviceConfigWithReader("radio4", &tc.config, reader)
 			require.ErrorIs(t, err, writeErr)
 			require.ErrorContains(t, err, tc.want)
