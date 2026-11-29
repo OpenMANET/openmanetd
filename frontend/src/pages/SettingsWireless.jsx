@@ -294,6 +294,11 @@ function RadioCard({ radio, prefill, reloadKey = 0, onCardChange }) {
     loadCard();
   }, [loadCard]);
   useEffect(() => {
+    if (!success) return;
+    const timer = setTimeout(loadCard, 2000);
+    return () => clearTimeout(timer);
+  }, [success, loadCard]);
+  useEffect(() => {
     // Fetch-on-expand: load clients/peers when the card opens.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (expanded) loadConnected();
@@ -377,7 +382,6 @@ function RadioCard({ radio, prefill, reloadKey = 0, onCardChange }) {
       const resp = await wifiClient.updateRadioSettings({ radioName: radio.name, ...changes });
       if (resp.success === false) throw new Error(resp.message || 'Update failed');
       setSuccess('Settings saved. Wireless is restarting; your connection may drop if you are on this radio.');
-      setTimeout(() => loadCard(), 2000);
     } catch (e) {
       setError('Save failed: ' + e.message);
     } finally {
