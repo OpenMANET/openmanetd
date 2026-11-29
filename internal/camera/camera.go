@@ -29,9 +29,9 @@ const (
 // Stream describes the video endpoint advertised to ATAK.
 type Stream struct {
 	Protocol  string
-	LatencyMS int
 	Address   string
 	Path      string
+	LatencyMS int
 	Port      int
 }
 
