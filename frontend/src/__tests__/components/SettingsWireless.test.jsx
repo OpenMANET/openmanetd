@@ -3,7 +3,7 @@
 // =============================================================================
 
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, cleanup } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent, cleanup } from '@testing-library/react';
 
 const {
   mockListRadios, mockGetRadioStatus, mockGetRadioSettings, mockUpdateRadioSettings,
@@ -911,5 +911,25 @@ describe('HaLow link distance', () => {
     expect(request.settings).toMatchObject({ linkDistanceMeters: 6000, meshId: 'field-mesh' });
     expect(request.settings).not.toHaveProperty('ackTimeoutAdjust');
     expect(request).not.toHaveProperty('linkDistanceMeters');
+  });
+
+  it.each([true, false])('refreshes a saved radio only while mounted (mounted=%s)', async (mounted) => {
+    mockListRadios.mockResolvedValue({ radios: [RADIO_S1G] });
+    mockGetRadioStatus.mockResolvedValue({ status: STATUS_S1G });
+    mockGetRadioSettings.mockResolvedValue(SETTINGS_S1G);
+    mockUpdateRadioSettings.mockResolvedValue({ success: true });
+    const { unmount } = render(<SettingsWireless />);
+    const input = await screen.findByLabelText('Link distance (meters)');
+    fireEvent.change(input, { target: { value: '6000' } });
+    vi.useFakeTimers();
+    try {
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
+      mockGetRadioSettings.mockClear();
+      if (!mounted) unmount();
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(mockGetRadioSettings).toHaveBeenCalledTimes(mounted ? 1 : 0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
