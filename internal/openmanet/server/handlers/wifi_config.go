@@ -290,7 +290,7 @@ func (s *WifiConfigService) readRadioSettings(radioName string) (*wificonfigv1.R
 	}
 
 	if strings.EqualFold(dev.Type, "morse") {
-		defaultDistance := uint32(600)
+		defaultDistance := uint32(6000)
 		timeout := estimateAckTimeout(defaultDistance) // Keep aligned with netifd-morse.
 
 		if dev.AckTimeoutAdjust == "" {
