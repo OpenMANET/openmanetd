@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -71,5 +72,37 @@ func TestAdaptiveSettingsRoundTrip(t *testing.T) {
 		}
 
 		require.True(t, proto.Equal(valid, adaptiveSettings(uci.NewTree(dir))))
+	}
+}
+
+func TestCloseAfterMediaMTXRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		missing    bool
+	}{
+		{"absent", `{"error":"path configuration not found"}`, true},
+		{"upstream failure", `{"error":"backend unavailable"}`, false},
+		{"malformed response", `not JSON`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			receipt := filepath.Join(t.TempDir(), "receipt")
+			require.NoError(t, os.WriteFile(receipt, []byte("owner"), 0600))
+
+			get := func(_ context.Context, method, path string, _ []byte) ([]byte, int, error) {
+				require.Equal(t, "GET", method)
+				require.Equal(t, "/v3/config/paths/get/srt-relay", path)
+
+				return []byte(tc.body), 500, errors.New("MediaMTX returned 500")
+			}
+
+			err := closeVideoTransfer(t.Context(), "srt-relay", receipt, "/v3/config/paths/", get)
+			if tc.missing {
+				require.NoError(t, err)
+				require.NoFileExists(t, receipt)
+			} else {
+				require.Error(t, err)
+				require.FileExists(t, receipt)
+			}
+		})
 	}
 }

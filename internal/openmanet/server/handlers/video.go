@@ -237,7 +237,7 @@ func mediaRequest(ctx context.Context, method, path string, body []byte) ([]byte
 	}
 
 	if resp.StatusCode != 200 {
-		return nil, resp.StatusCode, fmt.Errorf("MediaMTX returned %d", resp.StatusCode)
+		return data, resp.StatusCode, fmt.Errorf("MediaMTX returned %d", resp.StatusCode)
 	}
 
 	return data, resp.StatusCode, nil
@@ -300,7 +300,7 @@ func (s *VideoService) ExecuteVideoTransfer(ctx context.Context, op *pb.ExecuteV
 	if op.Action == "open" {
 		err = openVideoTransfer(ctx, op, name, receipt, base)
 	} else {
-		err = closeVideoTransfer(ctx, name, receipt, base)
+		err = closeVideoTransfer(ctx, name, receipt, base, mediaRequest)
 	}
 
 	if err != nil {
@@ -337,24 +337,37 @@ func openVideoTransfer(ctx context.Context, op *pb.ExecuteVideoTransferRequest, 
 	return nil
 }
 
-func closeVideoTransfer(ctx context.Context, name, receipt, base string) error {
+// MediaMTX 1.4 reports a missing path as a JSON error with status 500.
+func missingVideoPath(code int, body []byte) bool {
+	if code == http.StatusNotFound {
+		return true
+	}
+
+	var response struct{ Error string }
+
+	return code == http.StatusInternalServerError && json.Unmarshal(body, &response) == nil && response.Error == "path configuration not found"
+}
+
+func closeVideoTransfer(ctx context.Context, name, receipt, base string, request func(context.Context, string, string, []byte) ([]byte, int, error)) error {
 	stamp, err := os.ReadFile(receipt)
 	if err != nil {
 		return connect.NewError(connect.CodeFailedPrecondition, errors.New("this UI has no open transfer at this path"))
 	}
 
-	conf, code, err := mediaRequest(ctx, "GET", base+"get/"+name, nil)
-	if code != 404 {
+	conf, code, err := request(ctx, "GET", base+"get/"+name, nil)
+	if !missingVideoPath(code, conf) {
 		if err != nil || !strings.EqualFold(string(stamp), fmt.Sprintf("%x", sha256.Sum256(conf))) {
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("transfer configuration changed or is unavailable"))
 		}
 
-		if _, _, err = mediaRequest(ctx, "DELETE", base+"delete/"+name, nil); err != nil {
+		if _, _, err = request(ctx, "DELETE", base+"delete/"+name, nil); err != nil {
 			return connect.NewError(connect.CodeUnavailable, errors.New("could not close transfer"))
 		}
 	}
 
-	_ = os.Remove(receipt)
+	if err := os.Remove(receipt); err != nil {
+		return connect.NewError(connect.CodeInternal, errors.New("could not clear transfer ownership"))
+	}
 
 	return nil
 }

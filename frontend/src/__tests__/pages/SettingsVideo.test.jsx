@@ -42,3 +42,18 @@ it('saves the local encoder choice and switches the playback URL to RTSP', async
   expect(saved.hardwareAcceleration).toBe(false);
   expect(screen.getByLabelText('Camera playback URL').value).toMatch(/^rtsp:.*:554\/camera$/);
 });
+
+it('keeps edits made while a previous save is pending', async () => {
+  const options = { transport: 'srt', resolution: '720p', hardwareAcceleration: true };
+  videoClient.getVideoSettings.mockResolvedValue({ options });
+  videoClient.getVideoStatus.mockResolvedValue({ connections: [] });
+  let finishSave;
+  videoClient.updateVideoSettings.mockImplementation(() => new Promise(resolve => { finishSave = resolve; }));
+  render(<SettingsVideo />);
+  const resolution = await screen.findByLabelText('Resolution');
+  fireEvent.click(screen.getByRole('button', { name: 'Save video settings' }));
+  fireEvent.change(resolution, { target: { value: '1080p' } });
+  finishSave({ options });
+  await screen.findByText('Video settings saved.');
+  expect(resolution.value).toBe('1080p');
+});

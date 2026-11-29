@@ -56,7 +56,7 @@ export default function SettingsVideo() {
       perform(async () => {
         const { options: saved } = await videoClient.updateVideoSettings({ options: draft });
         setSettings(previous => ({ ...previous, options: saved }));
-        setDraft(saved);
+        setDraft(current => current === draft ? saved : current);
       }, 'Video settings saved.');
     }}>
       <h3>Camera playback</h3>
