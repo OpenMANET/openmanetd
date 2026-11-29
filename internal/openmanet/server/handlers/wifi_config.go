@@ -289,6 +289,30 @@ func (s *WifiConfigService) readRadioSettings(radioName string) (*wificonfigv1.R
 		Mode:       WifiModeToProto(iface.Mode),
 	}
 
+	if strings.EqualFold(dev.Type, "morse") {
+		defaultDistance := uint32(600)
+		timeout := estimateAckTimeout(defaultDistance) // Keep aligned with netifd-morse.
+
+		if dev.AckTimeoutAdjust == "" {
+			settings.LinkDistanceMeters = &defaultDistance
+		} else {
+			value, err := strconv.ParseUint(dev.AckTimeoutAdjust, 10, 32)
+			if err != nil {
+				return nil, wificonfigv1.WifiBand_WIFI_BAND_UNSPECIFIED,
+					connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("invalid ACK timeout adjustment: %w", err)) //nolint:wrapcheck // preserve the RPC status
+			}
+
+			timeout = uint32(value)
+		}
+
+		settings.AckTimeoutAdjust = &timeout
+
+		if v, err := strconv.ParseUint(dev.LinkDistanceMeters, 10, 32); err == nil && v > 0 && estimateAckTimeout(uint32(v)) == timeout {
+			distance := uint32(v)
+			settings.LinkDistanceMeters = &distance
+		}
+	}
+
 	if iface.MeshID != "" {
 		settings.MeshId = strPtr(iface.MeshID)
 	}
@@ -365,7 +389,7 @@ func (s *WifiConfigService) UpdateRadioSettings(ctx context.Context, req *wifico
 		}, nil
 	}
 
-	if err := s.stageRadioSettings(ctx, req.GetRadioName(), req.GetSettings()); err != nil {
+	if err := s.stageRadioUpdate(ctx, req); err != nil {
 		var sw *stageWriteError
 		if errors.As(err, &sw) {
 			return &wificonfigv1.UpdateRadioSettingsResponse{Success: false, Message: strPtr(sw.msg)}, nil
@@ -382,6 +406,44 @@ func (s *WifiConfigService) UpdateRadioSettings(ctx context.Context, req *wifico
 	}
 
 	return &wificonfigv1.UpdateRadioSettingsResponse{Success: true}, nil
+}
+
+// estimateAckTimeout adds round-trip propagation (about 150 meters per µs)
+// to the 60 µs adjustment observed on the stock MM8108. Round up for partial µs.
+func estimateAckTimeout(meters uint32) uint32 {
+	return 60 + uint32((uint64(meters)+149)/150)
+}
+
+func (s *WifiConfigService) linkDistanceConfig(radio string, meters uint32) (*network.UCIWirelessDevice, error) {
+	if meters == 0 || !network.IsMorseDevice(s.ConfigReader, radio) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("link distance requires a Morse radio and a positive distance")) //nolint:wrapcheck // RPC status
+	}
+
+	return &network.UCIWirelessDevice{
+		LinkDistanceMeters: strconv.FormatUint(uint64(meters), 10),
+		AckTimeoutAdjust:   strconv.FormatUint(uint64(estimateAckTimeout(meters)), 10),
+	}, nil
+}
+
+func (s *WifiConfigService) stageRadioUpdate(ctx context.Context, req *wificonfigv1.UpdateRadioSettingsRequest) error {
+	if req.LinkDistanceMeters == nil {
+		return s.stageRadioSettings(ctx, req.GetRadioName(), req.GetSettings())
+	}
+
+	if req.Settings != nil {
+		return connect.NewError(connect.CodeInvalidArgument, errors.New("supply distance in settings for a combined update")) //nolint:wrapcheck // RPC status
+	}
+
+	cfg, err := s.linkDistanceConfig(req.GetRadioName(), req.GetLinkDistanceMeters())
+	if err != nil {
+		return err
+	}
+
+	if err := network.SetWirelessDeviceConfigWithReader(req.GetRadioName(), cfg, s.ConfigReader); err != nil {
+		return &stageWriteError{msg: fmt.Sprintf("save link distance: %v", err)}
+	}
+
+	return nil
 }
 
 // ApplyRadioSettingsBatch stages every update under one lock and
@@ -480,6 +542,22 @@ func (s *WifiConfigService) stageRadioSettings(ctx context.Context, radioName st
 	// the UCI option alone rather than forcing 0 dBm.
 	devCfg := &network.UCIWirelessDevice{
 		Channel: settings.GetChannel(),
+	}
+
+	if settings.LinkDistanceMeters != nil {
+		cfg, err := s.linkDistanceConfig(radioName, settings.GetLinkDistanceMeters())
+		if err != nil {
+			return err
+		}
+
+		devCfg.LinkDistanceMeters = cfg.LinkDistanceMeters
+		devCfg.AckTimeoutAdjust = cfg.AckTimeoutAdjust
+	} else if settings.AckTimeoutAdjust != nil {
+		if !network.IsMorseDevice(s.ConfigReader, radioName) {
+			return connect.NewError(connect.CodeInvalidArgument, errors.New("ACK timeout adjustment requires a Morse radio")) //nolint:wrapcheck // preserve the RPC status
+		}
+
+		devCfg.AckTimeoutAdjust = strconv.FormatUint(uint64(settings.GetAckTimeoutAdjust()), 10)
 	}
 
 	if settings.GetTxPower() > 0 {
