@@ -131,15 +131,23 @@ func (s *VideoService) UpdateVideoSettings(ctx context.Context, req *pb.UpdateVi
 	return s.saveSettings(ctx, req.GetOptions(), uci.DefaultTreePath, "/etc/init.d/mediamtx-srt-push")
 }
 
+func validateCameraResolution(resolution string, hardware bool) error {
+	switch resolution {
+	case "current", "720p", "1080p":
+	case "1440p":
+		if hardware {
+			return errors.New("1440p requires software H.264 encoding")
+		}
+	default:
+		return errors.New("unsupported camera resolution")
+	}
+
+	return nil
+}
+
 func (s *VideoService) saveSettings(ctx context.Context, v *pb.VideoOptions, configDir, pushService string) (*pb.UpdateVideoSettingsResponse, error) {
 	if v == nil || (v.Transport != "srt" && v.Transport != "rtsp") || (v.Latency != 0 && (v.Latency < 20 || v.Latency > 8000)) || (v.Path != "" && !videoPath.MatchString(v.Path)) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid video settings"))
-	}
-
-	switch v.Resolution {
-	case "", "current", "720p", "1080p":
-	default:
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("unsupported camera resolution"))
 	}
 
 	if v.Push || v.Destination != "" {
@@ -160,6 +168,17 @@ func (s *VideoService) saveSettings(ctx context.Context, v *pb.VideoOptions, con
 	}
 
 	values := map[string]string{"hardware_acceleration": videoFlag(v.HardwareAcceleration), "transport": v.Transport, "srt_latency_ms": strconv.Itoa(int(v.Latency)), "push_enabled": videoFlag(v.Push), "push_path": v.Path, "push_destination": v.Destination}
+	if v.Resolution != "" {
+		values["resolution"] = v.Resolution
+	} else {
+		// Older clients omit this field when changing other settings.
+		v.Resolution = option(tree, videoConfig, "playback", "resolution", "current")
+	}
+
+	if err := validateCameraResolution(v.Resolution, v.HardwareAcceleration); err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+	}
+
 	if v.Adaptive == nil {
 		v.Adaptive = adaptiveSettings(tree)
 	} else {
@@ -178,13 +197,6 @@ func (s *VideoService) saveSettings(ctx context.Context, v *pb.VideoOptions, con
 		v.CameraCotEnabled = &advertise
 	} else {
 		values["camera_cot_enabled"] = videoFlag(*v.CameraCotEnabled)
-	}
-
-	if v.Resolution != "" {
-		values["resolution"] = v.Resolution
-	} else {
-		// Older clients omit this field when changing other settings.
-		v.Resolution = option(tree, videoConfig, "playback", "resolution", "current")
 	}
 
 	for key, value := range values {

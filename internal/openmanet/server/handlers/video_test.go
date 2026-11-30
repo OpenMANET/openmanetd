@@ -39,6 +39,20 @@ func TestSaveVideoRejectsUnsupportedResolution(t *testing.T) {
 	require.ErrorContains(t, err, "unsupported camera resolution")
 }
 
+func Test1440pRequiresSoftware(t *testing.T) {
+	require.NoError(t, validateCameraResolution("1440p", false))
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, videoConfig), []byte("config video 'playback'\n option resolution '1440p'\n"), 0600))
+
+	for _, resolution := range []string{"1440p", ""} {
+		opts := &pb.VideoOptions{Transport: "srt", HardwareAcceleration: true, Resolution: resolution}
+		_, err := new(VideoService).saveSettings(context.Background(), opts, dir, "/bin/true")
+		require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+		require.ErrorContains(t, err, "1440p requires software")
+	}
+}
+
 func TestSaveVideoSettingsPushWithCameraCoTDisabled(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, videoConfig), []byte("config video 'playback'\n"), 0600))

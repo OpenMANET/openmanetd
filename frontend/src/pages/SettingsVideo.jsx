@@ -78,12 +78,13 @@ export default function SettingsVideo() {
           <option value="current">Keep current resolution</option>
           <option value="720p">1280 × 720</option>
           <option value="1080p">1920 × 1080</option>
+          <option value="1440p" disabled={draft.hardwareAcceleration || !settings.softwareAvailable}>2560 × 1440 (CPU, up to 10 fps)</option>
         </select>
       </label>
       <p>The selected resolution applies to all viewers the next time the local camera starts.</p>
-      <label><input type="checkbox" checked={draft.hardwareAcceleration} disabled={!settings.softwareAvailable && draft.hardwareAcceleration}
+      <label><input type="checkbox" checked={draft.hardwareAcceleration} disabled={settings.softwareAvailable ? draft.resolution === '1440p' : draft.hardwareAcceleration}
         onChange={e => change('hardwareAcceleration', e.target.checked)} /> Hardware acceleration</label>
-      <p>{settings.softwareAvailable ? 'Turn off to encode on the CPU. Takes effect the next time the local camera starts.' : 'Software H.264 encoding is unavailable on this image.'}</p>
+      <p>{settings.softwareAvailable ? 'Turn off hardware acceleration to select 1440p. Select a lower resolution to enable hardware acceleration again.' : 'Software H.264 encoding is unavailable on this image.'}</p>
       {draft.transport === 'srt' && <>
         <label><input type="checkbox" checked={adaptive.enabled}
           onChange={e => change('adaptive', { ...adaptive, enabled: e.target.checked })} /> GhostNet adaptive bitrate</label>

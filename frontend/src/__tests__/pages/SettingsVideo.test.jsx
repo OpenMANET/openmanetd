@@ -29,7 +29,12 @@ it('saves the local encoder choice and switches the playback URL to RTSP', async
   fireEvent.change(screen.getByLabelText('Remote publish URL'), { target: { value: 'srt://receiver:8890?streamid=publish:camera' } });
   fireEvent.click(screen.getByLabelText('GhostNet adaptive bitrate'));
   fireEvent.change(screen.getByLabelText('Maximum bitrate (kbit/s)'), { target: { value: '900' } });
+  const highResolution = screen.getByRole('option', { name: /2560 × 1440/ });
+  expect(highResolution).toBeDisabled();
   fireEvent.click(toggle);
+  expect(highResolution).toBeEnabled();
+  fireEvent.change(resolution, { target: { value: '1440p' } });
+  expect(toggle).toBeDisabled();
   fireEvent.change(screen.getByLabelText('Preferred transport'), { target: { value: 'rtsp' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save video settings' }));
   await screen.findByText('Video settings saved.');
@@ -38,7 +43,7 @@ it('saves the local encoder choice and switches the playback URL to RTSP', async
   expect(saved.adaptive).toEqual({ enabled: true, minKbps: 125, maxKbps: 900 });
   expect(saved.push).toBe(true);
   expect(saved.destination).toBe('srt://receiver:8890?streamid=publish:camera');
-  expect(saved.resolution).toBe('720p');
+  expect(saved.resolution).toBe('1440p');
   expect(saved.hardwareAcceleration).toBe(false);
   expect(screen.getByLabelText('Camera playback URL').value).toMatch(/^rtsp:.*:554\/camera$/);
 });
