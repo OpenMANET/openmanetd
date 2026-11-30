@@ -1292,3 +1292,49 @@ func TestWirelessReloadConfig_missingFile(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 	assert.ErrorContains(t, err, "reload wireless")
 }
+
+func TestLinkTimingWriteErrors(t *testing.T) {
+	writeErr := errors.New("write denied")
+
+	for _, tc := range []struct {
+		name          string
+		config        UCIWirelessDevice
+		clearDistance bool
+		want          string
+	}{
+		{"set distance", UCIWirelessDevice{LinkDistanceMeters: "6000"}, false, "set link distance"},
+		{"set timeout", UCIWirelessDevice{AckTimeoutAdjust: "100"}, false, "set ACK timeout adjustment"},
+		{"clear distance for manual timeout", UCIWirelessDevice{AckTimeoutAdjust: "100"}, true, "clear link distance"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := newWirelessMockReader()
+			if tc.clearDistance {
+				require.NoError(t, reader.SetType("wireless", "radio4", "link_distance_meters", uci.TypeOption, "6000"))
+				reader.delError = writeErr
+			} else {
+				reader.setTypeError = writeErr
+			}
+
+			err := SetWirelessDeviceConfigWithReader("radio4", &tc.config, reader)
+			require.ErrorIs(t, err, writeErr)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestWirelessDeviceLinkTimingRoundTrip(t *testing.T) {
+	reader := newWirelessMockReader()
+	cfg := &UCIWirelessDevice{LinkDistanceMeters: "5000", AckTimeoutAdjust: "94"}
+	require.NoError(t, SetWirelessDeviceConfigWithReader("radio4", cfg, reader))
+
+	saved, err := GetWirelessDeviceByNameWithReader("radio4", reader)
+	require.NoError(t, err)
+	require.Equal(t, cfg.LinkDistanceMeters, saved.LinkDistanceMeters)
+	require.Equal(t, cfg.AckTimeoutAdjust, saved.AckTimeoutAdjust)
+
+	require.NoError(t, SetWirelessDeviceConfigWithReader("radio4", &UCIWirelessDevice{AckTimeoutAdjust: "0"}, reader))
+	saved, err = GetWirelessDeviceByNameWithReader("radio4", reader)
+	require.NoError(t, err)
+	require.Empty(t, saved.LinkDistanceMeters)
+	require.Equal(t, "0", saved.AckTimeoutAdjust)
+}
