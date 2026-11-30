@@ -2,6 +2,7 @@ package comms
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"github.com/rs/zerolog"
@@ -190,11 +191,13 @@ func (m *CommsManager) Enable() error {
 // enableLocked is shared by ordinary comms and the Bluetooth lifecycle owner.
 func (m *CommsManager) enableLocked(parent context.Context, cc *CommsConfig) error {
 	if err := parent.Err(); err != nil {
-		return err
+		return fmt.Errorf("enable comms: %w", err)
 	}
+
 	if err := cc.Validate(); err != nil {
 		return err
 	}
+
 	if !cc.bluetoothConnectionAllowed() {
 		return ErrBluetoothDisabled
 	}
@@ -235,6 +238,7 @@ func (m *CommsManager) disableLocked() {
 	if !m.running {
 		return
 	}
+
 	m.cancel()
 	<-m.done
 

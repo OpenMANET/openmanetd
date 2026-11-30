@@ -7,9 +7,9 @@ import (
 )
 
 var (
-	ErrUnavailable = errors.New("Bluetooth controller unavailable")
-	ErrDisabled    = errors.New("Bluetooth session is disabled")
-	ErrNotReady    = errors.New("Bluetooth microphone is not ready")
+	ErrUnavailable = errors.New("bluetooth controller unavailable")
+	ErrDisabled    = errors.New("bluetooth session is disabled")
+	ErrNotReady    = errors.New("bluetooth microphone is not ready")
 )
 
 // State is a copy of session policy, not a claim about radio hardware state.
@@ -48,6 +48,7 @@ func NewSession(available, autoEnable bool) *Session {
 func (s *Session) Snapshot() State {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	return s.state
 }
 
@@ -55,9 +56,11 @@ func (s *Session) Snapshot() State {
 func (s *Session) Begin() (uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	if !s.state.Available {
 		return s.state.Generation, ErrUnavailable
 	}
+
 	s.state.Generation++
 	s.state.Enabled = true
 	s.state.ConnectAllowed = true
@@ -67,6 +70,7 @@ func (s *Session) Begin() (uint64, error) {
 	s.state.ButtonsReady = false
 	s.state.HFPReady = false
 	s.state.ButtonPressed = false
+
 	return s.state.Generation, nil
 }
 
@@ -75,13 +79,16 @@ func (s *Session) Begin() (uint64, error) {
 func (s *Session) ObserveReady(generation uint64, ready bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	if generation != s.state.Generation || !s.state.ConnectAllowed {
 		return false
 	}
+
 	s.state.Ready = ready
 	s.state.AudioReady = ready
 	s.state.ButtonsReady = ready
 	s.state.HFPReady = ready
+
 	return true
 }
 
@@ -89,19 +96,24 @@ func (s *Session) ObserveReady(generation uint64, ready bool) bool {
 func (s *Session) Activate() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	if !s.state.Enabled || !s.state.ConnectAllowed {
 		return ErrDisabled
 	}
+
 	if !s.state.Ready {
 		return ErrNotReady
 	}
+
 	s.state.Active = true
+
 	return nil
 }
 
 func (s *Session) CanTransmit() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	return s.state.Available && s.state.Enabled && s.state.ConnectAllowed && s.state.Active && s.state.Ready
 }
 
@@ -112,6 +124,7 @@ func (s *Session) Off()        { s.revoke(true) }
 func (s *Session) revoke(powerOff bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	s.state.Generation++
 	s.state.ConnectAllowed = false
 	s.state.Active = false
@@ -119,6 +132,7 @@ func (s *Session) revoke(powerOff bool) {
 	s.state.AudioReady = false
 	s.state.ButtonsReady = false
 	s.state.HFPReady = false
+
 	s.state.ButtonPressed = false
 	if powerOff {
 		s.state.Enabled = false
@@ -130,9 +144,11 @@ func (s *Session) revoke(powerOff bool) {
 func (s *Session) HardwareChanged(available bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	if s.state.Available == available {
 		return
 	}
+
 	s.state.Generation++
 	s.state.Available = available
 	s.state.Enabled = false
@@ -149,11 +165,12 @@ func (s *Session) HardwareChanged(available bool) {
 func (s *Session) SetAutoEnable(enabled bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	s.state.AutoEnable = enabled
 }
 
 // Lease binds runtime callbacks to one setup generation. Late events from a
-// cancelled runtime cannot change status or transmit in a replacement session.
+// canceled runtime cannot change status or transmit in a replacement session.
 type Lease struct {
 	session    *Session
 	generation uint64
@@ -162,21 +179,25 @@ type Lease struct {
 func (s *Session) Lease() *Lease {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	return &Lease{session: s, generation: s.state.Generation}
 }
 
 func (l *Lease) ConnectionAllowed() bool {
 	state := l.session.Snapshot()
+
 	return state.Generation == l.generation && state.Available && state.Enabled && state.ConnectAllowed
 }
 func (l *Lease) CanTransmit() bool {
 	state := l.session.Snapshot()
+
 	return state.Generation == l.generation && state.Available && state.Enabled && state.ConnectAllowed && state.Active && state.Ready
 }
 func (l *Lease) ObservePTT(pressed bool) {
 	s := l.session
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	if s.state.Generation == l.generation && s.state.ConnectAllowed {
 		s.state.ButtonPressed = pressed
 	}
@@ -189,9 +210,11 @@ func (l *Lease) observeComponent(component string, ready bool) {
 	s := l.session
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	if s.state.Generation != l.generation || !s.state.ConnectAllowed {
 		return
 	}
+
 	switch component {
 	case "audio":
 		s.state.AudioReady = ready
@@ -200,6 +223,7 @@ func (l *Lease) observeComponent(component string, ready bool) {
 	case "hfp":
 		s.state.HFPReady = ready
 	}
+
 	s.state.Ready = s.state.AudioReady && s.state.ButtonsReady && s.state.HFPReady
 	if !s.state.Ready {
 		s.state.ButtonPressed = false

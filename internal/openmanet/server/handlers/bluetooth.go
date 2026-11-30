@@ -35,11 +35,14 @@ func (s *BluetoothService) GetBluetoothStatus(ctx context.Context, _ *emptypb.Em
 	if s.Manager == nil {
 		return &bluetoothv1.GetBluetoothStatusResponse{}, nil
 	}
+
 	status, err := s.Manager.Status(ctx)
 	if err != nil {
 		return nil, s.rpcError(err)
 	}
+
 	state := status.State
+
 	response := &bluetoothv1.GetBluetoothStatusResponse{
 		Available: len(status.Inventory.Controllers) > 0, Enabled: state.Enabled, ConnectionAllowed: state.ConnectAllowed,
 		Active: state.Active, Ready: state.Ready, AudioReady: state.AudioReady, ButtonsReady: state.ButtonsReady, HfpReady: state.HFPReady,
@@ -49,9 +52,11 @@ func (s *BluetoothService) GetBluetoothStatus(ctx context.Context, _ *emptypb.Em
 	for _, controller := range status.Inventory.Controllers {
 		response.Controllers = append(response.Controllers, &bluetoothv1.BluetoothController{Path: string(controller.Path), Address: controller.Address, Name: controller.Name, Powered: controller.Powered, Discovering: controller.Discovering})
 	}
+
 	for _, accessory := range status.Inventory.Accessories {
 		response.Accessories = append(response.Accessories, &bluetoothv1.BluetoothAccessory{Path: string(accessory.Path), ControllerPath: string(accessory.Adapter), Address: accessory.Address, Name: accessory.Name, Paired: accessory.Paired, Connected: accessory.Connected, Supported: accessory.Supported})
 	}
+
 	return response, nil
 }
 
@@ -59,7 +64,9 @@ func (s *BluetoothService) ExecuteBluetoothAction(ctx context.Context, req *blue
 	if s.Manager == nil {
 		return nil, s.rpcError(bluetooth.ErrUnavailable)
 	}
+
 	var err error
+
 	switch req.Action {
 	case bluetoothv1.BluetoothAction_BLUETOOTH_ACTION_BEGIN_SETUP:
 		err = s.Manager.Begin(ctx, dbus.ObjectPath(req.ControllerPath))
@@ -80,9 +87,11 @@ func (s *BluetoothService) ExecuteBluetoothAction(ctx context.Context, req *blue
 	default:
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("unknown Bluetooth action"))
 	}
+
 	if err != nil {
 		return nil, s.rpcError(err)
 	}
+
 	return &bluetoothv1.ExecuteBluetoothActionResponse{}, nil
 }
 
@@ -90,14 +99,17 @@ func (s *BluetoothService) UpdateBluetoothPreferences(ctx context.Context, req *
 	if s.Manager == nil {
 		return nil, s.rpcError(bluetooth.ErrUnavailable)
 	}
+
 	if err := s.Manager.SetAutoEnable(ctx, req.AutoEnable); err != nil {
 		return nil, s.rpcError(err)
 	}
+
 	return &bluetoothv1.UpdateBluetoothPreferencesResponse{}, nil
 }
 
 func (s *BluetoothService) rpcError(err error) error {
 	code := connect.CodeInternal
+
 	switch {
 	case errors.Is(err, context.Canceled):
 		code = connect.CodeCanceled
@@ -106,10 +118,12 @@ func (s *BluetoothService) rpcError(err error) error {
 	case errors.Is(err, bluetooth.ErrUnavailable), errors.Is(err, bluetooth.ErrDisabled), errors.Is(err, bluetooth.ErrNotReady):
 		code = connect.CodeFailedPrecondition
 	}
+
 	if code == connect.CodeInternal {
 		s.Log.Error().Err(err).Msg("Bluetooth operation failed")
 	} else {
 		s.Log.Debug().Err(err).Msg("Bluetooth operation unavailable")
 	}
+
 	return connect.NewError(code, err)
 }

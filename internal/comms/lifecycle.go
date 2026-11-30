@@ -70,6 +70,7 @@ func (cfg *CommsConfig) startHardwareAudio(rt *CommsRuntime) (func(), error) {
 	if cfg.BluetoothSession != nil {
 		cfg.BluetoothSession.ObserveAudioReady(true)
 	}
+
 	rt.SetBroadcast(broadcast)
 	rt.PlaybackOutputLatency = audioInit.PlaybackOutputLatency
 
@@ -91,6 +92,7 @@ func (cfg *CommsConfig) hardwareAudioCleanup(rt *CommsRuntime, closeHardware fun
 		if cfg.BluetoothSession != nil {
 			cfg.BluetoothSession.ObserveAudioReady(false)
 		}
+
 		for _, pc := range rt.Ports {
 			pc.clearPlaybackStream()
 		}
@@ -520,14 +522,11 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
+
 	cfg.applyDefaults()
-	if !cfg.bluetoothConnectionAllowed() {
-		return ErrBluetoothDisabled
-	}
-	if cfg.ControlSource == controlSourceBS22 {
-		if _, err := cfg.selectedBluetoothAudioSpec(); err != nil {
-			return err
-		}
+
+	if err := cfg.validateBluetoothStartup(); err != nil {
+		return err
 	}
 
 	if cfg.ControlSource != controlSourceWeb {
@@ -669,6 +668,20 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 	cfg.Run(ctx, rt, src)
 
 	cfg.Log.Info().Msg("comms: subsystem stopped")
+
+	return nil
+}
+
+func (cfg *CommsConfig) validateBluetoothStartup() error {
+	if !cfg.bluetoothConnectionAllowed() {
+		return ErrBluetoothDisabled
+	}
+
+	if cfg.ControlSource == controlSourceBS22 {
+		if _, err := cfg.selectedBluetoothAudioSpec(); err != nil {
+			return err
+		}
+	}
 
 	return nil
 }

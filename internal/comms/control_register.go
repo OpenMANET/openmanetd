@@ -21,8 +21,8 @@ import (
 // openvlmBackend is the ControlDeps.Backend payload for the OpenVLM HID source.
 type openvlmBackend struct{}
 type bs22Backend struct {
-	path      dbus.ObjectPath
 	readiness control.BS22Readiness
+	path      dbus.ObjectPath
 }
 
 // roipBackend is the ControlDeps.Backend payload for the ROIP bridge source.
@@ -59,6 +59,7 @@ func init() {
 		if !ok {
 			return nil, errors.New("BS-22 requires a selected accessory")
 		}
+
 		return control.NewSelectedBS22EventSource(deps.Log, backend.path, backend.readiness)
 	})
 
@@ -175,6 +176,7 @@ func (cfg *CommsConfig) Validate() error {
 	if name == "" {
 		name = defaultCtrlSrc
 	}
+
 	if _, ok := control.Lookup(name); !ok {
 		return errors.New("comms: unknown ControlSource " + name)
 	}

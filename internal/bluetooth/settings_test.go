@@ -20,6 +20,7 @@ func TestFileSettingsDefaultAndRoundTrip(t *testing.T) {
 	actual, err := store.Load()
 	require.NoError(t, err)
 	require.Equal(t, settings, actual)
+
 	info, err := os.Stat(store.Path)
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0600), info.Mode().Perm())
@@ -30,6 +31,7 @@ func TestBootConsentRequiredEvenWithSavedBond(t *testing.T) {
 		t.Run(map[bool]string{false: "default off", true: "explicit boot consent"}[auto], func(t *testing.T) {
 			store := bluetooth.FileStore{Path: filepath.Join(t.TempDir(), "bluetooth.json")}
 			require.NoError(t, store.Save(bluetooth.Settings{AutoEnable: auto, AdapterAddress: "AA:BB:CC:DD:EE:FF", DeviceAddress: "41:42:86:99:1D:61"}))
+
 			f := &fakeHardware{inventory: bluetooth.Inventory{
 				Controllers: []bluetooth.Controller{{Path: "/org/bluez/hci3", Address: "AA:BB:CC:DD:EE:FF"}},
 				Accessories: []bluetooth.Accessory{{Path: "/org/bluez/hci3/dev_41_42_86_99_1D_61", Adapter: "/org/bluez/hci3", Address: "41:42:86:99:1D:61", Supported: true, Paired: true, Bonded: true}},
@@ -40,11 +42,13 @@ func TestBootConsentRequiredEvenWithSavedBond(t *testing.T) {
 			require.Equal(t, auto, manager.State().Enabled)
 			require.Equal(t, auto, manager.State().Active)
 			require.False(t, manager.State().Ready)
+
 			if auto {
 				require.Contains(t, f.Calls(), "runtime-start")
 			} else {
 				require.Equal(t, []string{"off:/org/bluez/hci3"}, f.Calls())
 			}
+
 			require.NoError(t, manager.Off(context.Background()))
 		})
 	}
@@ -67,6 +71,7 @@ func TestHotplugRemainsOff(t *testing.T) {
 func TestBootOptInCannotUseTemporaryPairing(t *testing.T) {
 	store := bluetooth.FileStore{Path: filepath.Join(t.TempDir(), "bluetooth.json")}
 	require.NoError(t, store.Save(bluetooth.Settings{AutoEnable: true, AdapterAddress: "AA:BB:CC:DD:EE:FF", DeviceAddress: "41:42:86:99:1D:61"}))
+
 	f := &fakeHardware{inventory: bluetooth.Inventory{
 		Controllers: []bluetooth.Controller{{Path: "/org/bluez/hci0", Address: "AA:BB:CC:DD:EE:FF"}},
 		Accessories: []bluetooth.Accessory{{Path: "/org/bluez/hci0/dev_41_42_86_99_1D_61", Adapter: "/org/bluez/hci0", Address: "41:42:86:99:1D:61", Paired: true, Supported: true}},
@@ -94,9 +99,11 @@ func TestActivationRemembersConsentAcrossRestartUntilOff(t *testing.T) {
 	require.NoError(t, m.Begin(ctx, "/org/bluez/hci0"))
 	require.NoError(t, m.Connect(ctx, "/org/bluez/hci0/dev_A"))
 	require.ErrorIs(t, m.Activate(ctx), bluetooth.ErrNotReady)
+
 	settings, err := store.Load()
 	require.NoError(t, err)
 	require.False(t, settings.AutoEnable, "incomplete setup must not enable boot transmission")
+
 	lease := runtime.Lease()
 	lease.ObserveAudioReady(true)
 	lease.ObserveButtonsReady(true)
@@ -106,6 +113,7 @@ func TestActivationRemembersConsentAcrossRestartUntilOff(t *testing.T) {
 	require.NoError(t, m.Shutdown(ctx))
 	require.False(t, lease.CanTransmit())
 	require.False(t, lease.ConnectionAllowed())
+
 	settings, err = store.Load()
 	require.NoError(t, err)
 	require.True(t, settings.AutoEnable)
@@ -116,6 +124,7 @@ func TestActivationRemembersConsentAcrossRestartUntilOff(t *testing.T) {
 	require.True(t, restarted.State().Active)
 	require.False(t, restarted.State().Ready, "boot still requires fresh readiness observations")
 	require.NoError(t, restarted.Off(ctx))
+
 	settings, err = store.Load()
 	require.NoError(t, err)
 	require.False(t, settings.AutoEnable)
@@ -140,6 +149,7 @@ func TestActivationSaveFailureDoesNotAuthorizeTransmission(t *testing.T) {
 	require.NoError(t, m.Initialize(ctx))
 	require.NoError(t, m.Begin(ctx, "/org/bluez/hci0"))
 	require.NoError(t, m.Connect(ctx, "/org/bluez/hci0/dev_A"))
+
 	lease := runtime.Lease()
 	lease.ObserveAudioReady(true)
 	lease.ObserveButtonsReady(true)
@@ -154,7 +164,48 @@ func TestActivationSaveFailureDoesNotAuthorizeTransmission(t *testing.T) {
 	require.Error(t, m.Off(ctx))
 	require.False(t, lease.ConnectionAllowed())
 	require.False(t, m.State().Enabled)
+
 	calls := f.Calls()
 	require.Equal(t, "off:/org/bluez/hci0", calls[len(calls)-1])
 	require.Contains(t, calls, "runtime-stop")
+}
+
+func TestDisconnectKeepsPairingAndForgetClearsIt(t *testing.T) {
+	store := bluetooth.FileStore{Path: filepath.Join(t.TempDir(), "bluetooth.json")}
+	controller := bluetooth.Controller{Path: "/org/bluez/hci1", Address: "01:02:03:04:05:06"}
+	headset := bluetooth.Accessory{Path: "/org/bluez/hci1/dev_A", Address: "41:42:86:99:1D:61", Adapter: controller.Path, Name: "BS-22", Paired: true, Bonded: true, Supported: true}
+	hardware := &fakeHardware{inventory: bluetooth.Inventory{Controllers: []bluetooth.Controller{controller}, Accessories: []bluetooth.Accessory{headset}}}
+	runtime := &fakeRuntime{hardware: hardware}
+	manager := bluetooth.NewManager(hardware, runtime, store)
+	ctx := t.Context()
+	require.Error(t, manager.SetAutoEnable(ctx, true))
+	require.NoError(t, manager.Begin(ctx, controller.Path))
+	require.NoError(t, manager.Connect(ctx, headset.Path))
+	require.NoError(t, manager.SetAutoEnable(ctx, true))
+	require.ErrorIs(t, manager.TestTone(ctx), bluetooth.ErrNotReady)
+
+	lease := runtime.Lease()
+	lease.ObserveAudioReady(true)
+	lease.ObserveHFPReady(true)
+	require.NoError(t, manager.TestTone(ctx))
+	require.Contains(t, hardware.Calls(), "tone")
+	require.False(t, lease.CanTransmit())
+	require.NoError(t, manager.Disconnect(ctx))
+	require.False(t, lease.ConnectionAllowed())
+	require.ErrorIs(t, manager.TestTone(ctx), bluetooth.ErrNotReady)
+
+	saved, err := store.Load()
+	require.NoError(t, err)
+	require.Equal(t, headset.Address, saved.DeviceAddress)
+	require.True(t, saved.AutoEnable)
+	require.NoError(t, manager.Forget(ctx))
+
+	saved, err = store.Load()
+	require.NoError(t, err)
+	require.Equal(t, bluetooth.Settings{}, saved)
+
+	status, err := manager.Status(ctx)
+	require.NoError(t, err)
+	require.Empty(t, status.Selected.Path)
+	require.False(t, status.State.AutoEnable)
 }

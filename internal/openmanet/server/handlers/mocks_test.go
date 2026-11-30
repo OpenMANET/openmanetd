@@ -491,12 +491,15 @@ type fakeBluetoothManager struct {
 func (f *fakeBluetoothManager) recordBluetooth(action string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	f.calls = append(f.calls, action)
+
 	return f.err
 }
 func (f *fakeBluetoothManager) Status(context.Context) (bluetooth.Status, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	return f.status, f.err
 }
 func (f *fakeBluetoothManager) Begin(_ context.Context, path dbus.ObjectPath) error {
@@ -521,5 +524,6 @@ func (f *fakeBluetoothManager) SetAutoEnable(_ context.Context, enabled bool) er
 func (f *fakeBluetoothManager) BluetoothCalls() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	return append([]string(nil), f.calls...)
 }

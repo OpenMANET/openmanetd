@@ -24,10 +24,19 @@ func (a *pairingAgent) authorize(device dbus.ObjectPath) *dbus.Error {
 	if a.closed.Load() || device != a.device {
 		return rejectedPairing()
 	}
+
 	return nil
 }
-func (a *pairingAgent) Release() *dbus.Error { a.closed.Store(true); return nil }
-func (a *pairingAgent) Cancel() *dbus.Error  { a.closed.Store(true); return nil }
+func (a *pairingAgent) Release() *dbus.Error {
+	a.closed.Store(true)
+
+	return nil
+}
+func (a *pairingAgent) Cancel() *dbus.Error {
+	a.closed.Store(true)
+
+	return nil
+}
 func (a *pairingAgent) RequestAuthorization(device dbus.ObjectPath) *dbus.Error {
 	return a.authorize(device)
 }
@@ -38,6 +47,7 @@ func (a *pairingAgent) AuthorizeService(device dbus.ObjectPath, uuid string) *db
 	if err := a.authorize(device); err != nil {
 		return err
 	}
+
 	switch strings.ToLower(uuid) {
 	case "0000111e-0000-1000-8000-00805f9b34fb", "0000111f-0000-1000-8000-00805f9b34fb":
 		return nil

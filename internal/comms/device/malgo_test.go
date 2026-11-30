@@ -24,6 +24,7 @@ func TestIsLikelySCODeviceName(t *testing.T) {
 		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+
 			if got := isLikelySCODeviceName(tt.in); got != tt.want {
 				t.Fatalf("isLikelySCODeviceName(%q) = %v, want %v", tt.in, got, tt.want)
 			}

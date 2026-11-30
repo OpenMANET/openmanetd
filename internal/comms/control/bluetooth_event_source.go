@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"sort"
@@ -31,9 +32,8 @@ const (
 	bluealsaRFCOMMInterface         = "org.bluealsa.RFCOMM1"
 	bluealsaRFCOMMOpenMethod        = bluealsaRFCOMMInterface + ".Open"
 	bluezDeviceInterface            = "org.bluez.Device1"
-	bluezHFPUUID                    = "0000111e-0000-1000-8000-00805f9b34fb"
-	bluealsaJournalMarker           = "AT message: SET: command:+XEVENT, value:"
-	bluealsaRFCOMMRescanInterval    = 2 * time.Second
+
+	bluealsaRFCOMMRescanInterval = 2 * time.Second
 )
 
 type systemBusDialer func() (*dbus.Conn, error)
@@ -41,18 +41,17 @@ type rfcommPathLister func(*dbus.Conn) ([]dbus.ObjectPath, error)
 type rfcommOpener func(context.Context, *dbus.Conn, dbus.ObjectPath) (io.ReadCloser, error)
 
 type blueALSAXEventSource struct {
+	log            zerolog.Logger
+	lastEventAt    time.Time
 	channelSteps   chan int
 	speakerVolumes chan int
-	selectedRFCOMM dbus.ObjectPath
-
-	log            zerolog.Logger
 	dial           systemBusDialer
 	listRFCOMM     rfcommPathLister
 	openRFCOMM     rfcommOpener
+	selectedRFCOMM dbus.ObjectPath
+	lastEventName  string
 	rescanInterval time.Duration
 	dedupeMu       sync.Mutex
-	lastEventName  string
-	lastEventAt    time.Time
 }
 
 type blueALSARFCOMMMonitor struct {
@@ -60,7 +59,9 @@ type blueALSARFCOMMMonitor struct {
 }
 
 // NewBlueALSAXEventSource monitors BlueALSA DBus messages and emits PTT press/release events.
-func NewBlueALSAXEventSource(log zerolog.Logger) EventSource {
+func NewBlueALSAXEventSource(log zerolog.Logger) EventSource { return newBlueALSAXEventSource(log) }
+
+func newBlueALSAXEventSource(log zerolog.Logger) *blueALSAXEventSource {
 	return &blueALSAXEventSource{
 		log:            log,
 		channelSteps:   make(chan int, 8),
@@ -76,136 +77,160 @@ func NewBlueALSAXEventSource(log zerolog.Logger) EventSource {
 func (s *blueALSAXEventSource) Events(ctx context.Context) <-chan PTTEvent {
 	ch := make(chan PTTEvent, 4)
 
-	go func() {
-		defer close(ch)
-		if s.speakerVolumes != nil {
-			defer close(s.speakerVolumes)
-		}
-		if s.channelSteps != nil {
-			defer close(s.channelSteps)
-		}
-
-		if s.dial == nil {
-			return
-		}
-
-		conn, err := s.dial()
-		if err != nil {
-			s.log.Error().Err(err).Msg("BlueALSA: failed to connect to system DBus")
-			return
-		}
-		defer conn.Close()
-
-		if err := addDBusMatch(conn, bluealsaInterfacesAddedRule); err != nil {
-			s.log.Error().Err(err).Msg("BlueALSA: failed to add InterfacesAdded match rule")
-			return
-		}
-
-		if err := addDBusMatch(conn, bluealsaInterfacesRemovedRule); err != nil {
-			s.log.Error().Err(err).Msg("BlueALSA: failed to add InterfacesRemoved match rule")
-			return
-		}
-
-		if s.listRFCOMM == nil || s.openRFCOMM == nil {
-			s.log.Error().Msg("BlueALSA: RFCOMM monitor is not configured")
-			return
-		}
-
-		rescanInterval := s.rescanInterval
-		if rescanInterval <= 0 {
-			rescanInterval = bluealsaRFCOMMRescanInterval
-		}
-		rescanTicker := time.NewTicker(rescanInterval)
-		defer rescanTicker.Stop()
-
-		sigCh := make(chan *dbus.Signal, 16)
-		conn.Signal(sigCh)
-		defer conn.RemoveSignal(sigCh)
-
-		s.log.Info().Msg("Starting BlueALSA XEVENT monitor via RFCOMM1.Open()")
-
-		active := make(map[dbus.ObjectPath]*blueALSARFCOMMMonitor)
-		var activeMu sync.Mutex
-		var monitors sync.WaitGroup
-
-		startMonitor := func(path dbus.ObjectPath) {
-			if !s.acceptsRFCOMM(path) {
-				return
-			}
-			activeMu.Lock()
-			if _, exists := active[path]; exists {
-				activeMu.Unlock()
-				return
-			}
-			monitorCtx, cancel := context.WithCancel(ctx)
-			monitor := &blueALSARFCOMMMonitor{cancel: cancel}
-			active[path] = monitor
-			activeMu.Unlock()
-
-			monitors.Go(func() {
-				defer func() {
-					activeMu.Lock()
-					if current, exists := active[path]; exists && current == monitor {
-						delete(active, path)
-					}
-					activeMu.Unlock()
-					cancel()
-				}()
-
-				s.monitorRFCOMM(ctx, monitorCtx, conn, path, ch)
-			})
-		}
-
-		stopMonitor := func(path dbus.ObjectPath) {
-			activeMu.Lock()
-			monitor, exists := active[path]
-			activeMu.Unlock()
-
-			if exists {
-				monitor.cancel()
-			}
-		}
-
-		stopAll := func() {
-			activeMu.Lock()
-			cancels := make([]context.CancelFunc, 0, len(active))
-			for path, monitor := range active {
-				cancels = append(cancels, monitor.cancel)
-				delete(active, path)
-			}
-			activeMu.Unlock()
-
-			for _, cancel := range cancels {
-				cancel()
-			}
-		}
-		defer monitors.Wait()
-		defer stopAll()
-
-		s.syncRFCOMMPaths(conn, startMonitor)
-
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-rescanTicker.C:
-				s.syncRFCOMMPaths(conn, startMonitor)
-			case sig, ok := <-sigCh:
-				if !ok {
-					return
-				}
-
-				if path, ok := blueALSAInterfacesAddedRFCOMMPath(sig); ok {
-					startMonitor(path)
-				}
-				if path, ok := blueALSAInterfacesRemovedRFCOMMPath(sig); ok {
-					stopMonitor(path)
-				}
-			}
-		}
-	}()
+	go s.monitorBus(ctx, ch)
 
 	return ch
+}
+
+func (s *blueALSAXEventSource) monitorBus(ctx context.Context, ch chan<- PTTEvent) {
+	defer close(ch)
+
+	if s.speakerVolumes != nil {
+		defer close(s.speakerVolumes)
+	}
+
+	if s.channelSteps != nil {
+		defer close(s.channelSteps)
+	}
+
+	if s.dial == nil {
+		return
+	}
+
+	conn, err := s.dial()
+	if err != nil {
+		s.log.Error().Err(err).Msg("BlueALSA: failed to connect to system DBus")
+
+		return
+	}
+	defer conn.Close()
+
+	if err := addDBusMatch(conn, bluealsaInterfacesAddedRule); err != nil {
+		s.log.Error().Err(err).Msg("BlueALSA: failed to add InterfacesAdded match rule")
+
+		return
+	}
+
+	if err := addDBusMatch(conn, bluealsaInterfacesRemovedRule); err != nil {
+		s.log.Error().Err(err).Msg("BlueALSA: failed to add InterfacesRemoved match rule")
+
+		return
+	}
+
+	if s.listRFCOMM == nil || s.openRFCOMM == nil {
+		s.log.Error().Msg("BlueALSA: RFCOMM monitor is not configured")
+
+		return
+	}
+
+	rescanInterval := s.rescanInterval
+	if rescanInterval <= 0 {
+		rescanInterval = bluealsaRFCOMMRescanInterval
+	}
+
+	rescanTicker := time.NewTicker(rescanInterval)
+	defer rescanTicker.Stop()
+
+	sigCh := make(chan *dbus.Signal, 16)
+
+	conn.Signal(sigCh)
+	defer conn.RemoveSignal(sigCh)
+
+	s.log.Info().Msg("Starting BlueALSA XEVENT monitor via RFCOMM1.Open()")
+
+	s.watchRFCOMM(ctx, conn, ch, sigCh, rescanTicker.C)
+}
+
+func (s *blueALSAXEventSource) watchRFCOMM(ctx context.Context, conn *dbus.Conn, ch chan<- PTTEvent, sigCh <-chan *dbus.Signal, ticks <-chan time.Time) {
+	active := make(map[dbus.ObjectPath]*blueALSARFCOMMMonitor)
+
+	var (
+		activeMu sync.Mutex
+		monitors sync.WaitGroup
+	)
+
+	startMonitor := func(path dbus.ObjectPath) {
+		if !s.acceptsRFCOMM(path) {
+			return
+		}
+
+		activeMu.Lock()
+		if _, exists := active[path]; exists {
+			activeMu.Unlock()
+
+			return
+		}
+
+		monitorCtx, cancel := context.WithCancel(ctx)
+		monitor := &blueALSARFCOMMMonitor{cancel: cancel}
+		active[path] = monitor
+		activeMu.Unlock()
+
+		monitors.Go(func() {
+			defer func() {
+				activeMu.Lock()
+				if current, exists := active[path]; exists && current == monitor {
+					delete(active, path)
+				}
+				activeMu.Unlock()
+				cancel()
+			}()
+
+			s.monitorRFCOMM(ctx, monitorCtx, conn, path, ch)
+		})
+	}
+
+	stopMonitor := func(path dbus.ObjectPath) {
+		activeMu.Lock()
+		monitor, exists := active[path]
+		activeMu.Unlock()
+
+		if exists {
+			monitor.cancel()
+		}
+	}
+
+	stopAll := func() {
+		activeMu.Lock()
+
+		cancels := make([]context.CancelFunc, 0, len(active))
+		for path, monitor := range active {
+			cancels = append(cancels, monitor.cancel)
+
+			delete(active, path)
+		}
+		activeMu.Unlock()
+
+		for _, cancel := range cancels {
+			cancel()
+		}
+	}
+
+	defer monitors.Wait()
+	defer stopAll()
+
+	s.syncRFCOMMPaths(conn, startMonitor)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+			s.syncRFCOMMPaths(conn, startMonitor)
+		case sig, ok := <-sigCh:
+			if !ok {
+				return
+			}
+
+			if path, ok := blueALSAInterfacesAddedRFCOMMPath(sig); ok {
+				startMonitor(path)
+			}
+
+			if path, ok := blueALSAInterfacesRemovedRFCOMMPath(sig); ok {
+				stopMonitor(path)
+			}
+		}
+	}
 }
 
 func (s *blueALSAXEventSource) syncRFCOMMPaths(conn *dbus.Conn, startMonitor func(dbus.ObjectPath)) {
@@ -216,6 +241,7 @@ func (s *blueALSAXEventSource) syncRFCOMMPaths(conn *dbus.Conn, startMonitor fun
 	paths, err := s.listRFCOMM(conn)
 	if err != nil {
 		s.log.Error().Err(err).Msg("BlueALSA: failed to enumerate RFCOMM objects")
+
 		return
 	}
 
@@ -234,6 +260,7 @@ func (s *blueALSAXEventSource) monitorRFCOMM(
 	reader, err := s.openRFCOMM(monitorCtx, conn, path)
 	if err != nil {
 		s.log.Debug().Err(err).Str("path", string(path)).Msg("BlueALSA: failed to open RFCOMM channel")
+
 		return
 	}
 	defer reader.Close()
@@ -241,6 +268,7 @@ func (s *blueALSAXEventSource) monitorRFCOMM(
 	s.log.Info().Str("path", string(path)).Msg("BlueALSA: monitoring RFCOMM channel")
 
 	done := make(chan struct{})
+
 	go func() {
 		select {
 		case <-monitorCtx.Done():
@@ -248,6 +276,7 @@ func (s *blueALSAXEventSource) monitorRFCOMM(
 		case <-done:
 		}
 	}()
+
 	defer close(done)
 
 	if s.consumeRFCOMM(monitorCtx, out, reader) {
@@ -268,9 +297,11 @@ func (s *blueALSAXEventSource) emitEventName(ctx context.Context, out chan<- PTT
 	switch eventName {
 	case "NEXT_CH":
 		queueChannelStep(s.channelSteps, 1)
+
 		return true
 	case "PREV_CH":
 		queueChannelStep(s.channelSteps, -1)
+
 		return true
 	case "PTT_DOWN":
 		ev = PTTDown
@@ -300,43 +331,41 @@ func (s *blueALSAXEventSource) shouldSuppressDuplicate(eventName string) bool {
 
 	s.lastEventName = eventName
 	s.lastEventAt = now
+
 	return false
 }
 
 func (s *blueALSAXEventSource) consumeRFCOMM(ctx context.Context, out chan<- PTTEvent, r io.Reader) bool {
 	buf := make([]byte, 4096)
+
 	var held bool
+
 	volumeReady := false
 
 	for {
 		n, err := r.Read(buf)
+
 		if ctx.Err() != nil {
 			return held
 		}
+
 		if n > 0 {
-			for _, line := range strings.FieldsFunc(string(buf[:n]), func(r rune) bool { return r == '\r' || r == '\n' }) {
-				// The headset advertises its initial gain during HFP setup.
-				// Only later commands are user adjustments; otherwise reconnect
-				// can replace the separately saved listening level with 15.
-				if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(line)), "AT+XEVENT=BSHM:") {
-					volumeReady = true
-				}
-				if gain, ok := blueALSAAccessoryVolume(line); ok && volumeReady {
-					queueChannelStep(s.speakerVolumes, gain)
-				}
-			}
+			volumeReady = s.readAccessoryVolume(string(buf[:n]), volumeReady)
 			// RFCOMM1.Open is a command handler, not a passive monitor.
 			// BlueALSA leaves commands without a built-in handler to us.
 			if w, ok := r.(io.Writer); ok {
-				if err := replyBlueALSACommands(w, string(buf[:n])); err != nil {
-					s.log.Debug().Err(err).Msg("BlueALSA: RFCOMM reply failed")
+				if replyErr := replyBlueALSACommands(w, string(buf[:n])); replyErr != nil {
+					s.log.Debug().Err(replyErr).Msg("BlueALSA: RFCOMM reply failed")
+
 					return held
 				}
 			}
+
 			for _, eventName := range blueALSAEventNames(string(buf[:n])) {
 				if !s.emitEventName(ctx, out, eventName) {
 					return held
 				}
+
 				switch eventName {
 				case "PTT_DOWN":
 					held = true
@@ -352,6 +381,7 @@ func (s *blueALSAXEventSource) consumeRFCOMM(ctx context.Context, out chan<- PTT
 			}
 
 			s.log.Debug().Err(err).Msg("BlueALSA: RFCOMM read failed")
+
 			return held
 		}
 	}
@@ -360,6 +390,7 @@ func (s *blueALSAXEventSource) consumeRFCOMM(ctx context.Context, out chan<- PTT
 func addDBusMatch(conn *dbus.Conn, rule string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+
 	return conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.AddMatch", 0, rule).Err
 }
 
@@ -369,14 +400,17 @@ func listBlueALSARFCOMMPaths(conn *dbus.Conn) ([]dbus.ObjectPath, error) {
 	}
 
 	var managed map[dbus.ObjectPath]map[string]map[string]dbus.Variant
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+
 	call := conn.Object(bluealsaService, bluealsaManagerPath).CallWithContext(ctx, bluealsaManagedObjectsMethod, 0)
 	if call.Err != nil {
 		return nil, call.Err
 	}
+
 	if err := call.Store(&managed); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list RFCOMM endpoints: %w", err)
 	}
 
 	return blueALSARFCOMMPaths(managed), nil
@@ -388,19 +422,23 @@ func openBlueALSARFCOMM(ctx context.Context, conn *dbus.Conn, path dbus.ObjectPa
 	}
 
 	var fd dbus.UnixFD
+
 	call := conn.Object(bluealsaService, path).CallWithContext(ctx, bluealsaRFCOMMOpenMethod, 0)
 	if call.Err != nil {
 		return nil, call.Err
 	}
+
 	if err := call.Store(&fd); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open RFCOMM endpoint: %w", err)
 	}
 
 	// Register the descriptor with Go's poller so Close interrupts a pending Read.
 	if err := unix.SetNonblock(int(fd), true); err != nil {
 		_ = unix.Close(int(fd))
-		return nil, err
+
+		return nil, fmt.Errorf("set RFCOMM nonblocking mode: %w", err)
 	}
+
 	file := os.NewFile(uintptr(fd), string(path))
 	if file == nil {
 		return nil, errors.New("RFCOMM1.Open returned invalid file descriptor")
@@ -443,6 +481,7 @@ func blueALSAInterfacesAddedRFCOMMPath(sig *dbus.Signal) (dbus.ObjectPath, bool)
 	}
 
 	_, ok = ifaces[bluealsaRFCOMMInterface]
+
 	return path, ok
 }
 
@@ -518,25 +557,12 @@ func blueALSAEventNames(packet string) []string {
 	return events
 }
 
-func blueALSAJournalEventName(line string) (string, bool) {
-	idx := strings.Index(line, bluealsaJournalMarker)
-	if idx == -1 {
-		return "", false
-	}
-
-	raw := normalizeBlueALSAEventToken(line[idx+len(bluealsaJournalMarker):])
-	if raw == "" {
-		return "", false
-	}
-
-	return raw, true
-}
-
 func normalizeBlueALSAEventToken(token string) string {
 	token = strings.ToUpper(strings.TrimSpace(token))
 	token = strings.TrimFunc(token, func(r rune) bool {
-		return !(unicode.IsDigit(r) || unicode.IsLetter(r) || r == '_')
+		return !unicode.IsDigit(r) && !unicode.IsLetter(r) && r != '_'
 	})
+
 	return token
 }
 
@@ -544,26 +570,33 @@ func indexASCIIFold(s, substr string) int {
 	if len(substr) == 0 {
 		return 0
 	}
+
 	if len(substr) > len(s) {
 		return -1
 	}
 
 	for i := 0; i <= len(s)-len(substr); i++ {
 		match := true
+
 		for j := 0; j < len(substr); j++ {
 			sb := s[i+j]
 			tb := substr[j]
+
 			if 'a' <= sb && sb <= 'z' {
 				sb -= 'a' - 'A'
 			}
+
 			if 'a' <= tb && tb <= 'z' {
 				tb -= 'a' - 'A'
 			}
+
 			if sb != tb {
 				match = false
+
 				break
 			}
 		}
+
 		if match {
 			return i
 		}
@@ -581,43 +614,6 @@ func sendPTTEvent(ctx context.Context, out chan<- PTTEvent, ev PTTEvent) bool {
 	}
 }
 
-func logBlueZSignal(log zerolog.Logger, sig *dbus.Signal) {
-	if sig == nil || sig.Name != bluezPropertiesChangedSignal || len(sig.Body) < 2 {
-		return
-	}
-
-	iface, ok := sig.Body[0].(string)
-	if !ok || iface != bluezDeviceInterface {
-		return
-	}
-
-	changed, ok := sig.Body[1].(map[string]dbus.Variant)
-	if !ok {
-		return
-	}
-
-	if v, exists := changed["Connected"]; exists {
-		if connected, ok := v.Value().(bool); ok {
-			log.Info().Msgf("Bluetooth device connection event: connected=%v", connected)
-		}
-	}
-
-	if v, exists := changed["UUIDs"]; exists {
-		uuids, ok := v.Value().([]string)
-		if !ok {
-			return
-		}
-
-		for _, uuid := range uuids {
-			if strings.EqualFold(uuid, bluezHFPUUID) {
-				log.Info().Msg("Detected HFP device UUID; BlueALSA XEVENT fallback remains active")
-
-				return
-			}
-		}
-	}
-}
-
 func (s *blueALSAXEventSource) acceptsRFCOMM(path dbus.ObjectPath) bool {
 	return s.selectedRFCOMM == "" || s.selectedRFCOMM == path
 }
@@ -629,7 +625,9 @@ func (s *blueALSAXEventSource) acceptsRFCOMM(path dbus.ObjectPath) bool {
 func replyBlueALSACommands(w io.Writer, packet string) error {
 	for _, line := range strings.FieldsFunc(packet, func(r rune) bool { return r == '\r' || r == '\n' }) {
 		line = strings.ToUpper(strings.TrimSpace(line))
+
 		var reply string
+
 		switch {
 		case strings.HasPrefix(line, "AT+CLIP"), line == "AT+CNUM":
 			// OpenMANET is not a telephone gateway and has no caller-ID or subscriber-number service.
@@ -642,15 +640,18 @@ func replyBlueALSACommands(w io.Writer, packet string) error {
 		default:
 			continue
 		}
+
 		if d, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
 			if err := d.SetWriteDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
-				return err
+				return fmt.Errorf("set RFCOMM reply deadline: %w", err)
 			}
 		}
+
 		if _, err := io.WriteString(w, reply); err != nil {
-			return err
+			return fmt.Errorf("write RFCOMM reply: %w", err)
 		}
 	}
+
 	return nil
 }
 
@@ -659,10 +660,30 @@ func (s *blueALSAXEventSource) ChannelEvents() <-chan int { return s.channelStep
 func (s *blueALSAXEventSource) SpeakerVolumes() <-chan int { return s.speakerVolumes }
 func blueALSAAccessoryVolume(line string) (int, bool) {
 	line = strings.ToUpper(strings.TrimSpace(line))
+
 	value, ok := strings.CutPrefix(line, "AT+VGS=")
 	if !ok {
 		return 0, false
 	}
+
 	gain, err := strconv.Atoi(value)
+
 	return gain, err == nil && gain >= 0 && gain <= 15
+}
+
+func (s *blueALSAXEventSource) readAccessoryVolume(packet string, volumeReady bool) bool {
+	for _, line := range strings.FieldsFunc(packet, func(r rune) bool { return r == '\r' || r == '\n' }) {
+		// The headset advertises its initial gain during HFP setup.
+		// Only later commands are user adjustments; otherwise reconnect
+		// can replace the separately saved listening level with 15.
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(line)), "AT+XEVENT=BSHM:") {
+			volumeReady = true
+		}
+
+		if gain, ok := blueALSAAccessoryVolume(line); ok && volumeReady {
+			queueChannelStep(s.speakerVolumes, gain)
+		}
+	}
+
+	return volumeReady
 }

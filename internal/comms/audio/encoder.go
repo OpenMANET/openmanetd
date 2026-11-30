@@ -547,15 +547,18 @@ func (be *BroadcastEncoder) Close() error {
 // audio or adding work to the capture callback. int32 handles -32768 safely.
 func recordPCM16Peak(counter *atomic.Int32, pcm []int16) {
 	var peak int32
+
 	for _, sample := range pcm {
 		v := int32(sample)
 		if v < 0 {
 			v = -v
 		}
+
 		if v > peak {
 			peak = v
 		}
 	}
+
 	for old := counter.Load(); peak > old; old = counter.Load() {
 		if counter.CompareAndSwap(old, peak) {
 			return

@@ -51,6 +51,28 @@ describe('SettingsBluetooth', () => {
     expect(executeBluetoothAction).not.toHaveBeenCalled();
   });
 
+  it('starts setup on the chosen adapter and reports a rejected setup without scanning', async () => {
+    const second = { path: '/org/bluez/hci1', address: 'CC:DD' };
+    fetchBluetoothStatus.mockResolvedValue({ ...offStatus, controllers: [...offStatus.controllers, second] });
+    executeBluetoothAction.mockRejectedValue(new ConnectError('Permission denied', Code.PermissionDenied));
+    render(<SettingsBluetooth />);
+    fireEvent.change(await screen.findByLabelText('Bluetooth adapter'), { target: { value: second.path } });
+    fireEvent.click(screen.getByRole('button', { name: 'Start Bluetooth setup' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Permission denied');
+    expect(executeBluetoothAction).toHaveBeenCalledExactlyOnceWith(Action.BEGIN_SETUP, { controllerPath: second.path }, expect.any(AbortSignal));
+  });
+
+  it('shows a held PTT on an active headset and allows disconnect without playing a tone', async () => {
+    fetchBluetoothStatus.mockResolvedValue({ ...readyStatus, active: true, buttonPressed: true, autoEnable: true });
+    render(<SettingsBluetooth />);
+    expect(await screen.findByText('In use')).toBeVisible();
+    expect(screen.getByText('Pressed')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Play test tone' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Use this PTT' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+    await waitFor(() => expect(executeBluetoothAction).toHaveBeenCalledExactlyOnceWith(Action.DISCONNECT, undefined, expect.any(AbortSignal)));
+  });
+
   it('reads status without powering on or scanning', async () => {
     render(<SettingsBluetooth />);
     await screen.findByRole('button', { name: 'Start Bluetooth setup' });

@@ -14,6 +14,7 @@ func applyBluetoothTiming(cfg *malgo.DeviceConfig, deviceName string) {
 	if !strings.HasPrefix(strings.ToLower(deviceName), "bluealsa") {
 		return
 	}
+
 	cfg.PeriodSizeInFrames = 0
 	cfg.PeriodSizeInMilliseconds = 20
 }

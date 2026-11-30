@@ -383,8 +383,10 @@ func (cfg *CommsConfig) beginTransmission(rt *CommsRuntime) {
 	// Consent/readiness may have changed while the start tone was settling.
 	if !cfg.transmissionAllowed() {
 		cfg.stopTransmissionQuietly(rt)
+
 		return
 	}
+
 	bs.SetTxEnabled(true)
 
 	cfg.Log.Debug().Msg("TX gate opened")
@@ -443,9 +445,11 @@ func (cfg *CommsConfig) Run(parentCtx context.Context, rt *CommsRuntime, src con
 	// Check lost permission even when the accessory cannot deliver a release.
 	// RTP itself is gated on every send; this tick resets the capture/UI state.
 	var consentC <-chan time.Time
+
 	if cfg.usesBluetooth() {
 		consentTick := time.NewTicker(100 * time.Millisecond)
 		defer consentTick.Stop()
+
 		consentC = consentTick.C
 	}
 
@@ -466,13 +470,17 @@ func (cfg *CommsConfig) Run(parentCtx context.Context, rt *CommsRuntime, src con
 	}
 
 	events := src.Events(ctx)
+
 	if cfg.usesBluetooth() {
 		defer func() {
 			cfg.stopTransmissionQuietly(rt)
+
 			if cfg.BluetoothSession != nil {
 				cfg.BluetoothSession.ObservePTT(false)
 			}
+
 			cancel()
+
 			for range events {
 			} // Join Bluetooth workers before hardware teardown.
 		}()
@@ -488,10 +496,15 @@ func (cfg *CommsConfig) Run(parentCtx context.Context, rt *CommsRuntime, src con
 		go cfg.runAuxPump(parentCtx, aux)
 	}
 
+	cfg.runEventLoop(ctx, rt, src, events, consentC)
+}
+
+func (cfg *CommsConfig) runEventLoop(ctx context.Context, rt *CommsRuntime, src control.EventSource, events <-chan control.PTTEvent, consentC <-chan time.Time) {
 	var speakerVolumes <-chan int
 	if volumes, ok := src.(control.SpeakerVolumeEventSource); ok {
 		speakerVolumes = volumes.SpeakerVolumes()
 	}
+
 	var channelSteps <-chan int
 	if channels, ok := src.(control.ChannelEventSource); ok {
 		channelSteps = channels.ChannelEvents()
@@ -526,17 +539,12 @@ func (cfg *CommsConfig) Run(parentCtx context.Context, rt *CommsRuntime, src con
 
 			return
 		case reply := <-cfg.testToneC:
-			if !cfg.bluetoothConnectionAllowed() || rt.Broadcast() == nil || rt.Broadcasting.Load() {
-				reply <- ErrNotRunning
-				continue
-			}
-			cfg.drainPlaybackBuffer(rt)
-			cfg.queueBeep(rt, rt.BeepBufferStart)
-			reply <- nil
+			reply <- cfg.playBluetoothTestTone(rt)
 		case <-consentC:
 			if !cfg.bluetoothConnectionAllowed() {
 				return
 			}
+
 			if !cfg.transmissionAllowed() && rt.Broadcasting.Load() {
 				cfg.stopTransmissionQuietly(rt)
 			}
@@ -551,20 +559,18 @@ func (cfg *CommsConfig) Run(parentCtx context.Context, rt *CommsRuntime, src con
 		case gain, ok := <-speakerVolumes:
 			if !ok {
 				speakerVolumes = nil
+
 				continue
 			}
-			if cfg.usesBluetooth() && cfg.bluetoothConnectionAllowed() {
-				for _, pc := range rt.Ports {
-					if pc.setBluetoothVolume(gain) {
-						break
-					}
-				}
-			}
+
+			cfg.updateBluetoothVolume(rt, gain)
 		case step, ok := <-channelSteps:
 			if !ok {
 				channelSteps = nil
+
 				continue
 			}
+
 			if err := cfg.stepBluetoothChannel(rt, step); err != nil {
 				cfg.Log.Warn().Err(err).Msg("Bluetooth channel selection failed")
 			}
@@ -573,28 +579,7 @@ func (cfg *CommsConfig) Run(parentCtx context.Context, rt *CommsRuntime, src con
 				return
 			}
 
-			if cfg.usesBluetooth() && cfg.BluetoothSession != nil {
-				cfg.BluetoothSession.ObservePTT(ev == control.PTTDown)
-			}
-			// Setup reports physical presses but cannot open the capture TX gate.
-			if !cfg.transmissionAllowed() {
-				cfg.stopTransmissionQuietly(rt)
-				continue
-			}
-			switch ev {
-			case control.PTTDown:
-				cfg.beginTransmission(rt)
-			case control.PTTUp:
-				cfg.endTransmission(rt)
-			case control.PTTToggle:
-				if cfg.isBroadcasting(rt) {
-					cfg.Log.Debug().Msg("Comm toggle: stopping transmission")
-					cfg.endTransmission(rt)
-				} else {
-					cfg.Log.Debug().Msg("Comm toggle: starting transmission")
-					cfg.beginTransmission(rt)
-				}
-			}
+			cfg.handlePTTEvent(rt, ev)
 		}
 	}
 }
@@ -618,4 +603,52 @@ func (cfg *CommsConfig) runAuxPump(ctx context.Context, aux control.AuxEventSour
 			cfg.AuxHandler.Handle(ctx, ev)
 		}
 	}
+}
+
+func (cfg *CommsConfig) handlePTTEvent(rt *CommsRuntime, ev control.PTTEvent) {
+	if cfg.usesBluetooth() && cfg.BluetoothSession != nil {
+		cfg.BluetoothSession.ObservePTT(ev == control.PTTDown)
+	}
+	// Setup reports physical presses but cannot open the capture TX gate.
+	if !cfg.transmissionAllowed() {
+		cfg.stopTransmissionQuietly(rt)
+
+		return
+	}
+
+	switch ev {
+	case control.PTTDown:
+		cfg.beginTransmission(rt)
+	case control.PTTUp:
+		cfg.endTransmission(rt)
+	case control.PTTToggle:
+		if cfg.isBroadcasting(rt) {
+			cfg.Log.Debug().Msg("Comm toggle: stopping transmission")
+			cfg.endTransmission(rt)
+		} else {
+			cfg.Log.Debug().Msg("Comm toggle: starting transmission")
+			cfg.beginTransmission(rt)
+		}
+	}
+}
+
+func (cfg *CommsConfig) updateBluetoothVolume(rt *CommsRuntime, gain int) {
+	if cfg.usesBluetooth() && cfg.bluetoothConnectionAllowed() {
+		for _, pc := range rt.Ports {
+			if pc.setBluetoothVolume(gain) {
+				break
+			}
+		}
+	}
+}
+
+func (cfg *CommsConfig) playBluetoothTestTone(rt *CommsRuntime) error {
+	if !cfg.bluetoothConnectionAllowed() || rt.Broadcast() == nil || rt.Broadcasting.Load() {
+		return ErrNotRunning
+	}
+
+	cfg.drainPlaybackBuffer(rt)
+	cfg.queueBeep(rt, rt.BeepBufferStart)
+
+	return nil
 }

@@ -13,25 +13,31 @@ import (
 
 func TestSpeakerGatePreservesOnsetAndMutesAfterTail(t *testing.T) {
 	g := &speakerGate{wake: make(chan struct{}, 1)}
+
 	frame := make([]int16, audiopool.FrameSize)
 	for n := int16(1); n <= 5; n++ {
 		for i := range frame {
 			frame[i] = n
 		}
+
 		g.process(frame)
 		require.True(t, g.wanted.Load())
 		require.Zero(t, frame[0], "must buffer while the speaker is muted")
 	}
+
 	g.ready.Store(true)
+
 	for n := int16(1); n <= 5; n++ {
 		clear(frame)
 		g.process(frame)
 		require.Equal(t, n, frame[0], "first speech/tone frames must survive volume startup")
 	}
+
 	for range speakerTailFrames + speakerQueueFrames {
 		clear(frame)
 		g.process(frame)
 	}
+
 	require.False(t, g.wanted.Load())
 	require.False(t, g.ready.Load())
 	require.Zero(t, g.count)
@@ -40,14 +46,18 @@ func TestSpeakerGatePreservesOnsetAndMutesAfterTail(t *testing.T) {
 func TestSpeakerGateDoesNotMuteBriefSpeechPause(t *testing.T) {
 	g := &speakerGate{wake: make(chan struct{}, 1)}
 	g.ready.Store(true)
+
 	frame := make([]int16, audiopool.FrameSize)
 	frame[0] = 1
 	g.process(frame)
+
 	for range speakerTailFrames - 1 {
 		clear(frame)
 		g.process(frame)
 	}
+
 	require.True(t, g.wanted.Load())
+
 	frame[0] = 2
 	g.process(frame)
 	require.Equal(t, int16(2), frame[0])
@@ -56,6 +66,7 @@ func TestSpeakerGateDoesNotMuteBriefSpeechPause(t *testing.T) {
 
 func TestSpeakerGateBoundsBacklogOnControlFailure(t *testing.T) {
 	g := &speakerGate{wake: make(chan struct{}, 1)}
+
 	frame := make([]int16, audiopool.FrameSize)
 	for range speakerQueueFrames * 3 {
 		frame[0] = 200
@@ -63,10 +74,12 @@ func TestSpeakerGateBoundsBacklogOnControlFailure(t *testing.T) {
 		require.Zero(t, frame[0])
 		require.LessOrEqual(t, g.count, speakerQueueFrames)
 	}
+
 	for range speakerQueueFrames + speakerTailFrames {
 		clear(frame)
 		g.process(frame)
 	}
+
 	require.Zero(t, g.count, "stale speech must expire when control remains unavailable")
 	require.False(t, g.wanted.Load())
 }
@@ -78,17 +91,23 @@ func TestSpeakerWorkerSettlesRetriesAndJoins(t *testing.T) {
 		done := make(chan struct{})
 		calls := make(chan bool, 8)
 		first := true
+
 		go func() {
 			defer close(done)
+
 			g.run(ctx, func(_ context.Context, on bool) error {
 				calls <- on
+
 				if first {
 					first = false
+
 					return errors.New("transient control failure")
 				}
+
 				return nil
 			})
 		}()
+
 		t.Cleanup(func() { cancel(); <-done })
 		g.request(true)
 		synctest.Wait()
@@ -118,8 +137,10 @@ func TestSpeakerWorkerCoalescedIdleWakeDoesNotStickMuted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := &speakerGate{wake: make(chan struct{}, 1)}
 		ctx, cancel := context.WithCancel(context.Background())
+
 		done := make(chan struct{})
 		go func() { defer close(done); g.run(ctx, func(context.Context, bool) error { return nil }) }()
+
 		t.Cleanup(func() { cancel(); <-done })
 		g.request(true)
 		synctest.Wait()
@@ -142,26 +163,37 @@ func TestSpeakerVolumeChangeRemutesIdleAndKeepsListeningGain(t *testing.T) {
 		g.volumeChanged = func(gain uint16, audible bool) { preferred = preferredSpeakerGain(preferred, gain, audible) }
 		calls := make(chan uint16, 16)
 		ctx, cancel := context.WithCancel(context.Background())
+
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
+
 			g.run(ctx, func(_ context.Context, on bool) error {
 				gain := speakerIdleGain
 				if on {
 					gain = preferred
 				}
+
 				calls <- gain
+
 				return nil
 			})
 		}()
+
 		t.Cleanup(func() { cancel(); <-done })
+
 		g.volumeChanges <- 2 << 8
+
 		synctest.Wait()
 		require.Equal(t, speakerIdleGain, <-calls, "idle button restores quiet reference")
+
 		g.volumeChanges <- 0
+
 		synctest.Wait()
 		require.Equal(t, speakerIdleGain, <-calls, "down press also restores the reference")
+
 		g.volumeChanges <- 2 << 8
+
 		synctest.Wait()
 		require.Equal(t, speakerIdleGain, <-calls)
 		g.request(true)
@@ -169,7 +201,9 @@ func TestSpeakerVolumeChangeRemutesIdleAndKeepsListeningGain(t *testing.T) {
 		require.Equal(t, uint16(11<<8), <-calls)
 		time.Sleep(speakerSettle)
 		synctest.Wait()
+
 		g.volumeChanges <- 7 << 8
+
 		synctest.Wait()
 		require.Equal(t, uint16(7<<8), <-calls)
 		time.Sleep(speakerSettle)
@@ -190,27 +224,35 @@ func TestSpeakerVolumeToneUsesUpdatedGain(t *testing.T) {
 		g.volumeChanged = func(gain uint16, audible bool) {
 			preferred = preferredSpeakerGain(preferred, gain, audible)
 		}
+
 		var appliedGain uint16
+
 		ctx, cancel := context.WithCancel(context.Background())
+
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
+
 			g.run(ctx, func(_ context.Context, audible bool) error {
 				appliedGain = speakerIdleGain
 				if audible {
 					appliedGain = preferred
 				}
+
 				return nil
 			})
 		}()
+
 		t.Cleanup(func() { cancel(); <-done })
 
 		var frame, silence [audiopool.FrameSize]int16
+
 		for _, press := range []struct {
 			report uint16
 			want   uint16
 		}{{2 << 8, 11 << 8}, {0, 10 << 8}} {
 			g.volumeChanges <- press.report
+
 			synctest.Wait()
 			g.process(frame[:])
 			require.Equal(t, silence, frame, "tone must wait for gain to settle")
@@ -225,6 +267,7 @@ func TestSpeakerVolumeToneUsesUpdatedGain(t *testing.T) {
 				clear(frame[:])
 				g.process(frame[:])
 			}
+
 			synctest.Wait()
 			require.Equal(t, silence, frame)
 			require.Equal(t, speakerIdleGain, appliedGain)

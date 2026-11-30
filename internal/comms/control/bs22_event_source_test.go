@@ -80,6 +80,7 @@ func bs22BindingFixture() (bs22DeviceInfo, bluezManagedObjectMap) {
 
 func TestFindBS22BLEBindingForDevice(t *testing.T) {
 	device, managed := bs22BindingFixture()
+
 	binding, ok := findBS22BLEBindingForDevice(managed, device)
 	if !ok {
 		t.Fatal("findBS22BLEBindingForDevice() = false, want true")
@@ -88,6 +89,7 @@ func TestFindBS22BLEBindingForDevice(t *testing.T) {
 	if binding.WritePath != dbus.ObjectPath("/org/bluez/hci0/dev_41_42_86_99_1D_61/service0011/char0012") {
 		t.Fatalf("binding.WritePath = %q", binding.WritePath)
 	}
+
 	if binding.NotifyPath != dbus.ObjectPath("/org/bluez/hci0/dev_41_42_86_99_1D_61/service0011/char0013") {
 		t.Fatalf("binding.NotifyPath = %q", binding.NotifyPath)
 	}
@@ -97,6 +99,7 @@ func TestBS22BLEMonitor_ReleasesOnDisconnect(t *testing.T) {
 	device, managed := bs22BindingFixture()
 	binding, ok := findBS22BLEBindingForDevice(managed, device)
 	require.True(t, ok)
+
 	disconnected := make(bluezManagedObjectMap, len(managed))
 	for path, interfaces := range managed {
 		disconnected[path] = interfaces
@@ -105,14 +108,17 @@ func TestBS22BLEMonitor_ReleasesOnDisconnect(t *testing.T) {
 	disconnected[device.Path] = map[string]map[string]dbus.Variant{
 		bluezDeviceInterface: {"Alias": dbus.MakeVariant("BS-22"), "Connected": dbus.MakeVariant(false)},
 	}
+
 	var online atomic.Bool
 	online.Store(true)
+
 	source := &bs22EventSource{
 		log: zerolog.Nop(),
 		listManaged: func(*dbus.Conn) (bluezManagedObjectMap, error) {
 			if online.Load() {
 				return managed, nil
 			}
+
 			return disconnected, nil
 		},
 		startNotify: func(*dbus.Conn, dbus.ObjectPath) error { return nil },
@@ -121,11 +127,14 @@ func TestBS22BLEMonitor_ReleasesOnDisconnect(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	signals := make(chan *dbus.Signal, 4)
 	events := make(chan PTTEvent, 4)
+
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+
 		source.runBLEMonitor(ctx, nil, signals, events)
 	}()
+
 	t.Cleanup(func() {
 		cancel()
 		<-done
@@ -145,6 +154,7 @@ func TestBS22BLEMonitor_ReleasesOnDisconnect(t *testing.T) {
 	}
 	expect := func(want PTTEvent) {
 		t.Helper()
+
 		select {
 		case event := <-events:
 			require.Equal(t, want, event)
@@ -154,11 +164,16 @@ func TestBS22BLEMonitor_ReleasesOnDisconnect(t *testing.T) {
 	}
 
 	signals <- press
+
 	expect(PTTDown)
 	online.Store(false)
+
 	signals <- deviceChange
+
 	expect(PTTUp)
+
 	signals <- press // A queued notification from the old binding must be ignored.
+
 	close(signals)
 	<-done
 	require.Empty(t, events)
@@ -283,10 +298,12 @@ func TestNextBS22PrimeBackoff(t *testing.T) {
 
 func TestBS22EventSource_PrimeBLEPreservesHFPAudio(t *testing.T) {
 	var writes [][]byte
+
 	src := &bs22EventSource{
 		log: zerolog.Nop(),
 		writeValue: func(_ *dbus.Conn, _ dbus.ObjectPath, data []byte) error {
 			writes = append(writes, append([]byte(nil), data...))
+
 			return nil
 		},
 	}
@@ -300,21 +317,12 @@ func TestBS22EventSource_PrimeBLEPreservesHFPAudio(t *testing.T) {
 		{0x10, 0x0A, 0x00, 0x0D},
 	}
 
-	if len(writes) != len(want) {
-		t.Fatalf("len(writes) = %d, want %d", len(writes), len(want))
-	}
-
-	for i := range want {
-		for j := range want[i] {
-			if writes[i][j] != want[i][j] {
-				t.Fatalf("writes[%d][%d] = %#x, want %#x", i, j, writes[i][j], want[i][j])
-			}
-		}
-	}
+	require.Equal(t, want, writes)
 }
 
 func TestBS22EventSource_DedupesMergedEvents(t *testing.T) {
 	src := &bs22EventSource{log: zerolog.Nop()}
+
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
@@ -322,6 +330,7 @@ func TestBS22EventSource_DedupesMergedEvents(t *testing.T) {
 	if !src.emitMergedEvent(ctx, out, PTTDown) {
 		t.Fatal("emitMergedEvent(first) = false, want true")
 	}
+
 	if !src.emitMergedEvent(ctx, out, PTTDown) {
 		t.Fatal("emitMergedEvent(second) = false, want true")
 	}
@@ -430,19 +439,25 @@ func TestSelectedBS22DoesNotSwitchToOtherConnectedDevice(t *testing.T) {
 	device, managed := bs22BindingFixture()
 	other := dbus.ObjectPath("/org/bluez/hci1/dev_11_22_33_44_55_66")
 	managed[other] = map[string]map[string]dbus.Variant{bluezDeviceInterface: {"Name": dbus.MakeVariant("BS-22"), "Connected": dbus.MakeVariant(true)}}
+
 	source, err := NewSelectedBS22EventSource(zerolog.Nop(), device.Path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	selected := source.(*bs22EventSource)
+
 	got, ok := selected.findDevice(managed)
 	if !ok || got.Path != device.Path {
 		t.Fatal("selected another accessory")
 	}
+
 	delete(managed, device.Path)
+
 	if _, ok := selected.findDevice(managed); ok {
 		t.Fatal("fell back to unrelated accessory after removal")
 	}
+
 	fallback := selected.xeventFactory(zerolog.Nop()).(*blueALSAXEventSource)
 	if fallback.acceptsRFCOMM("/org/bluealsa/hci1/dev_11_22_33_44_55_66/rfcomm") {
 		t.Fatal("accepted another accessory's PTT")
@@ -469,4 +484,70 @@ func TestIsBlueZDisconnectedError(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) { require.Equal(t, tc.want, isBlueZDisconnectedError(tc.err)) })
 	}
+}
+
+func TestBS22MonitorReconnectsAfterStaleBinding(t *testing.T) {
+	device, managed := bs22BindingFixture()
+	writes, connects := 0, 0
+	source := &bs22EventSource{
+		log:         zerolog.Nop(),
+		listManaged: func(*dbus.Conn) (bluezManagedObjectMap, error) { return managed, nil },
+		startNotify: func(*dbus.Conn, dbus.ObjectPath) error { return nil },
+		writeValue: func(*dbus.Conn, dbus.ObjectPath, []byte) error {
+			writes++
+			if writes == 1 {
+				return dbus.NewError("org.bluez.Error.NotConnected", nil)
+			}
+
+			return nil
+		},
+		connectDevice: func(_ *dbus.Conn, got bs22DeviceInfo) error {
+			require.Equal(t, device.Path, got.Path)
+
+			connects++
+
+			return nil
+		},
+	}
+	monitor := bs22Monitor{source: source, connectRetry: time.Hour}
+	out := make(chan PTTEvent, 1)
+	monitor.syncBinding(t.Context(), out)
+	require.False(t, monitor.haveCurrent)
+	require.Equal(t, 1, connects)
+	monitor.syncBinding(t.Context(), out)
+	require.True(t, monitor.primed)
+	monitor.syncBinding(t.Context(), out)
+	require.Equal(t, 2, writes)
+	require.Equal(t, 1, connects)
+}
+
+func TestBS22MonitorBacksOffWithoutReconnectingOnWriteFailure(t *testing.T) {
+	_, managed := bs22BindingFixture()
+	writes := 0
+	source := &bs22EventSource{
+		log:         zerolog.Nop(),
+		listManaged: func(*dbus.Conn) (bluezManagedObjectMap, error) { return managed, nil },
+		startNotify: func(*dbus.Conn, dbus.ObjectPath) error { return nil },
+		writeValue: func(*dbus.Conn, dbus.ObjectPath, []byte) error {
+			writes++
+
+			return errors.New("write rejected")
+		},
+		connectDevice: func(*dbus.Conn, bs22DeviceInfo) error {
+			t.Fatal("unexpected reconnect")
+
+			return nil
+		},
+	}
+	monitor := bs22Monitor{source: source}
+	out := make(chan PTTEvent, 1)
+	monitor.syncBinding(t.Context(), out)
+	monitor.syncBinding(t.Context(), out)
+	require.True(t, monitor.haveCurrent)
+	require.False(t, monitor.primed)
+	require.Equal(t, 1, writes)
+
+	monitor.nextPrimeAttemptAt = time.Now().Add(-time.Second)
+	monitor.syncBinding(t.Context(), out)
+	require.Equal(t, 2, writes)
 }

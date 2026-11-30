@@ -25,19 +25,26 @@ func TestBlueALSAReleasesPTTWhenRFCOMMCloses(t *testing.T) {
 				},
 			}
 			events := make(chan PTTEvent, 4)
+
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
+
 				source.monitorRFCOMM(ctx, monitorCtx, nil, "/org/bluealsa/test", events)
 			}()
+
 			t.Cleanup(func() {
 				stopMonitor()
 				cancel()
+
 				_ = writer.Close()
+
 				<-done
 			})
+
 			expect := func(want PTTEvent) {
 				t.Helper()
+
 				select {
 				case event := <-events:
 					require.Equal(t, want, event)
@@ -49,6 +56,7 @@ func TestBlueALSAReleasesPTTWhenRFCOMMCloses(t *testing.T) {
 			_, err := io.WriteString(writer, "+XEVENT: PTT_DOWN\r\n")
 			require.NoError(t, err)
 			expect(PTTDown)
+
 			switch reason {
 			case "interface removed":
 				stopMonitor()
@@ -60,9 +68,11 @@ func TestBlueALSAReleasesPTTWhenRFCOMMCloses(t *testing.T) {
 			default:
 				require.NoError(t, writer.Close())
 			}
+
 			if reason != "normal release" {
 				expect(PTTUp)
 			}
+
 			<-done
 			require.Empty(t, events)
 		})
@@ -90,6 +100,7 @@ func TestBlueALSACommandReplies(t *testing.T) {
 
 func TestBlueALSAConsumerRepliesWithoutChangingPTT(t *testing.T) {
 	var replies bytes.Buffer
+
 	stream := struct {
 		io.Reader
 		io.Writer
@@ -122,11 +133,13 @@ func TestBlueALSAChannelCommandsAreNotPTT(t *testing.T) {
 
 func TestBlueALSAChannelQueueDoesNotBlockPTT(t *testing.T) {
 	s := NewBlueALSAXEventSource(zerolog.Nop()).(*blueALSAXEventSource)
+
 	ptt := make(chan PTTEvent, 4)
 	for range 20 {
 		require.True(t, s.emitEventName(context.Background(), ptt, "NEXT_CH"))
 		require.True(t, s.emitEventName(context.Background(), ptt, "PREV_CH"))
 	}
+
 	require.True(t, s.emitEventName(context.Background(), ptt, "PTT_DOWN"))
 	require.Equal(t, PTTDown, <-ptt)
 }
@@ -155,4 +168,72 @@ func TestBluetoothStartupGainIsNotAUserAdjustment(t *testing.T) {
 	require.Len(t, s.speakerVolumes, 1)
 	require.Equal(t, 7, <-s.SpeakerVolumes())
 	require.Empty(t, ptt)
+}
+
+func TestRFCOMMWatchReleasesSelectedHeadsetOnRemoval(t *testing.T) {
+	const (
+		selected dbus.ObjectPath = "/org/bluealsa/hci0/dev_A/rfcomm"
+		other    dbus.ObjectPath = "/org/bluealsa/hci0/dev_B/rfcomm"
+	)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	r, w := io.Pipe()
+	opened := make(chan dbus.ObjectPath, 4)
+	source := &blueALSAXEventSource{
+		log: zerolog.Nop(), selectedRFCOMM: selected,
+		listRFCOMM: func(*dbus.Conn) ([]dbus.ObjectPath, error) { return []dbus.ObjectPath{other, selected}, nil },
+		openRFCOMM: func(_ context.Context, _ *dbus.Conn, path dbus.ObjectPath) (io.ReadCloser, error) {
+			opened <- path
+
+			return r, nil
+		},
+	}
+	events := make(chan PTTEvent, 4)
+	signals := make(chan *dbus.Signal, 4)
+	ticks := make(chan time.Time, 1)
+
+	done := make(chan struct{})
+	go func() { defer close(done); source.watchRFCOMM(ctx, nil, events, signals, ticks) }()
+
+	defer func() { cancel(); _ = w.Close(); <-done }()
+
+	select {
+	case path := <-opened:
+		require.Equal(t, selected, path)
+	case <-ctx.Done():
+		t.Fatal("selected headset did not open")
+	}
+
+	signals <- &dbus.Signal{Name: bluealsaInterfacesAddedSignal, Body: []interface{}{selected, map[string]map[string]dbus.Variant{bluealsaRFCOMMInterface: {}}}}
+
+	_, err := io.WriteString(w, "+XEVENT: PTT_DOWN\r\n")
+	require.NoError(t, err)
+
+	select {
+	case ev := <-events:
+		require.Equal(t, PTTDown, ev)
+	case <-ctx.Done():
+		t.Fatal("missing press")
+	}
+
+	signals <- &dbus.Signal{Name: bluealsaInterfacesRemovedSignal, Body: []interface{}{selected, []string{bluealsaRFCOMMInterface}}}
+
+	select {
+	case ev := <-events:
+		require.Equal(t, PTTUp, ev)
+	case <-ctx.Done():
+		t.Fatal("removing a held headset did not release PTT")
+	}
+
+	close(signals)
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("workers did not stop")
+	}
+
+	require.Empty(t, opened, "duplicate notifications and unrelated devices must not open another reader")
 }
