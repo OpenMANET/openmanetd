@@ -3,7 +3,7 @@
 // =============================================================================
 
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, cleanup } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent, cleanup } from '@testing-library/react';
 
 const {
   mockListRadios, mockGetRadioStatus, mockGetRadioSettings, mockUpdateRadioSettings,
@@ -98,7 +98,7 @@ const QR_RESPONSE = {
 };
 
 const SETTINGS_S1G = {
-  settings: { ssid: 'old-mesh', meshId: 'old-mesh', channel: '42', bandwidth: 15, txPower: 14, encryption: 1, country: 'US', mode: 2 },
+  settings: { ackTimeoutAdjust: 150, ssid: 'old-mesh', meshId: 'old-mesh', channel: '42', bandwidth: 15, txPower: 14, encryption: 1, country: 'US', mode: 2 },
   availableChannels: ['12', '28', '44'],
   availableBandwidths: [14, 15, 16, 17],
   availableEncryptions: [1],
@@ -865,5 +865,71 @@ describe('TestSettingsWirelessMobileCards', () => {
       expect(tableRows).toBeGreaterThan(0);
       expect(tabular.querySelectorAll('.lat-cardlist .lat-card')).toHaveLength(tableRows);
     });
+  });
+});
+
+describe('HaLow link distance', () => {
+  it('previews a distance estimate and saves only the distance', async () => {
+    mockListRadios.mockResolvedValue({ radios: [RADIO_S1G] });
+    mockGetRadioStatus.mockResolvedValue({ status: STATUS_S1G });
+    mockGetRadioSettings.mockResolvedValue(SETTINGS_S1G);
+    mockUpdateRadioSettings.mockResolvedValue({ success: true });
+    render(<SettingsWireless />);
+    const input = await screen.findByLabelText('Link distance (meters)');
+    expect(input).toHaveValue(null);
+    expect(screen.getByText('Configured ACK adjustment: 150 µs')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'About link distance' }));
+    expect(screen.getByText(/Set both ends of the link to the same distance in meters/)).toBeVisible();
+    expect(screen.getByText(/maximum planned single-hop distance on every radio/)).toBeVisible();
+    expect(screen.getByText(/The default is 6,000 m \(100 µs\)/)).toBeVisible();
+    fireEvent.change(input, { target: { value: '0' } });
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.change(input, { target: { value: '' } });
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+    fireEvent.change(input, { target: { value: '20000' } });
+    expect(screen.getByText('Estimated ACK adjustment: 194 µs')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(mockUpdateRadioSettings).toHaveBeenCalledWith({ radioName: RADIO_S1G.name, linkDistanceMeters: 20000 });
+  });
+
+  it('requires a valid replacement for a configured distance and saves it with other edits', async () => {
+    mockListRadios.mockResolvedValue({ radios: [RADIO_S1G] });
+    mockGetRadioStatus.mockResolvedValue({ status: STATUS_S1G });
+    mockGetRadioSettings.mockResolvedValue({
+      ...SETTINGS_S1G, settings: { ...SETTINGS_S1G.settings, linkDistanceMeters: 13500 },
+    });
+    mockUpdateRadioSettings.mockResolvedValue({ success: true });
+    render(<SettingsWireless />);
+    const input = await screen.findByLabelText('Link distance (meters)');
+    expect(input).toHaveValue(13500);
+    fireEvent.change(input, { target: { value: '' } });
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.change(input, { target: { value: '6000' } });
+    fireEvent.change(screen.getByDisplayValue('old-mesh'), { target: { value: 'field-mesh' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const [request] = mockUpdateRadioSettings.mock.calls[0];
+    expect(request.settings).toMatchObject({ linkDistanceMeters: 6000, meshId: 'field-mesh' });
+    expect(request.settings).not.toHaveProperty('ackTimeoutAdjust');
+    expect(request).not.toHaveProperty('linkDistanceMeters');
+  });
+
+  it.each([true, false])('refreshes a saved radio only while mounted (mounted=%s)', async (mounted) => {
+    mockListRadios.mockResolvedValue({ radios: [RADIO_S1G] });
+    mockGetRadioStatus.mockResolvedValue({ status: STATUS_S1G });
+    mockGetRadioSettings.mockResolvedValue(SETTINGS_S1G);
+    mockUpdateRadioSettings.mockResolvedValue({ success: true });
+    const { unmount } = render(<SettingsWireless />);
+    const input = await screen.findByLabelText('Link distance (meters)');
+    fireEvent.change(input, { target: { value: '6000' } });
+    vi.useFakeTimers();
+    try {
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
+      mockGetRadioSettings.mockClear();
+      if (!mounted) unmount();
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(mockGetRadioSettings).toHaveBeenCalledTimes(mounted ? 1 : 0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
