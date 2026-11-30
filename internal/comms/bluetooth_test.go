@@ -18,9 +18,12 @@ func TestBluetoothSetupCannotTransmit(t *testing.T) {
 	cfg.PttStartDelayMs = -1
 	stream := &mockStream{}
 	rt := newTestRuntime(stream)
+
 	src := &mockEventSource{ch: make(chan control.PTTEvent, 2)}
 	src.ch <- control.PTTDown
+
 	src.ch <- control.PTTUp
+
 	close(src.ch)
 	cfg.Run(context.Background(), rt, src)
 	require.Equal(t, []bool{true, false, false}, session.presses)
@@ -36,6 +39,7 @@ func TestHardwareAudioCleanupRevokesReadinessBeforeClosingStreams(t *testing.T) 
 	session := bluetooth.NewSession(true, false)
 	_, err := session.Begin()
 	require.NoError(t, err)
+
 	lease := session.Lease()
 	lease.ObserveAudioReady(true)
 	cfg := &CommsConfig{BluetoothSession: lease}
@@ -45,6 +49,7 @@ func TestHardwareAudioCleanupRevokesReadinessBeforeClosingStreams(t *testing.T) 
 	calls := 0
 	cleanup := cfg.hardwareAudioCleanup(rt, func() {
 		calls++
+
 		require.False(t, session.Snapshot().AudioReady)
 		require.False(t, port.playbackStreamInstalled(), "closed hardware must be detached first")
 	})
@@ -60,6 +65,7 @@ func TestBluetoothTransmissionRequiresExplicitActivation(t *testing.T) {
 	rt := newTestRuntime(stream)
 	cfg.beginTransmission(rt)
 	require.Zero(t, stream.txEnableCalls, "missing lifecycle must fail closed")
+
 	cfg.BluetoothSession = &fakeBluetoothSession{connected: true, active: true}
 	cfg.beginTransmission(rt)
 	require.Equal(t, 1, stream.txEnableCalls)
@@ -88,15 +94,22 @@ func TestBluetoothRuntimeRestoresPreviousComms(t *testing.T) {
 	started := make(chan *CommsConfig, 3)
 	m := &CommsManager{logger: zerolog.Nop(), buildFn: func() *CommsConfig { return NewComms(CommsConfig{ControlSource: defaultCtrlSrc}) }, startFn: func(cc *CommsConfig) startFunc {
 		started <- cc
-		return func(ctx context.Context) error { <-ctx.Done(); return nil }
+
+		return func(ctx context.Context) error {
+			<-ctx.Done()
+
+			return nil
+		}
 	}}
 	t.Cleanup(m.Disable)
 	require.NoError(t, m.Enable())
 	require.Equal(t, defaultCtrlSrc, (<-started).ControlSource)
+
 	session := bluetooth.NewSession(true, false)
 	_, err := session.Begin()
 	require.NoError(t, err)
 	require.NoError(t, m.StartBluetooth(context.Background(), bluetooth.Accessory{Path: "/org/bluez/hci0/dev_41_42_86_99_1D_61"}, session.Lease()))
+
 	cfg := <-started
 	require.Equal(t, controlSourceBS22, cfg.ControlSource)
 	require.False(t, cfg.transmissionAllowed())
@@ -115,11 +128,15 @@ func TestBluetoothSetupToneDoesNotOpenTX(t *testing.T) {
 	rt := newTestRuntime(&mockStream{})
 	events := make(chan control.PTTEvent)
 	ctx, cancel := context.WithCancel(context.Background())
+
 	done := make(chan struct{})
 	go func() { defer close(done); cfg.Run(ctx, rt, &mockEventSource{ch: events}) }()
+
 	t.Cleanup(func() { cancel(); close(events); <-done })
+
 	reply := make(chan error, 1)
 	requests <- reply
+
 	require.NoError(t, <-reply)
 	require.Equal(t, rt.BeepBufferStart, <-rt.Ports[0].PlaybackBuffer)
 	require.False(t, rt.Broadcasting.Load())
@@ -147,6 +164,7 @@ func TestBluetoothChannelSteps(t *testing.T) {
 			require.NoError(t, svc.Cfg.stepBluetoothChannel(svc.Rt, tc.step))
 			require.Equal(t, tc.want, svc.ActiveTalkGroup())
 			require.Equal(t, tc.held, svc.Rt.Broadcasting.Load())
+
 			if tc.want != tc.current {
 				for i, p := range svc.Rt.Ports {
 					require.Equal(t, i+1 == tc.want, p.SendEnabled.Load())

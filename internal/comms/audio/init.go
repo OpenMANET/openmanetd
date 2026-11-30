@@ -83,13 +83,17 @@ func (in *Init) BuildAudio(slots []PortSlot) (*BroadcastEncoder, device.AudioDev
 		playoutFrame := slot.PlayoutFrame
 
 		var speaker *bluetoothSpeaker
+
 		if strings.HasPrefix(strings.ToLower(outDev.Name), "bluealsa") {
 			var speakerErr error
+
 			speaker, speakerErr = openBluetoothSpeaker(outDev.Name)
 			if speakerErr != nil {
 				closeOpened()
+
 				return nil, zeroIn, fmt.Errorf("open Bluetooth speaker control: %w", speakerErr)
 			}
+
 			mixed := playoutFrame
 			playoutFrame = func(out []int16) {
 				mixed(out)
@@ -110,6 +114,7 @@ func (in *Init) BuildAudio(slots []PortSlot) (*BroadcastEncoder, device.AudioDev
 			if speaker != nil {
 				speaker.close()
 			}
+
 			closeOpened()
 
 			return nil, zeroIn, fmt.Errorf("open playback stream for port %d: %w", slot.Port, openErr)
@@ -153,6 +158,7 @@ func (in *Init) BuildAudio(slots []PortSlot) (*BroadcastEncoder, device.AudioDev
 			// TX tone-emergence wait so a delayed beep cannot enter the mic.
 			in.PlaybackOutputLatency = max(in.PlaybackOutputLatency, ringLatency+500*time.Millisecond+speakerSettle)
 		}
+
 		slot.SetStream(stream)
 		opened = append(opened, stream)
 		in.playbackStreams = append(in.playbackStreams, stream)
@@ -193,6 +199,7 @@ func (in *Init) OpenBroadcastStream(inDev device.AudioDeviceInfo) (*BroadcastEnc
 	if strings.HasPrefix(strings.ToLower(inDev.Name), "bluealsa") {
 		periodFrames = uint32(audiopool.FrameSize)
 	}
+
 	periods := uint32(buildCapturePeriods(in.CaptureLatencyMs, int(periodFrames)))
 
 	opener := func(onFrame func(samples []int16)) (captureStream, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -27,7 +28,7 @@ const (
 	bluezGattCharacteristicStartNotify = bluezGattCharacteristicInterface + ".StartNotify"
 	bluezGattCharacteristicWriteValue  = bluezGattCharacteristicInterface + ".WriteValue"
 	bluezAdapterConnectDeviceMethod    = bluezAdapterInterface + ".ConnectDevice"
-	bluezBearerLEInterface             = "org.bluez.Bearer.LE1"
+	bluezBearerLEInterface             = "org.bluez.Bearer.LE1" // #nosec G101 -- public BlueZ D-Bus interface name.
 	bluezBearerLEConnectMethod         = bluezBearerLEInterface + ".Connect"
 	bluezAddressTypePublic             = "public"
 	bluezAddressTypeRandom             = "random"
@@ -63,16 +64,16 @@ type bs22DeviceInfo struct {
 }
 
 type bs22BLEBinding struct {
-	Device      bs22DeviceInfo
 	ServicePath dbus.ObjectPath
 	WritePath   dbus.ObjectPath
 	NotifyPath  dbus.ObjectPath
+	Device      bs22DeviceInfo
 }
 
 type bs22HMPacket struct {
+	Payload  []byte
 	VendorID uint16
 	Command  uint16
-	Payload  []byte
 }
 
 func (p bs22HMPacket) CommandCode() uint16 {
@@ -89,29 +90,30 @@ type BS22Readiness interface {
 }
 
 type bs22EventSource struct {
+	log            zerolog.Logger
+	lastEventAt    time.Time
+	readiness      BS22Readiness
 	channelSteps   chan int
 	speakerVolumes chan int
-	readiness      BS22Readiness
-	selectedDevice dbus.ObjectPath
-
-	manageHFP      bool
-	log            zerolog.Logger
 	dial           systemBusDialer
 	listManaged    bluezManagedLister
 	startNotify    bluezCharacteristicNotifier
 	writeValue     bluezCharacteristicWriter
 	connectDevice  bluezDeviceConnector
 	xeventFactory  func(zerolog.Logger) EventSource
+	selectedDevice dbus.ObjectPath
 	rescanInterval time.Duration
 	connectRetry   time.Duration
 	dedupeMu       sync.Mutex
 	lastEvent      PTTEvent
-	lastEventAt    time.Time
+	manageHFP      bool
 }
 
 // NewBS22EventSource monitors the BS-22 BLE HM control path and falls back to
 // BlueALSA XEVENT events from the Classic HFP link.
-func NewBS22EventSource(log zerolog.Logger) EventSource {
+func NewBS22EventSource(log zerolog.Logger) EventSource { return newBS22EventSource(log) }
+
+func newBS22EventSource(log zerolog.Logger) *bs22EventSource {
 	return &bs22EventSource{
 		log:            log,
 		channelSteps:   make(chan int, 8),
@@ -135,14 +137,16 @@ func NewSelectedBS22EventSource(log zerolog.Logger, device dbus.ObjectPath, read
 		return nil, errors.New("select a Bluetooth accessory before starting comms")
 	}
 
-	source := NewBS22EventSource(log).(*bs22EventSource)
+	source := newBS22EventSource(log)
 	source.selectedDevice = device
 	source.readiness = readiness
 	source.xeventFactory = func(log zerolog.Logger) EventSource {
-		fallback := NewBlueALSAXEventSource(log).(*blueALSAXEventSource)
+		fallback := newBlueALSAXEventSource(log)
 		fallback.selectedRFCOMM = dbus.ObjectPath(strings.Replace(string(device), "/org/bluez/", "/org/bluealsa/", 1) + "/rfcomm")
+
 		return fallback
 	}
+
 	return source, nil
 }
 
@@ -150,10 +154,12 @@ func (s *bs22EventSource) findDevice(managed bluezManagedObjectMap) (bs22DeviceI
 	if s.selectedDevice == "" {
 		return findBS22Device(managed)
 	}
+
 	interfaces, ok := managed[s.selectedDevice]
 	if !ok {
 		return bs22DeviceInfo{}, false
 	}
+
 	return findBS22Device(bluezManagedObjectMap{s.selectedDevice: interfaces})
 }
 
@@ -171,6 +177,7 @@ func (s *bs22EventSource) Events(ctx context.Context) <-chan PTTEvent {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+
 		s.monitorBLE(ctx, raw)
 	}()
 
@@ -178,6 +185,7 @@ func (s *bs22EventSource) Events(ctx context.Context) <-chan PTTEvent {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+
 			s.forwardBlueALSAFallback(ctx, raw)
 		}()
 	}
@@ -189,12 +197,15 @@ func (s *bs22EventSource) Events(ctx context.Context) <-chan PTTEvent {
 
 	go func() {
 		defer close(out)
+
 		if s.speakerVolumes != nil {
 			defer close(s.speakerVolumes)
 		}
+
 		if s.channelSteps != nil {
 			defer close(s.channelSteps)
 		}
+
 		defer wg.Wait() // Closing out proves all transport workers have stopped.
 
 		for {
@@ -235,6 +246,7 @@ func (s *bs22EventSource) shouldSuppressDuplicate(ev PTTEvent) bool {
 
 	s.lastEvent = ev
 	s.lastEventAt = now
+
 	return false
 }
 
@@ -245,18 +257,22 @@ func (s *bs22EventSource) forwardBlueALSAFallback(ctx context.Context, out chan<
 	}
 
 	events := src.Events(ctx)
+
 	var volumes <-chan int
 	if volumeSource, ok := src.(SpeakerVolumeEventSource); ok {
 		volumes = volumeSource.SpeakerVolumes()
 	}
+
 	var steps <-chan int
 	if channels, ok := src.(ChannelEventSource); ok {
 		steps = channels.ChannelEvents()
 	}
+
 	defer func() {
 		for range events {
 		}
 	}() // Join on every cancellation path.
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -264,14 +280,18 @@ func (s *bs22EventSource) forwardBlueALSAFallback(ctx context.Context, out chan<
 		case gain, ok := <-volumes:
 			if !ok {
 				volumes = nil
+
 				continue
 			}
+
 			queueChannelStep(s.speakerVolumes, gain)
 		case step, ok := <-steps:
 			if !ok {
 				steps = nil
+
 				continue
 			}
+
 			queueChannelStep(s.channelSteps, step)
 		case ev, ok := <-events:
 			if !ok {
@@ -288,12 +308,14 @@ func (s *bs22EventSource) forwardBlueALSAFallback(ctx context.Context, out chan<
 func (s *bs22EventSource) monitorBLE(ctx context.Context, out chan<- PTTEvent) {
 	if s.dial == nil || s.listManaged == nil || s.startNotify == nil || s.writeValue == nil {
 		s.log.Error().Msg("BS-22 BLE: monitor is not configured")
+
 		return
 	}
 
 	conn, err := s.dial()
 	if err != nil {
 		s.log.Error().Err(err).Msg("BS-22 BLE: failed to connect to system DBus")
+
 		return
 	}
 	defer conn.Close()
@@ -305,15 +327,30 @@ func (s *bs22EventSource) monitorBLE(ctx context.Context, out chan<- PTTEvent) {
 	} {
 		if err := addDBusMatch(conn, rule); err != nil {
 			s.log.Error().Err(err).Str("rule", rule).Msg("BS-22 BLE: failed to add DBus match rule")
+
 			return
 		}
 	}
 
 	sigCh := make(chan *dbus.Signal, 32)
+
 	conn.Signal(sigCh)
 	defer conn.RemoveSignal(sigCh)
 
 	s.runBLEMonitor(ctx, conn, sigCh, out)
+}
+
+type bs22Monitor struct {
+	nextPrimeAttemptAt time.Time
+	lastConnectAttempt time.Time
+	source             *bs22EventSource
+	conn               *dbus.Conn
+	current            bs22BLEBinding
+	connectRetry       time.Duration
+	primeBackoff       time.Duration
+	haveCurrent        bool
+	primed             bool
+	held               bool
 }
 
 func (s *bs22EventSource) runBLEMonitor(ctx context.Context, conn *dbus.Conn, sigCh <-chan *dbus.Signal, out chan<- PTTEvent) {
@@ -321,6 +358,7 @@ func (s *bs22EventSource) runBLEMonitor(ctx context.Context, conn *dbus.Conn, si
 	if rescanInterval <= 0 {
 		rescanInterval = bs22BLERescanInterval
 	}
+
 	rescanTicker := time.NewTicker(rescanInterval)
 	defer rescanTicker.Stop()
 
@@ -329,168 +367,185 @@ func (s *bs22EventSource) runBLEMonitor(ctx context.Context, conn *dbus.Conn, si
 		connectRetry = bs22BLEConnectRetryInterval
 	}
 
-	var current bs22BLEBinding
-	var haveCurrent bool
-	var primed bool
-	var primeBackoff time.Duration
-	var nextPrimeAttemptAt time.Time
-	var lastConnectAttempt time.Time
-	var held bool
+	m := bs22Monitor{source: s, conn: conn, connectRetry: connectRetry}
+	defer m.clearBinding(ctx, out)
 
-	clearBinding := func() {
-		if s.readiness != nil {
-			s.readiness.ObserveButtonsReady(false)
-		}
-		if held {
-			// BlueZ cannot deliver the button release once the binding is gone.
-			sendPTTEvent(ctx, out, PTTUp)
-			held = false
-		}
-		current = bs22BLEBinding{}
-		haveCurrent = false
-		primed = false
-		primeBackoff = 0
-		nextPrimeAttemptAt = time.Time{}
-	}
-	defer clearBinding()
-
-	syncBinding := func() {
-		managed, err := s.listManaged(conn)
-		if err != nil {
-			s.log.Debug().Err(err).Msg("BS-22 BLE: failed to enumerate BlueZ managed objects")
-			clearBinding()
-			return
-		}
-
-		device, ok := s.findDevice(managed)
-		if !ok {
-			clearBinding()
-			return
-		}
-
-		binding, ok := findBS22BLEBindingForDevice(managed, device)
-		if !ok || !device.Connected {
-			clearBinding()
-			// Device1.Connected is shared by BR/EDR and LE. When a Classic
-			// connection is up but the HM GATT service is absent, still request
-			// LE explicitly; otherwise the PTT source can silently remain on the
-			// wrong bearer indefinitely.
-			if s.connectDevice != nil && time.Since(lastConnectAttempt) >= connectRetry {
-				lastConnectAttempt = time.Now()
-				if err := s.connectDevice(conn, device); err != nil && !isIgnorableBlueZConnectError(err) {
-					s.log.Debug().
-						Err(err).
-						Str("device", string(device.Path)).
-						Str("address_type", normalizeBlueZAddressType(device.AddressType)).
-						Msg("BS-22 BLE: connect request failed")
-				}
-			}
-			return
-		}
-
-		if !haveCurrent || current.NotifyPath != binding.NotifyPath {
-			clearBinding()
-			if err := s.startNotify(conn, binding.NotifyPath); err != nil && !isIgnorableBlueZNotifyError(err) {
-				s.log.Debug().Err(err).Str("path", string(binding.NotifyPath)).Msg("BS-22 BLE: StartNotify failed")
-				if s.connectDevice != nil && time.Since(lastConnectAttempt) >= connectRetry {
-					lastConnectAttempt = time.Now()
-					if connectErr := s.connectDevice(conn, device); connectErr != nil && !isIgnorableBlueZConnectError(connectErr) {
-						s.log.Debug().Err(connectErr).Str("device", string(device.Path)).Msg("BS-22 BLE: connect request after StartNotify failure failed")
-					}
-				}
-				return
-			}
-
-			current = binding
-			haveCurrent = true
-			s.log.Info().
-				Str("device", current.Device.Address).
-				Str("notify", string(current.NotifyPath)).
-				Str("write", string(current.WritePath)).
-				Msg("BS-22 BLE: monitoring HM control channel")
-		}
-
-		if primed {
-			return
-		}
-
-		now := time.Now()
-		if !nextPrimeAttemptAt.IsZero() && now.Before(nextPrimeAttemptAt) {
-			return
-		}
-
-		if err := s.primeBLE(conn, current); err != nil {
-			if isBlueZDisconnectedError(err) {
-				// Cached GATT objects can outlive LE while Classic keeps
-				// Device1.Connected true. Reconnect LE instead of backing off
-				// forever against the stale binding.
-				clearBinding()
-				if s.connectDevice != nil && time.Since(lastConnectAttempt) >= connectRetry {
-					lastConnectAttempt = time.Now()
-					if connectErr := s.connectDevice(conn, device); connectErr != nil && !isIgnorableBlueZConnectError(connectErr) {
-						s.log.Debug().Err(connectErr).Msg("BS-22 BLE: reconnect after control channel disconnect failed")
-					}
-				}
-				return
-			}
-			// Do not continuously retry priming on every rescan tick. On some
-			// stacks this can destabilize SCO/HFP negotiation. Keep passive HM
-			// notify + BlueALSA XEVENT fallback active and retry with a slow
-			// backoff.
-			primeBackoff = nextBS22PrimeBackoff(primeBackoff)
-			nextPrimeAttemptAt = now.Add(primeBackoff)
-			s.log.Warn().
-				Err(err).
-				Str("device", current.Device.Address).
-				Dur("retry_in", primeBackoff).
-				Msg("BS-22 BLE: failed to prime HM control channel; using passive HM/XEVENT fallback")
-			return
-		}
-
-		primed = true
-		if s.readiness != nil {
-			s.readiness.ObserveButtonsReady(true)
-		}
-		primeBackoff = 0
-		nextPrimeAttemptAt = time.Time{}
-		s.log.Info().Str("device", current.Device.Address).Msg("BS-22 BLE: control channel ready; preserving HFP audio")
-	}
-
-	syncBinding()
+	m.syncBinding(ctx, out)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-rescanTicker.C:
-			syncBinding()
+			m.syncBinding(ctx, out)
 		case sig, ok := <-sigCh:
 			if !ok {
 				return
 			}
 
-			if haveCurrent {
-				if data, ok := bluezCharacteristicValue(sig, current.NotifyPath); ok {
-					if ev, ok := bs22PTTEventFromBytes(data); ok {
-						if !sendPTTEvent(ctx, out, ev) {
-							return
-						}
-						held = ev == PTTDown
-					} else if pkt, ok := parseBS22HMPacket(data); ok {
-						s.log.Debug().
-							Uint16("command", pkt.CommandCode()).
-							Bool("response", pkt.IsResponse()).
-							Int("payload_len", len(pkt.Payload)).
-							Msg("BS-22 BLE: ignored HM packet")
-					}
-				}
+			if !m.handleSignal(ctx, out, sig) {
+				return
 			}
 
-			if bluezNeedsBS22Rescan(sig, current.NotifyPath) {
-				syncBinding()
+			if bluezNeedsBS22Rescan(sig, m.current.NotifyPath) {
+				m.syncBinding(ctx, out)
 			}
 		}
 	}
+}
+
+func (m *bs22Monitor) reconnect(device bs22DeviceInfo) {
+	if m.source.connectDevice == nil || time.Since(m.lastConnectAttempt) < m.connectRetry {
+		return
+	}
+
+	m.lastConnectAttempt = time.Now()
+	if err := m.source.connectDevice(m.conn, device); err != nil && !isIgnorableBlueZConnectError(err) {
+		m.source.log.Debug().Err(err).Str("device", string(device.Path)).Msg("BS-22 BLE: connect request failed")
+	}
+}
+
+func (m *bs22Monitor) clearBinding(ctx context.Context, out chan<- PTTEvent) {
+	if m.source.readiness != nil {
+		m.source.readiness.ObserveButtonsReady(false)
+	}
+
+	if m.held {
+		// BlueZ cannot deliver the button release once the binding is gone.
+		sendPTTEvent(ctx, out, PTTUp)
+
+		m.held = false
+	}
+
+	m.current = bs22BLEBinding{}
+	m.haveCurrent = false
+	m.primed = false
+	m.primeBackoff = 0
+	m.nextPrimeAttemptAt = time.Time{}
+}
+
+func (m *bs22Monitor) syncBinding(ctx context.Context, out chan<- PTTEvent) {
+	managed, err := m.source.listManaged(m.conn)
+	if err != nil {
+		m.source.log.Debug().Err(err).Msg("BS-22 BLE: failed to enumerate BlueZ managed objects")
+		m.clearBinding(ctx, out)
+
+		return
+	}
+
+	device, ok := m.source.findDevice(managed)
+	if !ok {
+		m.clearBinding(ctx, out)
+
+		return
+	}
+
+	binding, ok := findBS22BLEBindingForDevice(managed, device)
+	if !ok || !device.Connected {
+		m.clearBinding(ctx, out)
+		// Device1.Connected is shared by BR/EDR and LE. When a Classic
+		// connection is up but the HM GATT service is absent, still request
+		// LE explicitly; otherwise the PTT source can silently remain on the
+		// wrong bearer indefinitely.
+		m.reconnect(device)
+
+		return
+	}
+
+	if !m.haveCurrent || m.current.NotifyPath != binding.NotifyPath {
+		m.clearBinding(ctx, out)
+
+		if err := m.source.startNotify(m.conn, binding.NotifyPath); err != nil && !isIgnorableBlueZNotifyError(err) {
+			m.source.log.Debug().Err(err).Str("path", string(binding.NotifyPath)).Msg("BS-22 BLE: StartNotify failed")
+
+			m.reconnect(device)
+
+			return
+		}
+
+		m.current = binding
+		m.haveCurrent = true
+
+		m.source.log.Info().
+			Str("device", m.current.Device.Address).
+			Str("notify", string(m.current.NotifyPath)).
+			Str("write", string(m.current.WritePath)).
+			Msg("BS-22 BLE: monitoring HM control channel")
+	}
+
+	m.prime(ctx, out, device)
+}
+
+func (m *bs22Monitor) prime(ctx context.Context, out chan<- PTTEvent, device bs22DeviceInfo) {
+	if m.primed {
+		return
+	}
+
+	now := time.Now()
+	if !m.nextPrimeAttemptAt.IsZero() && now.Before(m.nextPrimeAttemptAt) {
+		return
+	}
+
+	if err := m.source.primeBLE(m.conn, m.current); err != nil {
+		if isBlueZDisconnectedError(err) {
+			// Cached GATT objects can outlive LE while Classic keeps
+			// Device1.Connected true. Reconnect LE instead of backing off
+			// forever against the stale binding.
+			m.clearBinding(ctx, out)
+
+			m.reconnect(device)
+
+			return
+		}
+		// Do not continuously retry priming on every rescan tick. On some
+		// stacks this can destabilize SCO/HFP negotiation. Keep passive HM
+		// notify + BlueALSA XEVENT fallback active and retry with a slow
+		// backoff.
+		m.primeBackoff = nextBS22PrimeBackoff(m.primeBackoff)
+		m.nextPrimeAttemptAt = now.Add(m.primeBackoff)
+		m.source.log.Warn().
+			Err(err).
+			Str("device", m.current.Device.Address).
+			Dur("retry_in", m.primeBackoff).
+			Msg("BS-22 BLE: failed to prime HM control channel; using passive HM/XEVENT fallback")
+
+		return
+	}
+
+	m.primed = true
+
+	if m.source.readiness != nil {
+		m.source.readiness.ObserveButtonsReady(true)
+	}
+
+	m.primeBackoff = 0
+	m.nextPrimeAttemptAt = time.Time{}
+
+	m.source.log.Info().Str("device", m.current.Device.Address).Msg("BS-22 BLE: control channel ready; preserving HFP audio")
+}
+
+func (m *bs22Monitor) handleSignal(ctx context.Context, out chan<- PTTEvent, sig *dbus.Signal) bool {
+	if !m.haveCurrent {
+		return true
+	}
+
+	if data, ok := bluezCharacteristicValue(sig, m.current.NotifyPath); ok {
+		if ev, ok := bs22PTTEventFromBytes(data); ok {
+			if !sendPTTEvent(ctx, out, ev) {
+				return false
+			}
+
+			m.held = ev == PTTDown
+		} else if pkt, ok := parseBS22HMPacket(data); ok {
+			m.source.log.Debug().
+				Uint16("command", pkt.CommandCode()).
+				Bool("response", pkt.IsResponse()).
+				Int("payload_len", len(pkt.Payload)).
+				Msg("BS-22 BLE: ignored HM packet")
+		}
+	}
+
+	return true
 }
 
 // primeBLE checks the HM control channel without changing the audio route.
@@ -506,12 +561,14 @@ func listBlueZManagedObjects(conn *dbus.Conn) (bluezManagedObjectMap, error) {
 	}
 
 	var managed bluezManagedObjectMap
+
 	call := boundedBlueZCall(conn, bluezRootPath, bluezManagedObjectsMethod)
 	if call.Err != nil {
 		return nil, call.Err
 	}
+
 	if err := call.Store(&managed); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list BlueZ managed objects: %w", err)
 	}
 
 	return managed, nil
@@ -531,6 +588,7 @@ func writeBlueZCharacteristicValue(conn *dbus.Conn, path dbus.ObjectPath, data [
 	}
 
 	options := map[string]dbus.Variant{}
+
 	return boundedBlueZCall(conn, path, bluezGattCharacteristicWriteValue, data, options).Err
 }
 
@@ -643,6 +701,7 @@ func findBS22Device(managed bluezManagedObjectMap) (bs22DeviceInfo, bool) {
 
 func findBS22BLEBindingForDevice(managed bluezManagedObjectMap, device bs22DeviceInfo) (bs22BLEBinding, bool) {
 	var servicePath dbus.ObjectPath
+
 	servicePaths := make([]dbus.ObjectPath, 0)
 
 	for path, ifaces := range managed {
@@ -671,9 +730,13 @@ func findBS22BLEBindingForDevice(managed bluezManagedObjectMap, device bs22Devic
 	})
 	servicePath = servicePaths[0]
 
-	var writePath dbus.ObjectPath
-	var notifyPath dbus.ObjectPath
+	var (
+		writePath  dbus.ObjectPath
+		notifyPath dbus.ObjectPath
+	)
+
 	charPaths := make([]dbus.ObjectPath, 0)
+
 	for path, ifaces := range managed {
 		props, ok := ifaces[bluezGattCharacteristicInterface]
 		if !ok {
@@ -770,6 +833,7 @@ func bs22HMCommandBytes(vendorID, command uint16, payload ...byte) []byte {
 	binary.BigEndian.PutUint16(packet[0:2], vendorID)
 	binary.BigEndian.PutUint16(packet[2:4], command)
 	copy(packet[4:], payload)
+
 	return packet
 }
 
@@ -848,6 +912,7 @@ func isIgnorableBlueZNotifyError(err error) bool {
 	}
 
 	msg := strings.ToLower(err.Error())
+
 	return strings.Contains(msg, "in progress") || strings.Contains(msg, "already notifying")
 }
 
@@ -862,6 +927,7 @@ func isIgnorableBlueZConnectError(err error) bool {
 	}
 
 	msg := strings.ToLower(err.Error())
+
 	return strings.Contains(msg, "already connected") || strings.Contains(msg, "in progress") || strings.Contains(msg, "already exists")
 }
 
@@ -876,6 +942,7 @@ func isBlueZUnsupportedMethodError(err error) bool {
 	}
 
 	msg := strings.ToLower(err.Error())
+
 	return strings.Contains(msg, "unknown method") || strings.Contains(msg, "unknown interface") ||
 		strings.Contains(msg, "doesn't exist") || strings.Contains(msg, "not supported")
 }
@@ -889,10 +956,12 @@ func blueZErrorName(err error) string {
 	if errors.As(err, &dbusErr) {
 		return dbusErr.Name
 	}
+
 	var dbusErrPtr *dbus.Error
 	if errors.As(err, &dbusErrPtr) && dbusErrPtr != nil {
 		return dbusErrPtr.Name
 	}
+
 	return ""
 }
 
@@ -915,6 +984,7 @@ func variantString(props map[string]dbus.Variant, key string) string {
 	}
 
 	value, _ := v.Value().(string)
+
 	return value
 }
 
@@ -929,6 +999,7 @@ func variantBool(props map[string]dbus.Variant, key string) bool {
 	}
 
 	value, _ := v.Value().(bool)
+
 	return value
 }
 
@@ -943,6 +1014,7 @@ func variantObjectPath(props map[string]dbus.Variant, key string) dbus.ObjectPat
 	}
 
 	value, _ := v.Value().(dbus.ObjectPath)
+
 	return value
 }
 
@@ -957,6 +1029,7 @@ func variantStringSlice(props map[string]dbus.Variant, key string) []string {
 	}
 
 	value, _ := v.Value().([]string)
+
 	return value
 }
 
@@ -973,6 +1046,7 @@ func containsFold(s, substr string) bool {
 func boundedBlueZCall(conn *dbus.Conn, path dbus.ObjectPath, method string, args ...interface{}) *dbus.Call {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+
 	return conn.Object(bluezService, path).CallWithContext(ctx, method, 0, args...)
 }
 
@@ -980,6 +1054,7 @@ func isBlueZDisconnectedError(err error) bool {
 	if err == nil {
 		return false
 	}
+
 	if blueZErrorName(err) == "org.bluez.Error.NotConnected" {
 		return true
 	}

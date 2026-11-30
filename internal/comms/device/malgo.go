@@ -120,6 +120,7 @@ func resolveDirectBlueALSA(spec string, wantInput bool) (AudioDeviceInfo, bool, 
 	}
 
 	info, err := newRawALSAAudioDeviceInfo(spec, wantInput)
+
 	return info, true, err
 }
 
@@ -162,6 +163,7 @@ func deviceIDFromALSAName(name string) (malgo.DeviceID, error) {
 	if name == "" {
 		return malgo.DeviceID{}, errors.New("empty ALSA device name")
 	}
+
 	if len(name) >= 256 {
 		return malgo.DeviceID{}, fmt.Errorf("ALSA device name too long: %d", len(name))
 	}
@@ -169,11 +171,13 @@ func deviceIDFromALSAName(name string) (malgo.DeviceID, error) {
 	var id malgo.DeviceID
 	copy(id[:], name)
 	id[len(name)] = 0
+
 	return id, nil
 }
 
 func isLikelySCODeviceName(name string) bool {
 	n := strings.ToLower(name)
+
 	return strings.Contains(n, "sco") || strings.Contains(n, "hfp") || strings.Contains(n, "hsp") || strings.Contains(n, "handsfree")
 }
 
@@ -188,8 +192,10 @@ func listDeviceNames(devs []malgo.DeviceInfo) string {
 		if name == "" {
 			name = fmt.Sprintf("<unnamed-%d>", i)
 		}
+
 		names = append(names, name)
 	}
+
 	return strings.Join(names, ", ")
 }
 

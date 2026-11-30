@@ -308,9 +308,8 @@ func Start(staticFS fs.FS) {
 		interfaceProvider.WifiInterfaces = wifiProvider.Interfaces
 	}
 
-	if bluetoothManager != nil {
-		apiServer.BluetoothManager = bluetoothManager
-	}
+	apiServer.BluetoothManager = bluetoothManager
+
 	api := server.NewAPIServer(apiServer)
 
 	log.Info().Msg("OpenMANETd API Server starting on port 8087")

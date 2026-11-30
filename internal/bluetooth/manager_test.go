@@ -16,32 +16,40 @@ func TestManagerOffWaitsForDiscoveryCleanup(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)
 	require.NoError(t, m.Begin(ctx, "/org/bluez/hci0"))
+
 	scanDone := make(chan error, 1)
 	go func() { scanDone <- m.Discover(ctx, time.Minute) }()
 	// Always release the fake cleanup, including on failed assertions.
 	t.Cleanup(func() {
 		cancel()
+
 		select {
 		case <-f.cleanup:
 		default:
 			close(f.cleanup)
 		}
+
 		<-scanDone
 	})
+
 	select {
 	case <-f.started:
 	case <-ctx.Done():
 		t.Fatal("scan never started")
 	}
+
 	offDone := make(chan error, 1)
 	go func() { offDone <- m.Off(ctx) }()
+
 	t.Cleanup(func() {
 		cancel()
+
 		select {
 		case <-f.cleanup:
 		default:
 			close(f.cleanup)
 		}
+
 		<-offDone
 	})
 	// A blocked scan cannot permit premature power-off, regardless of scheduling.
@@ -50,6 +58,7 @@ func TestManagerOffWaitsForDiscoveryCleanup(t *testing.T) {
 	// Preserve results for Cleanup to join even on assertion failure.
 	err := <-offDone
 	offDone <- err
+
 	require.NoError(t, err)
 	require.Equal(t, []string{"off:/org/bluez/hci0", "on:/org/bluez/hci0", "scan", "scan-cleaned", "off:/org/bluez/hci0"}, f.Calls())
 	require.False(t, m.State().Enabled)
@@ -83,6 +92,7 @@ func TestManagerConnectActivateAndOff(t *testing.T) {
 	ctx := context.Background()
 	require.NoError(t, m.Begin(ctx, "/org/bluez/hci0"))
 	require.NoError(t, m.Connect(ctx, "/org/bluez/hci0/dev_41_42_86_99_1D_61"))
+
 	lease := runtime.Lease()
 	require.True(t, lease.ConnectionAllowed())
 	require.False(t, lease.CanTransmit())
@@ -108,6 +118,7 @@ func TestTemporaryPairingCannotStartRuntime(t *testing.T) {
 	require.Error(t, m.Connect(ctx, "/org/bluez/hci0/dev_A"))
 	require.Contains(t, f.Calls(), "pair", "temporary pairing must not skip persistent bonding")
 	require.NotContains(t, f.Calls(), "runtime-start")
+
 	status, err := m.Status(ctx)
 	require.NoError(t, err)
 	require.Empty(t, status.Settings.DeviceAddress)

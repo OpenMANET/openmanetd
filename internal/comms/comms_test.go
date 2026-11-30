@@ -481,9 +481,11 @@ func TestApplyDefaults_BS22SelectsSCOAudio(t *testing.T) {
 	if cfg.BluetoothAudioDeviceHint != bs22SCODeviceSpec {
 		t.Fatalf("BluetoothAudioDeviceHint = %q, want %q", cfg.BluetoothAudioDeviceHint, bs22SCODeviceSpec)
 	}
+
 	if cfg.BluetoothInputDevice != bs22SCODeviceSpec {
 		t.Fatalf("BluetoothInputDevice = %q, want %q", cfg.BluetoothInputDevice, bs22SCODeviceSpec)
 	}
+
 	if cfg.BluetoothOutputDevice != bs22SCODeviceSpec {
 		t.Fatalf("BluetoothOutputDevice = %q, want %q", cfg.BluetoothOutputDevice, bs22SCODeviceSpec)
 	}

@@ -22,6 +22,7 @@ var ErrBluetoothDisabled = errors.New("start Bluetooth setup before enabling Blu
 
 func (cfg *CommsConfig) usesBluetooth() bool {
 	source := normalizeControlSource(cfg.ControlSource)
+
 	return source == controlSourceBS22 || source == controlSourceBlueALSAXEvent || cfg.EnableBluetoothPtt
 }
 
@@ -39,6 +40,7 @@ func (cfg *CommsConfig) stopTransmissionQuietly(rt *CommsRuntime) {
 	if !rt.Broadcasting.Swap(false) {
 		return
 	}
+
 	if bs := rt.Broadcast(); bs != nil {
 		bs.SetTxEnabled(false)
 	}
@@ -49,12 +51,14 @@ func (cfg *CommsConfig) stopTransmissionQuietly(rt *CommsRuntime) {
 func (cfg *CommsConfig) selectedBluetoothAudioSpec() (string, error) {
 	_, suffix, ok := strings.Cut(cfg.BluetoothDevicePath, "/dev_")
 	if !ok {
-		return "", errors.New("Bluetooth accessory is not selected")
+		return "", errors.New("bluetooth accessory is not selected")
 	}
+
 	mac, err := net.ParseMAC(strings.ReplaceAll(suffix, "_", ":"))
 	if err != nil || len(mac) != 6 {
 		return "", errors.New("invalid Bluetooth accessory address")
 	}
+
 	return "bluealsa:DEV=" + strings.ToUpper(mac.String()) + ",PROFILE=sco", nil
 }
 
@@ -64,24 +68,31 @@ func (cfg *CommsConfig) stepBluetoothChannel(rt *CommsRuntime, step int) error {
 	if !cfg.usesBluetooth() || !cfg.transmissionAllowed() || rt.Broadcasting.Load() {
 		return nil
 	}
+
 	if step != 1 && step != -1 {
 		return nil
 	}
+
 	if len(rt.Ports) == 0 {
 		return nil
 	}
+
 	current := int(rt.ActiveChannel.Load())
 	index := -1
+
 	for i, pc := range rt.Ports {
 		channel, err := config.TalkGroupChannel(pc.cfg.Port)
 		if err != nil {
 			return err
 		}
+
 		if channel == current {
 			index = i
+
 			break
 		}
 	}
+
 	if index < 0 {
 		if step > 0 {
 			index = len(rt.Ports) - 1
@@ -89,11 +100,14 @@ func (cfg *CommsConfig) stepBluetoothChannel(rt *CommsRuntime, step int) error {
 			index = 0
 		}
 	}
+
 	next := (index + step + len(rt.Ports)) % len(rt.Ports)
+
 	channel, err := config.TalkGroupChannel(rt.Ports[next].cfg.Port)
 	if err != nil {
 		return err
 	}
+
 	svc := Service{Cfg: cfg, Rt: rt}
 	// Source 0 is the API's unspecified source; do not mislabel as RPC/GPIO.
 	return svc.SelectTalkGroup(channel, 0)

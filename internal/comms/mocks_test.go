@@ -411,16 +411,19 @@ type fakeBluetoothSession struct {
 func (f *fakeBluetoothSession) ConnectionAllowed() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	return f.connected
 }
 func (f *fakeBluetoothSession) CanTransmit() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	return f.connected && f.active
 }
 func (f *fakeBluetoothSession) ObservePTT(pressed bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	f.presses = append(f.presses, pressed)
 }
 

@@ -326,31 +326,7 @@ func (cfg *CommsConfig) applyDefaults() {
 
 	cfg.ControlSource = normalizeControlSource(cfg.ControlSource)
 
-	// BS-22 HM uses Bluetooth SCO. In the combined BS-22 mode, resolve the
-	// audio path to BlueALSA SCO by default.
-	if cfg.ControlSource == controlSourceBS22 {
-		spec := bs22SCODeviceSpec
-		if selected, err := cfg.selectedBluetoothAudioSpec(); err == nil {
-			spec = selected
-		}
-		cfg.BluetoothAudioDeviceHint = spec
-		cfg.BluetoothInputDevice = spec
-		cfg.BluetoothOutputDevice = spec
-	}
-
-	// XEVENT-only mode accepts explicit BlueALSA ALSA device specs. If none
-	// are supplied, use the logical SCO alias for both directions.
-	if cfg.ControlSource == controlSourceBlueALSAXEvent {
-		if cfg.BluetoothAudioDeviceHint == "" {
-			cfg.BluetoothAudioDeviceHint = bs22SCODeviceSpec
-		}
-		if cfg.BluetoothInputDevice == "" {
-			cfg.BluetoothInputDevice = cfg.BluetoothAudioDeviceHint
-		}
-		if cfg.BluetoothOutputDevice == "" {
-			cfg.BluetoothOutputDevice = cfg.BluetoothAudioDeviceHint
-		}
-	}
+	cfg.applyBluetoothAudioDefaults()
 
 	// Apply ROIP-specific defaults after ControlSource is normalised.
 	if cfg.ControlSource == controlSourceROIP {
@@ -372,16 +348,6 @@ func (cfg *CommsConfig) applyDefaults() {
 	if cfg.RtpID == "" {
 		if hostname, err := os.Hostname(); err == nil && hostname != "" {
 			cfg.RtpID = hostname
-		}
-	}
-
-	if cfg.BluetoothAudioDeviceHint != "" {
-		if cfg.BluetoothInputDevice == "" {
-			cfg.BluetoothInputDevice = cfg.BluetoothAudioDeviceHint
-		}
-
-		if cfg.BluetoothOutputDevice == "" {
-			cfg.BluetoothOutputDevice = cfg.BluetoothAudioDeviceHint
 		}
 	}
 
@@ -412,4 +378,45 @@ func (cfg *CommsConfig) linkSettings() linkwatch.Settings {
 	}
 
 	return s
+}
+
+func (cfg *CommsConfig) applyBluetoothAudioDefaults() {
+	// BS-22 HM uses Bluetooth SCO. In the combined BS-22 mode, resolve the
+	// audio path to BlueALSA SCO by default.
+	if cfg.ControlSource == controlSourceBS22 {
+		spec := bs22SCODeviceSpec
+		if selected, err := cfg.selectedBluetoothAudioSpec(); err == nil {
+			spec = selected
+		}
+
+		cfg.BluetoothAudioDeviceHint = spec
+		cfg.BluetoothInputDevice = spec
+		cfg.BluetoothOutputDevice = spec
+	}
+
+	// XEVENT-only mode accepts explicit BlueALSA ALSA device specs. If none
+	// are supplied, use the logical SCO alias for both directions.
+	if cfg.ControlSource == controlSourceBlueALSAXEvent {
+		if cfg.BluetoothAudioDeviceHint == "" {
+			cfg.BluetoothAudioDeviceHint = bs22SCODeviceSpec
+		}
+
+		if cfg.BluetoothInputDevice == "" {
+			cfg.BluetoothInputDevice = cfg.BluetoothAudioDeviceHint
+		}
+
+		if cfg.BluetoothOutputDevice == "" {
+			cfg.BluetoothOutputDevice = cfg.BluetoothAudioDeviceHint
+		}
+	}
+
+	if cfg.BluetoothAudioDeviceHint != "" {
+		if cfg.BluetoothInputDevice == "" {
+			cfg.BluetoothInputDevice = cfg.BluetoothAudioDeviceHint
+		}
+
+		if cfg.BluetoothOutputDevice == "" {
+			cfg.BluetoothOutputDevice = cfg.BluetoothAudioDeviceHint
+		}
+	}
 }

@@ -25,19 +25,26 @@ func TestBlueALSAReleasesPTTWhenRFCOMMCloses(t *testing.T) {
 				},
 			}
 			events := make(chan PTTEvent, 4)
+
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
+
 				source.monitorRFCOMM(ctx, monitorCtx, nil, "/org/bluealsa/test", events)
 			}()
+
 			t.Cleanup(func() {
 				stopMonitor()
 				cancel()
+
 				_ = writer.Close()
+
 				<-done
 			})
+
 			expect := func(want PTTEvent) {
 				t.Helper()
+
 				select {
 				case event := <-events:
 					require.Equal(t, want, event)
@@ -49,6 +56,7 @@ func TestBlueALSAReleasesPTTWhenRFCOMMCloses(t *testing.T) {
 			_, err := io.WriteString(writer, "+XEVENT: PTT_DOWN\r\n")
 			require.NoError(t, err)
 			expect(PTTDown)
+
 			switch reason {
 			case "interface removed":
 				stopMonitor()
@@ -60,9 +68,11 @@ func TestBlueALSAReleasesPTTWhenRFCOMMCloses(t *testing.T) {
 			default:
 				require.NoError(t, writer.Close())
 			}
+
 			if reason != "normal release" {
 				expect(PTTUp)
 			}
+
 			<-done
 			require.Empty(t, events)
 		})
@@ -90,6 +100,7 @@ func TestBlueALSACommandReplies(t *testing.T) {
 
 func TestBlueALSAConsumerRepliesWithoutChangingPTT(t *testing.T) {
 	var replies bytes.Buffer
+
 	stream := struct {
 		io.Reader
 		io.Writer
@@ -122,11 +133,13 @@ func TestBlueALSAChannelCommandsAreNotPTT(t *testing.T) {
 
 func TestBlueALSAChannelQueueDoesNotBlockPTT(t *testing.T) {
 	s := NewBlueALSAXEventSource(zerolog.Nop()).(*blueALSAXEventSource)
+
 	ptt := make(chan PTTEvent, 4)
 	for range 20 {
 		require.True(t, s.emitEventName(context.Background(), ptt, "NEXT_CH"))
 		require.True(t, s.emitEventName(context.Background(), ptt, "PREV_CH"))
 	}
+
 	require.True(t, s.emitEventName(context.Background(), ptt, "PTT_DOWN"))
 	require.Equal(t, PTTDown, <-ptt)
 }
