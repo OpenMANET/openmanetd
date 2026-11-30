@@ -244,7 +244,13 @@ func mediaRequest(ctx context.Context, method, path string, body []byte) ([]byte
 }
 
 func (*VideoService) GetVideoStatus(ctx context.Context, _ *emptypb.Empty) (*pb.GetVideoStatusResponse, error) {
-	data, _, err := mediaRequest(ctx, http.MethodGet, "/v3/srtconns/list", nil)
+	return readVideoStatus(ctx, mediaRequest, "/var/run/mediamtx-srt-push.json", "/var/run/openmanet-videorate.json")
+}
+
+type videoRequest func(context.Context, string, string, []byte) ([]byte, int, error)
+
+func readVideoStatus(ctx context.Context, request videoRequest, pushFile, adaptiveFile string) (*pb.GetVideoStatusResponse, error) {
+	data, _, err := request(ctx, http.MethodGet, "/v3/srtconns/list", nil)
 
 	var list struct{ Items []json.RawMessage }
 	if err != nil || json.Unmarshal(data, &list) != nil {
@@ -263,7 +269,7 @@ func (*VideoService) GetVideoStatus(ctx context.Context, _ *emptypb.Empty) (*pb.
 		response.Connections = append(response.Connections, conn)
 	}
 
-	if data, err := os.ReadFile("/var/run/mediamtx-srt-push.json"); err == nil {
+	if data, err := os.ReadFile(pushFile); err == nil {
 		var stamp struct{ Updated int64 }
 
 		push := new(pb.Connection)
@@ -272,7 +278,7 @@ func (*VideoService) GetVideoStatus(ctx context.Context, _ *emptypb.Empty) (*pb.
 		}
 	}
 
-	if data, err := os.ReadFile("/var/run/openmanet-videorate.json"); err == nil {
+	if data, err := os.ReadFile(adaptiveFile); err == nil {
 		var stamp struct{ T float64 }
 
 		adaptive := new(pb.AdaptiveStatus)
@@ -298,7 +304,7 @@ func (s *VideoService) ExecuteVideoTransfer(ctx context.Context, op *pb.ExecuteV
 
 	var err error
 	if op.Action == "open" {
-		err = openVideoTransfer(ctx, op, name, receipt, base)
+		err = openVideoTransfer(ctx, op, name, receipt, base, mediaRequest)
 	} else {
 		err = closeVideoTransfer(ctx, name, receipt, base, mediaRequest)
 	}
@@ -310,7 +316,7 @@ func (s *VideoService) ExecuteVideoTransfer(ctx context.Context, op *pb.ExecuteV
 	return &pb.ExecuteVideoTransferResponse{Path: name}, nil
 }
 
-func openVideoTransfer(ctx context.Context, op *pb.ExecuteVideoTransferRequest, name, receipt, base string) error {
+func openVideoTransfer(ctx context.Context, op *pb.ExecuteVideoTransferRequest, name, receipt, base string, request videoRequest) error {
 	path := map[string]any{"source": "publisher", "overridePublisher": false}
 
 	if op.Kind == "relay" {
@@ -323,13 +329,13 @@ func openVideoTransfer(ctx context.Context, op *pb.ExecuteVideoTransferRequest, 
 	}
 
 	body, _ := json.Marshal(path)
-	if _, _, err := mediaRequest(ctx, "POST", base+"add/"+name, body); err != nil {
+	if _, _, err := request(ctx, "POST", base+"add/"+name, body); err != nil {
 		return connect.NewError(connect.CodeFailedPrecondition, errors.New("could not open the transfer. Check whether the path already exists"))
 	}
 
-	conf, _, err := mediaRequest(ctx, "GET", base+"get/"+name, nil)
+	conf, _, err := request(ctx, "GET", base+"get/"+name, nil)
 	if err != nil || os.WriteFile(receipt, []byte(fmt.Sprintf("%x", sha256.Sum256(conf))), 0600) != nil {
-		_, _, _ = mediaRequest(context.WithoutCancel(ctx), "DELETE", base+"delete/"+name, nil)
+		_, _, _ = request(context.WithoutCancel(ctx), "DELETE", base+"delete/"+name, nil)
 
 		return connect.NewError(connect.CodeInternal, errors.New("could not record transfer ownership"))
 	}
@@ -348,7 +354,7 @@ func missingVideoPath(code int, body []byte) bool {
 	return code == http.StatusInternalServerError && json.Unmarshal(body, &response) == nil && response.Error == "path configuration not found"
 }
 
-func closeVideoTransfer(ctx context.Context, name, receipt, base string, request func(context.Context, string, string, []byte) ([]byte, int, error)) error {
+func closeVideoTransfer(ctx context.Context, name, receipt, base string, request videoRequest) error {
 	stamp, err := os.ReadFile(receipt)
 	if err != nil {
 		return connect.NewError(connect.CodeFailedPrecondition, errors.New("this UI has no open transfer at this path"))

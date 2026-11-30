@@ -2,10 +2,14 @@ package handlers
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/digineo/go-uci/v2"
@@ -102,6 +106,174 @@ func TestCloseAfterMediaMTXRestart(t *testing.T) {
 			} else {
 				require.Error(t, err)
 				require.FileExists(t, receipt)
+			}
+		})
+	}
+}
+
+func TestCloseTransferChecksOwnershipBeforeDeleting(t *testing.T) {
+	const config = `{"source":"publisher"}`
+	for _, tc := range []struct {
+		name        string
+		receipt     string
+		deleteFails bool
+		want        connect.Code
+		calls       []string
+	}{
+		{"no receipt", "", false, connect.CodeFailedPrecondition, nil},
+		{"replaced path", "different", false, connect.CodeFailedPrecondition, []string{"GET"}},
+		{"delete fails", fmt.Sprintf("%x", sha256.Sum256([]byte(config))), true, connect.CodeUnavailable, []string{"GET", "DELETE"}},
+		{"owned path", fmt.Sprintf("%x", sha256.Sum256([]byte(config))), false, 0, []string{"GET", "DELETE"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			receipt := filepath.Join(t.TempDir(), "receipt")
+			if tc.receipt != "" {
+				require.NoError(t, os.WriteFile(receipt, []byte(tc.receipt), 0600))
+			}
+
+			var calls []string
+
+			request := func(_ context.Context, method, path string, _ []byte) ([]byte, int, error) {
+				calls = append(calls, method)
+				if method == "GET" {
+					require.Equal(t, "/get/srt-ingest", path)
+
+					return []byte(config), 200, nil
+				}
+
+				require.Equal(t, "/delete/srt-ingest", path)
+
+				if tc.deleteFails {
+					return nil, 503, errors.New("service unavailable")
+				}
+
+				return nil, 200, nil
+			}
+			err := closeVideoTransfer(t.Context(), "srt-ingest", receipt, "/", request)
+			require.Equal(t, tc.calls, calls)
+
+			if tc.want == 0 {
+				require.NoError(t, err)
+				require.NoFileExists(t, receipt)
+
+				return
+			}
+
+			require.Equal(t, tc.want, connect.CodeOf(err))
+
+			if tc.receipt != "" {
+				data, err := os.ReadFile(receipt)
+				require.NoError(t, err)
+				require.Equal(t, tc.receipt, string(data))
+			}
+		})
+	}
+}
+
+func TestSaveVideoReloadFailurePreservesCommittedSettings(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, videoConfig), []byte("config video 'playback'\n"), 0600))
+
+	opts := &pb.VideoOptions{Transport: "srt", Latency: 120, HardwareAcceleration: true, Resolution: "1080p"}
+	_, err := new(VideoService).saveSettings(t.Context(), opts, dir, "/bin/false")
+	require.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
+	require.ErrorContains(t, err, "settings saved")
+
+	tree := uci.NewTree(dir)
+	require.Equal(t, "1080p", option(tree, videoConfig, "playback", "resolution", ""))
+	require.Equal(t, "120", option(tree, videoConfig, "playback", "srt_latency_ms", ""))
+}
+
+func TestOpenVideoTransferRollsBackAnUnrecordedRelay(t *testing.T) {
+	dir := t.TempDir()
+	receipt := filepath.Join(dir, "missing", "receipt")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var calls []string
+
+	request := func(ctx context.Context, method, path string, body []byte) ([]byte, int, error) {
+		calls = append(calls, method+" "+path)
+		switch method {
+		case "POST":
+			require.JSONEq(t, `{"source":"srt://radio:8890?latency=120","sourceOnDemand":true}`, string(body))
+		case "GET":
+			cancel()
+
+			return []byte(`{"sourceOnDemand":true}`), 200, nil
+		case "DELETE":
+			require.NoError(t, ctx.Err(), "cleanup must finish even if the client has left")
+		}
+
+		return nil, 200, nil
+	}
+	op := &pb.ExecuteVideoTransferRequest{Kind: "relay", Source: "srt://radio:8890?latency=120000"}
+	err := openVideoTransfer(ctx, op, "srt-relay", receipt, "/", request)
+	require.Equal(t, connect.CodeInternal, connect.CodeOf(err))
+	require.Equal(t, []string{"POST /add/srt-relay", "GET /get/srt-relay", "DELETE /delete/srt-relay"}, calls)
+	require.NoFileExists(t, receipt)
+}
+
+func TestOpenVideoIngestRecordsOwnership(t *testing.T) {
+	receipt := filepath.Join(t.TempDir(), "receipt")
+
+	const config = `{"source":"publisher","overridePublisher":false}`
+
+	request := func(_ context.Context, method, path string, body []byte) ([]byte, int, error) {
+		if method == "POST" {
+			require.Equal(t, "/add/srt-ingest", path)
+			require.JSONEq(t, config, string(body))
+
+			return nil, 200, nil
+		}
+
+		require.Equal(t, "GET", method)
+		require.Equal(t, "/get/srt-ingest", path)
+
+		return []byte(config), 200, nil
+	}
+	err := openVideoTransfer(t.Context(), &pb.ExecuteVideoTransferRequest{Kind: "ingest"}, "srt-ingest", receipt, "/", request)
+	require.NoError(t, err)
+	data, err := os.ReadFile(receipt)
+	require.NoError(t, err)
+	require.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(config))), string(data))
+}
+
+func TestVideoStatusReportsOnlyFreshTelemetry(t *testing.T) {
+	dir := t.TempDir()
+	push, adaptive := filepath.Join(dir, "push"), filepath.Join(dir, "adaptive")
+	request := func(_ context.Context, method, path string, _ []byte) ([]byte, int, error) {
+		require.Equal(t, "GET", method)
+		require.Equal(t, "/v3/srtconns/list", path)
+
+		return []byte(`{"items":[{"id":"viewer","path":"camera","extraFromMediaMTX":42}]}`), 200, nil
+	}
+
+	for _, tc := range []struct {
+		name  string
+		age   time.Duration
+		fresh bool
+	}{{"recent", 0, true}, {"expired", time.Minute, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			stamp := time.Now().Add(-tc.age).Unix()
+			for file, fields := range map[string]map[string]any{push: {"updated": stamp, "state": "Sending"}, adaptive: {"t": stamp, "kbps": 450}} {
+				data, err := json.Marshal(fields)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(file, data, 0600))
+			}
+
+			status, err := readVideoStatus(t.Context(), request, push, adaptive)
+			require.NoError(t, err)
+			require.Len(t, status.Connections, 1)
+			require.Equal(t, "viewer", status.Connections[0].Id)
+
+			if tc.fresh {
+				require.Equal(t, "Sending", status.GetPush().GetState())
+				require.EqualValues(t, 450, status.GetAdaptive().GetKbps())
+			} else {
+				require.Nil(t, status.Push)
+				require.Nil(t, status.Adaptive)
 			}
 		})
 	}
