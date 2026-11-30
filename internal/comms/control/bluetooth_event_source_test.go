@@ -169,3 +169,71 @@ func TestBluetoothStartupGainIsNotAUserAdjustment(t *testing.T) {
 	require.Equal(t, 7, <-s.SpeakerVolumes())
 	require.Empty(t, ptt)
 }
+
+func TestRFCOMMWatchReleasesSelectedHeadsetOnRemoval(t *testing.T) {
+	const (
+		selected dbus.ObjectPath = "/org/bluealsa/hci0/dev_A/rfcomm"
+		other    dbus.ObjectPath = "/org/bluealsa/hci0/dev_B/rfcomm"
+	)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	r, w := io.Pipe()
+	opened := make(chan dbus.ObjectPath, 4)
+	source := &blueALSAXEventSource{
+		log: zerolog.Nop(), selectedRFCOMM: selected,
+		listRFCOMM: func(*dbus.Conn) ([]dbus.ObjectPath, error) { return []dbus.ObjectPath{other, selected}, nil },
+		openRFCOMM: func(_ context.Context, _ *dbus.Conn, path dbus.ObjectPath) (io.ReadCloser, error) {
+			opened <- path
+
+			return r, nil
+		},
+	}
+	events := make(chan PTTEvent, 4)
+	signals := make(chan *dbus.Signal, 4)
+	ticks := make(chan time.Time, 1)
+
+	done := make(chan struct{})
+	go func() { defer close(done); source.watchRFCOMM(ctx, nil, events, signals, ticks) }()
+
+	defer func() { cancel(); _ = w.Close(); <-done }()
+
+	select {
+	case path := <-opened:
+		require.Equal(t, selected, path)
+	case <-ctx.Done():
+		t.Fatal("selected headset did not open")
+	}
+
+	signals <- &dbus.Signal{Name: bluealsaInterfacesAddedSignal, Body: []interface{}{selected, map[string]map[string]dbus.Variant{bluealsaRFCOMMInterface: {}}}}
+
+	_, err := io.WriteString(w, "+XEVENT: PTT_DOWN\r\n")
+	require.NoError(t, err)
+
+	select {
+	case ev := <-events:
+		require.Equal(t, PTTDown, ev)
+	case <-ctx.Done():
+		t.Fatal("missing press")
+	}
+
+	signals <- &dbus.Signal{Name: bluealsaInterfacesRemovedSignal, Body: []interface{}{selected, []string{bluealsaRFCOMMInterface}}}
+
+	select {
+	case ev := <-events:
+		require.Equal(t, PTTUp, ev)
+	case <-ctx.Done():
+		t.Fatal("removing a held headset did not release PTT")
+	}
+
+	close(signals)
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("workers did not stop")
+	}
+
+	require.Empty(t, opened, "duplicate notifications and unrelated devices must not open another reader")
+}
