@@ -2,6 +2,7 @@
 // Settings.test.jsx — Tests for device settings page
 // =============================================================================
 
+import { ControlSource } from '../../gen/openmanet/comms/v1/config_pb.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 
@@ -326,6 +327,22 @@ describe('TestSettingsRawYaml', () => {
 describe('TestSettingsControlSource', () => {
   beforeEach(() => mockFetchSuccess());
 
+
+  it.each([
+    [ControlSource.BS22, 'BTECH BS-22 (native Bluetooth)', ControlSource.BLUEALSA_XEVENT, 'BlueALSA XEVENT (Bluetooth audio)'],
+    [ControlSource.BLUEALSA_XEVENT, 'BlueALSA XEVENT (Bluetooth audio)', ControlSource.BS22, 'BTECH BS-22 (native Bluetooth)'],
+  ])('loads and saves Bluetooth control sources (%s to %s)', async (original, label, next, nextLabel) => {
+    mockGetCommsConfig.mockResolvedValue({ commsEnabled: true, controlSource: original });
+    render(<SettingsPage />);
+    const trigger = await screen.findByRole('button', { name: 'Control Source' });
+    expect(trigger).toHaveTextContent(label);
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('option', { name: nextLabel }));
+    fireEvent.click(screen.getByText('Save Configuration'));
+    await waitFor(() => expect(mockUpdateCommsConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ enableComms: true, controlSource: next }),
+    ));
+  });
 
   it('changes control source dropdown', async () => {
     render(<SettingsPage />);
