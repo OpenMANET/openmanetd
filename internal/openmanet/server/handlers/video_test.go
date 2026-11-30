@@ -1,0 +1,294 @@
+package handlers
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"github.com/digineo/go-uci/v2"
+	pb "github.com/openmanet/openmanetd/internal/api/openmanet/video/v1"
+	"github.com/openmanet/openmanetd/internal/camera"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
+)
+
+func TestSRTCallerURL(t *testing.T) {
+	for _, tc := range []struct{ url, want string }{
+		{"srt://node:8890?streamid=read:cam&latency=120000", "srt://node:8890?latency=120&streamid=read%3Acam"},
+		{"srt://node:8890?mode=listener", ""},
+		{"srt://node:0", ""},
+		{"http://node:8890", ""},
+	} {
+		got, err := srtCallerURL(tc.url)
+		if got != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("srtCallerURL(%q) = %q, %v", tc.url, got, err)
+		}
+	}
+}
+
+func TestSaveVideoRejectsUnsupportedResolution(t *testing.T) {
+	_, err := new(VideoService).UpdateVideoSettings(context.Background(), &pb.UpdateVideoSettingsRequest{Options: &pb.VideoOptions{Transport: "srt", HardwareAcceleration: true, Resolution: "4k"}})
+	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+	require.ErrorContains(t, err, "unsupported camera resolution")
+}
+
+func Test1440pRequiresSoftware(t *testing.T) {
+	require.NoError(t, validateCameraResolution("1440p", false))
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, videoConfig), []byte("config video 'playback'\n option resolution '1440p'\n"), 0600))
+
+	for _, resolution := range []string{"1440p", ""} {
+		opts := &pb.VideoOptions{Transport: "srt", HardwareAcceleration: true, Resolution: resolution}
+		_, err := new(VideoService).saveSettings(context.Background(), opts, dir, "/bin/true")
+		require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+		require.ErrorContains(t, err, "1440p requires software")
+	}
+}
+
+func TestSaveVideoSettingsPushWithCameraCoTDisabled(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, videoConfig), []byte("config video 'playback'\n"), 0600))
+
+	server := new(VideoService)
+
+	for _, cot := range []*bool{proto.Bool(false), nil} {
+		opts := &pb.VideoOptions{CameraCotEnabled: cot, Transport: "rtsp", HardwareAcceleration: true, Push: true, Destination: "srt://receiver:8890?streamid=publish:camera"}
+		_, err := server.saveSettings(context.Background(), opts, dir, "/bin/true")
+		require.NoError(t, err)
+
+		tree := uci.NewTree(dir)
+		require.NoError(t, tree.LoadConfig(videoConfig, false))
+		require.False(t, camera.CoTEnabled(tree))
+		require.Equal(t, "rtsp", option(tree, videoConfig, "playback", "transport", ""))
+		require.Equal(t, "1", option(tree, videoConfig, "playback", "push_enabled", ""))
+		require.Equal(t, opts.Destination, option(tree, videoConfig, "playback", "push_destination", ""))
+	}
+}
+
+func TestAdaptiveSettingsRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, videoConfig), []byte("config video 'playback'\n"), 0600))
+
+	valid := &pb.AdaptiveOptions{Enabled: true, MinKbps: 125, MaxKbps: 1000}
+	for _, tc := range []struct {
+		value   *pb.AdaptiveOptions
+		invalid bool
+	}{{valid, false}, {&pb.AdaptiveOptions{MinKbps: 999, MaxKbps: 500}, true}, {nil, false}} {
+		_, err := new(VideoService).saveSettings(context.Background(), &pb.VideoOptions{Transport: "srt", HardwareAcceleration: true, Adaptive: tc.value}, dir, "/bin/true")
+		if tc.invalid {
+			require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+		} else {
+			require.NoError(t, err)
+		}
+
+		require.True(t, proto.Equal(valid, adaptiveSettings(uci.NewTree(dir))))
+	}
+}
+
+func TestCloseAfterMediaMTXRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		missing    bool
+	}{
+		{"absent", `{"error":"path configuration not found"}`, true},
+		{"upstream failure", `{"error":"backend unavailable"}`, false},
+		{"malformed response", `not JSON`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			receipt := filepath.Join(t.TempDir(), "receipt")
+			require.NoError(t, os.WriteFile(receipt, []byte("owner"), 0600))
+
+			get := func(_ context.Context, method, path string, _ []byte) ([]byte, int, error) {
+				require.Equal(t, "GET", method)
+				require.Equal(t, "/v3/config/paths/get/srt-relay", path)
+
+				return []byte(tc.body), 500, errors.New("MediaMTX returned 500")
+			}
+
+			err := closeVideoTransfer(t.Context(), "srt-relay", receipt, "/v3/config/paths/", get)
+			if tc.missing {
+				require.NoError(t, err)
+				require.NoFileExists(t, receipt)
+			} else {
+				require.Error(t, err)
+				require.FileExists(t, receipt)
+			}
+		})
+	}
+}
+
+func TestCloseTransferChecksOwnershipBeforeDeleting(t *testing.T) {
+	const config = `{"source":"publisher"}`
+	for _, tc := range []struct {
+		name        string
+		receipt     string
+		deleteFails bool
+		want        connect.Code
+		calls       []string
+	}{
+		{"no receipt", "", false, connect.CodeFailedPrecondition, nil},
+		{"replaced path", "different", false, connect.CodeFailedPrecondition, []string{"GET"}},
+		{"delete fails", fmt.Sprintf("%x", sha256.Sum256([]byte(config))), true, connect.CodeUnavailable, []string{"GET", "DELETE"}},
+		{"owned path", fmt.Sprintf("%x", sha256.Sum256([]byte(config))), false, 0, []string{"GET", "DELETE"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			receipt := filepath.Join(t.TempDir(), "receipt")
+			if tc.receipt != "" {
+				require.NoError(t, os.WriteFile(receipt, []byte(tc.receipt), 0600))
+			}
+
+			var calls []string
+
+			request := func(_ context.Context, method, path string, _ []byte) ([]byte, int, error) {
+				calls = append(calls, method)
+				if method == "GET" {
+					require.Equal(t, "/get/srt-ingest", path)
+
+					return []byte(config), 200, nil
+				}
+
+				require.Equal(t, "/delete/srt-ingest", path)
+
+				if tc.deleteFails {
+					return nil, 503, errors.New("service unavailable")
+				}
+
+				return nil, 200, nil
+			}
+			err := closeVideoTransfer(t.Context(), "srt-ingest", receipt, "/", request)
+			require.Equal(t, tc.calls, calls)
+
+			if tc.want == 0 {
+				require.NoError(t, err)
+				require.NoFileExists(t, receipt)
+
+				return
+			}
+
+			require.Equal(t, tc.want, connect.CodeOf(err))
+
+			if tc.receipt != "" {
+				data, err := os.ReadFile(receipt)
+				require.NoError(t, err)
+				require.Equal(t, tc.receipt, string(data))
+			}
+		})
+	}
+}
+
+func TestSaveVideoReloadFailurePreservesCommittedSettings(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, videoConfig), []byte("config video 'playback'\n"), 0600))
+
+	opts := &pb.VideoOptions{Transport: "srt", Latency: 120, HardwareAcceleration: true, Resolution: "1080p"}
+	_, err := new(VideoService).saveSettings(t.Context(), opts, dir, "/bin/false")
+	require.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
+	require.ErrorContains(t, err, "settings saved")
+
+	tree := uci.NewTree(dir)
+	require.Equal(t, "1080p", option(tree, videoConfig, "playback", "resolution", ""))
+	require.Equal(t, "120", option(tree, videoConfig, "playback", "srt_latency_ms", ""))
+}
+
+func TestOpenVideoTransferRollsBackAnUnrecordedRelay(t *testing.T) {
+	dir := t.TempDir()
+	receipt := filepath.Join(dir, "missing", "receipt")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var calls []string
+
+	request := func(ctx context.Context, method, path string, body []byte) ([]byte, int, error) {
+		calls = append(calls, method+" "+path)
+		switch method {
+		case "POST":
+			require.JSONEq(t, `{"source":"srt://radio:8890?latency=120","sourceOnDemand":true}`, string(body))
+		case "GET":
+			cancel()
+
+			return []byte(`{"sourceOnDemand":true}`), 200, nil
+		case "DELETE":
+			require.NoError(t, ctx.Err(), "cleanup must finish even if the client has left")
+		}
+
+		return nil, 200, nil
+	}
+	op := &pb.ExecuteVideoTransferRequest{Kind: "relay", Source: "srt://radio:8890?latency=120000"}
+	err := openVideoTransfer(ctx, op, "srt-relay", receipt, "/", request)
+	require.Equal(t, connect.CodeInternal, connect.CodeOf(err))
+	require.Equal(t, []string{"POST /add/srt-relay", "GET /get/srt-relay", "DELETE /delete/srt-relay"}, calls)
+	require.NoFileExists(t, receipt)
+}
+
+func TestOpenVideoIngestRecordsOwnership(t *testing.T) {
+	receipt := filepath.Join(t.TempDir(), "receipt")
+
+	const config = `{"source":"publisher","overridePublisher":false}`
+
+	request := func(_ context.Context, method, path string, body []byte) ([]byte, int, error) {
+		if method == "POST" {
+			require.Equal(t, "/add/srt-ingest", path)
+			require.JSONEq(t, config, string(body))
+
+			return nil, 200, nil
+		}
+
+		require.Equal(t, "GET", method)
+		require.Equal(t, "/get/srt-ingest", path)
+
+		return []byte(config), 200, nil
+	}
+	err := openVideoTransfer(t.Context(), &pb.ExecuteVideoTransferRequest{Kind: "ingest"}, "srt-ingest", receipt, "/", request)
+	require.NoError(t, err)
+	data, err := os.ReadFile(receipt)
+	require.NoError(t, err)
+	require.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(config))), string(data))
+}
+
+func TestVideoStatusReportsOnlyFreshTelemetry(t *testing.T) {
+	dir := t.TempDir()
+	push, adaptive := filepath.Join(dir, "push"), filepath.Join(dir, "adaptive")
+	request := func(_ context.Context, method, path string, _ []byte) ([]byte, int, error) {
+		require.Equal(t, "GET", method)
+		require.Equal(t, "/v3/srtconns/list", path)
+
+		return []byte(`{"items":[{"id":"viewer","path":"camera","extraFromMediaMTX":42}]}`), 200, nil
+	}
+
+	for _, tc := range []struct {
+		name  string
+		age   time.Duration
+		fresh bool
+	}{{"recent", 0, true}, {"expired", time.Minute, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			stamp := time.Now().Add(-tc.age).Unix()
+			for file, fields := range map[string]map[string]any{push: {"updated": stamp, "state": "Sending"}, adaptive: {"t": stamp, "kbps": 450}} {
+				data, err := json.Marshal(fields)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(file, data, 0600))
+			}
+
+			status, err := readVideoStatus(t.Context(), request, push, adaptive)
+			require.NoError(t, err)
+			require.Len(t, status.Connections, 1)
+			require.Equal(t, "viewer", status.Connections[0].Id)
+
+			if tc.fresh {
+				require.Equal(t, "Sending", status.GetPush().GetState())
+				require.EqualValues(t, 450, status.GetAdaptive().GetKbps())
+			} else {
+				require.Nil(t, status.Push)
+				require.Nil(t, status.Adaptive)
+			}
+		})
+	}
+}
