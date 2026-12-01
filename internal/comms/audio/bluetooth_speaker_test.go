@@ -7,7 +7,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/godbus/dbus/v5"
 	"github.com/openmanet/openmanetd/internal/comms/audiopool"
+	"github.com/openmanet/openmanetd/internal/testutil/dbustest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -273,4 +275,40 @@ func TestSpeakerVolumeToneUsesUpdatedGain(t *testing.T) {
 			require.Equal(t, speakerIdleGain, appliedGain)
 		}
 	})
+}
+
+func TestBluetoothSpeakerRejectsUnusablePCM(t *testing.T) {
+	const (
+		address  = "41:42:86:99:1D:61"
+		selected = dbus.ObjectPath("/org/bluez/hci0/dev_41_42_86_99_1D_61")
+		other    = dbus.ObjectPath("/org/bluez/hci0/dev_00_11_22_33_44_55")
+	)
+	for _, tc := range []struct {
+		name, mode, transport string
+		device                dbus.ObjectPath
+		want                  string
+	}{
+		{"another headset", "sink", "HFP-AG", other, "selected Bluetooth speaker PCM unavailable"},
+		{"microphone", "source", "HFP-AG", selected, "selected Bluetooth speaker PCM unavailable"},
+		{"music profile", "sink", "A2DP-source", selected, "selected Bluetooth speaker PCM unavailable"},
+		{"malformed volume", "sink", "HFP-AG", selected, "bluetooth speaker volume unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bus := dbustest.Start(t, "org.bluealsa")
+			require.NoError(t, bus.ExportMethodTable(map[string]any{
+				"GetManagedObjects": func() (map[dbus.ObjectPath]map[string]map[string]dbus.Variant, *dbus.Error) {
+					return map[dbus.ObjectPath]map[string]map[string]dbus.Variant{
+						"/org/bluealsa/pcm": {"org.bluealsa.PCM1": {
+							"Mode": dbus.MakeVariant(tc.mode), "Transport": dbus.MakeVariant(tc.transport),
+							"Device": dbus.MakeVariant(tc.device), "Volume": dbus.MakeVariant("invalid"),
+						}},
+					}, nil
+				},
+			}, "/org/bluealsa", "org.freedesktop.DBus.ObjectManager"))
+
+			speaker, err := openBluetoothSpeaker("bluealsa:PROFILE=sco,DEV=" + address)
+			require.ErrorContains(t, err, tc.want)
+			require.Nil(t, speaker)
+		})
+	}
 }

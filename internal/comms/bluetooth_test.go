@@ -2,11 +2,12 @@ package comms
 
 import (
 	"context"
-	"github.com/openmanet/openmanetd/internal/bluetooth"
-	"github.com/rs/zerolog"
+	"errors"
 	"testing"
 
+	"github.com/openmanet/openmanetd/internal/bluetooth"
 	"github.com/openmanet/openmanetd/internal/comms/control"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 )
 
@@ -173,4 +174,57 @@ func TestBluetoothChannelSteps(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBluetoothToneRequestLifecycle(t *testing.T) {
+	m := &CommsManager{}
+	require.ErrorIs(t, m.TestBluetoothTone(t.Context()), ErrNotRunning)
+
+	m.bluetoothRunning = true
+	m.bluetoothTone = make(chan chan error, 1)
+	toneErr := errors.New("playback stream closed")
+
+	t.Run("playback result", func(t *testing.T) {
+		for _, reply := range []error{nil, toneErr} {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+
+				request := <-m.bluetoothTone
+				request <- reply
+			}()
+
+			got := m.TestBluetoothTone(t.Context())
+
+			<-done
+			require.ErrorIs(t, got, reply)
+		}
+	})
+	t.Run("queue full", func(t *testing.T) {
+		pending := make(chan error, 1)
+		m.bluetoothTone <- pending
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		require.ErrorIs(t, m.TestBluetoothTone(ctx), context.Canceled)
+		require.Equal(t, pending, <-m.bluetoothTone)
+	})
+	t.Run("canceled during playback", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		done := make(chan error, 1)
+		go func() { done <- m.TestBluetoothTone(ctx) }()
+
+		reply := <-m.bluetoothTone
+
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+
+		select {
+		case reply <- nil:
+		default:
+			t.Fatal("a late playback reply would block the audio worker")
+		}
+	})
 }

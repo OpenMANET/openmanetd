@@ -1,15 +1,14 @@
 package control
 
 import (
-	"bufio"
 	"context"
-	"os/exec"
-	"strings"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/godbus/dbus/v5"
+	"github.com/openmanet/openmanetd/internal/testutil/dbustest"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 )
@@ -19,32 +18,7 @@ import (
 func headsetTestBus(t *testing.T) *dbus.Conn {
 	t.Helper()
 
-	if _, err := exec.LookPath("dbus-daemon"); err != nil {
-		t.Skip("private Bluetooth bus needs dbus-daemon")
-	}
-
-	ctx, cancel := context.WithCancel(t.Context())
-	cmd := exec.CommandContext(ctx, "dbus-daemon", "--session", "--nofork", "--print-address=1")
-	stdout, err := cmd.StdoutPipe()
-	require.NoError(t, err)
-	require.NoError(t, cmd.Start())
-	t.Cleanup(func() { cancel(); _ = cmd.Wait() })
-
-	addr, err := bufio.NewReader(stdout).ReadString('\n')
-	require.NoError(t, err)
-	t.Setenv("DBUS_SYSTEM_BUS_ADDRESS", strings.TrimSpace(addr))
-
-	conn, err := dbus.ConnectSystemBus()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
-
-	for _, name := range []string{bluezService, bluealsaService} {
-		reply, err := conn.RequestName(name, dbus.NameFlagDoNotQueue)
-		require.NoError(t, err)
-		require.Equal(t, dbus.RequestNameReplyPrimaryOwner, reply)
-	}
-
-	return conn
+	return dbustest.Start(t, bluezService, bluealsaService)
 }
 
 type headsetReady struct{ buttons, hfp atomic.Bool }
@@ -175,4 +149,99 @@ func TestHFPRequestsSelectedProfileOnceWhileWaitingForAudio(t *testing.T) {
 	require.Len(t, profiles, 1)
 	require.Equal(t, bs22HandsFreeUUID, <-profiles)
 	require.False(t, ready.hfp.Load(), "profile connection alone does not establish running audio")
+}
+
+func TestBlueALSAReceivesPTTThroughRFCOMMDescriptor(t *testing.T) {
+	bus := headsetTestBus(t)
+
+	const endpoint dbus.ObjectPath = "/org/bluealsa/hci0/dev_01_02_03_04_05_06/rfcomm"
+
+	require.NoError(t, bus.ExportMethodTable(map[string]any{
+		"GetManagedObjects": func() (bluezManagedObjectMap, *dbus.Error) {
+			return bluezManagedObjectMap{endpoint: {bluealsaRFCOMMInterface: {}}}, nil
+		},
+	}, bluealsaManagerPath, "org.freedesktop.DBus.ObjectManager"))
+
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reader.Close(); _ = writer.Close() })
+
+	fd := dbus.UnixFD(reader.Fd())
+
+	require.NoError(t, bus.ExportMethodTable(map[string]any{
+		"Open": func() (dbus.UnixFD, *dbus.Error) { return fd, nil },
+	}, endpoint, bluealsaRFCOMMInterface))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	events := NewBlueALSAXEventSource(zerolog.Nop()).Events(ctx)
+	_, err = writer.WriteString("+XEVENT: PTT_DOWN\r\n")
+	require.NoError(t, err)
+
+	select {
+	case event, ok := <-events:
+		require.True(t, ok)
+		require.Equal(t, PTTDown, event)
+	case <-ctx.Done():
+		t.Fatal("the headset press did not reach the PTT consumer")
+	}
+
+	require.NoError(t, writer.Close())
+
+	select {
+	case event, ok := <-events:
+		require.True(t, ok)
+		require.Equal(t, PTTUp, event, "disconnect while pressed must release the transmitter")
+	case <-ctx.Done():
+		t.Fatal("RFCOMM disconnect left PTT held")
+	}
+
+	cancel()
+
+	select {
+	case _, ok := <-events:
+		require.False(t, ok)
+	case <-time.After(time.Second):
+		t.Fatal("RFCOMM monitor did not stop")
+	}
+}
+
+func TestBS22ConnectPrefersSelectedLEBearer(t *testing.T) {
+	bus := headsetTestBus(t)
+	device, _ := bs22BindingFixture()
+	device.AdapterPath = "/org/bluez/hci0"
+
+	var adapterCalls atomic.Int32
+
+	require.NoError(t, bus.ExportMethodTable(map[string]any{
+		"ConnectDevice": func(_ map[string]dbus.Variant) (dbus.ObjectPath, *dbus.Error) {
+			adapterCalls.Add(1)
+
+			return device.Path, nil
+		},
+	}, device.AdapterPath, bluezAdapterInterface))
+
+	for _, tc := range []struct {
+		name  string
+		reply *dbus.Error
+	}{
+		{"connected", nil},
+		{"already connected", dbus.NewError("org.bluez.Error.AlreadyConnected", nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bearerCalls atomic.Int32
+
+			require.NoError(t, bus.ExportMethodTable(map[string]any{
+				"Connect": func() *dbus.Error {
+					bearerCalls.Add(1)
+
+					return tc.reply
+				},
+			}, device.Path, "org.bluez.Bearer.LE1"))
+			require.NoError(t, connectBlueZDevice(bus, device))
+			require.EqualValues(t, 1, bearerCalls.Load())
+			require.Zero(t, adapterCalls.Load(), "an established LE bearer needs no adapter fallback")
+		})
+	}
 }
