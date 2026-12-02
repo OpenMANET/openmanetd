@@ -2,6 +2,7 @@ package comms
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"github.com/rs/zerolog"
@@ -33,11 +34,14 @@ type CommsManager struct { //nolint:govet // fieldalignment: mu must sit directl
 
 	// mu serializes Enable/Disable and protects the fields below.
 	// buildCommsConfig reads linkProbe and runs under mu (Enable holds it).
-	mu        sync.Mutex
-	linkProbe LinkProbe
-	cancel    context.CancelFunc
-	done      chan struct{}
-	running   bool
+	mu               sync.Mutex
+	linkProbe        LinkProbe
+	cancel           context.CancelFunc
+	done             chan struct{}
+	running          bool
+	bluetoothRunning bool
+	bluetoothTone    chan chan error
+	bluetoothRestore *CommsConfig
 }
 
 // NewCommsManager creates a new CommsManager. The manager is created at
@@ -181,13 +185,24 @@ func (m *CommsManager) Enable() error {
 		return nil
 	}
 
-	cc := m.buildFn()
+	return m.enableLocked(context.Background(), m.buildFn())
+}
+
+// enableLocked is shared by ordinary comms and the Bluetooth lifecycle owner.
+func (m *CommsManager) enableLocked(parent context.Context, cc *CommsConfig) error {
+	if err := parent.Err(); err != nil {
+		return fmt.Errorf("enable comms: %w", err)
+	}
 
 	if err := cc.Validate(); err != nil {
 		return err
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	if !cc.bluetoothConnectionAllowed() {
+		return ErrBluetoothDisabled
+	}
+
+	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 
 	start := m.startFn(cc)
@@ -214,6 +229,12 @@ func (m *CommsManager) Disable() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	m.bluetoothRestore = nil
+	m.bluetoothRunning = false
+	m.disableLocked()
+}
+
+func (m *CommsManager) disableLocked() {
 	if !m.running {
 		return
 	}

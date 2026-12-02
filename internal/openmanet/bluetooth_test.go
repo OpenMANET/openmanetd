@@ -1,0 +1,76 @@
+package openmanet
+
+import (
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/godbus/dbus/v5"
+	"github.com/openmanet/openmanetd/internal/bluetooth"
+	"github.com/openmanet/openmanetd/internal/comms"
+	"github.com/openmanet/openmanetd/internal/testutil/dbustest"
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/require"
+)
+
+func TestBluetoothStartupAndShutdownPreserveSavedHeadset(t *testing.T) {
+	bus := dbustest.Start(t, "org.bluez")
+
+	const (
+		adapter          dbus.ObjectPath = "/org/bluez/hci0"
+		adapterInterface                 = "org.bluez.Adapter1"
+	)
+
+	var powerOff atomic.Int32
+
+	require.NoError(t, bus.ExportMethodTable(map[string]any{
+		"GetManagedObjects": func() (map[dbus.ObjectPath]map[string]map[string]dbus.Variant, *dbus.Error) {
+			return map[dbus.ObjectPath]map[string]map[string]dbus.Variant{
+				adapter: {adapterInterface: {"Powered": dbus.MakeVariant(false)}},
+			}, nil
+		},
+	}, "/", "org.freedesktop.DBus.ObjectManager"))
+	require.NoError(t, bus.ExportMethodTable(map[string]any{
+		"Set": func(iface, property string, value dbus.Variant) *dbus.Error {
+			if iface != adapterInterface || property != "Powered" || value.Value() != false {
+				return dbus.NewError("org.bluez.Error.Rejected", nil)
+			}
+
+			powerOff.Add(1)
+
+			return nil
+		},
+	}, adapter, "org.freedesktop.DBus.Properties"))
+
+	dir := t.TempDir()
+	store := bluetooth.FileStore{Path: filepath.Join(dir, "bluetooth.json")}
+	saved := bluetooth.Settings{DeviceName: "BS-22", DeviceAddress: "41:42:86:99:1D:61"}
+	require.NoError(t, store.Save(saved))
+	manager, stop := startBluetooth(t.Context(), &comms.CommsManager{}, filepath.Join(dir, "config.yml"), zerolog.Nop())
+	shutdown := sync.OnceFunc(stop)
+	t.Cleanup(shutdown)
+	require.NotNil(t, manager)
+	status, err := manager.Status(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, saved, status.Settings)
+	require.False(t, status.State.Enabled)
+	require.False(t, status.State.ConnectAllowed)
+	require.EqualValues(t, 1, powerOff.Load())
+
+	shutdown()
+	require.EqualValues(t, 2, powerOff.Load(), "shutdown powers down the controller")
+	_, err = manager.Status(t.Context())
+	require.Error(t, err, "shutdown closes the manager's bus connection")
+	persisted, err := store.Load()
+	require.NoError(t, err)
+	require.Equal(t, saved, persisted)
+}
+
+func TestBluetoothUnavailableAtStartup(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path="+filepath.Join(dir, "missing"))
+	manager, stop := startBluetooth(t.Context(), &comms.CommsManager{}, filepath.Join(dir, "config.yml"), zerolog.Nop())
+	require.Nil(t, manager)
+	stop()
+}

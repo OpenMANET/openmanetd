@@ -4,6 +4,11 @@ package server_test
 
 import (
 	"context"
+
+	"connectrpc.com/connect"
+	pb "github.com/openmanet/openmanetd/internal/api/openmanet/video/v1"
+	vc "github.com/openmanet/openmanetd/internal/api/openmanet/video/v1/videov1connect"
+	"google.golang.org/protobuf/types/known/emptypb"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -89,4 +94,16 @@ func TestAPIServerCORS_untrustedOriginGetsNoCORSHeadersOnRequest(t *testing.T) {
 
 	assert.Empty(t, resp.Header.Get("Access-Control-Allow-Origin"))
 	assert.Empty(t, resp.Header.Get("Access-Control-Allow-Credentials"))
+}
+
+func TestVideoServiceRegistered(t *testing.T) {
+	srv := newCORSTestServer(t)
+	client := vc.NewVideoServiceClient(srv.Client(), srv.URL)
+	settings, err := client.GetVideoSettings(t.Context(), &emptypb.Empty{})
+	require.NoError(t, err)
+	require.NotNil(t, settings.Options)
+	_, err = client.UpdateVideoSettings(t.Context(), &pb.UpdateVideoSettingsRequest{})
+	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+	_, err = client.ExecuteVideoTransfer(t.Context(), &pb.ExecuteVideoTransferRequest{Kind: "unknown", Action: "open"})
+	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
 }
