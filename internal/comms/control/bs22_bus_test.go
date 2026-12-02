@@ -245,3 +245,53 @@ func TestBS22ConnectPrefersSelectedLEBearer(t *testing.T) {
 		})
 	}
 }
+
+func TestBS22ConnectSurfacesLEErrorsWhenAdapterFallbackIsUnavailable(t *testing.T) {
+	bus := headsetTestBus(t)
+	device, _ := bs22BindingFixture()
+	device.AdapterPath = "/org/bluez/hci0"
+
+	require.ErrorContains(t, connectBlueZDevice(bus, device), "no supported BlueZ connect method")
+
+	require.NoError(t, bus.ExportMethodTable(map[string]any{
+		"Connect": func() *dbus.Error {
+			return dbus.NewError("org.bluez.Error.Failed", []any{"LE connection timed out"})
+		},
+	}, device.Path, "org.bluez.Bearer.LE1"))
+	require.ErrorContains(t, connectBlueZDevice(bus, device), "LE connection timed out")
+
+	require.NoError(t, bus.ExportMethodTable(map[string]any{
+		"ConnectDevice": func(map[string]dbus.Variant) *dbus.Error {
+			return dbus.NewError("org.bluez.Error.Failed", []any{"adapter could not start discovery"})
+		},
+	}, device.AdapterPath, bluezAdapterInterface))
+	require.ErrorContains(t, connectBlueZDevice(bus, device), "adapter could not start discovery")
+}
+
+func TestBS22FindsUnnamedDeviceByAdvertisedService(t *testing.T) {
+	device, objects := bs22BindingFixture()
+	props := objects[device.Path][bluezDeviceInterface]
+	delete(props, "Name")
+	delete(props, "Alias")
+	require.False(t, isBS22Device(bs22DeviceInfo{}, props))
+
+	for _, tc := range []struct {
+		name  string
+		uuids dbus.Variant
+		want  bool
+	}{
+		{name: "unrelated", uuids: dbus.MakeVariant([]string{"0000180f-0000-1000-8000-00805f9b34fb"})},
+		{name: "malformed", uuids: dbus.MakeVariant("not an array")},
+		{name: "BS-22 service", uuids: dbus.MakeVariant([]string{bs22HMServiceUUID}), want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			props["UUIDs"] = tc.uuids
+			found, ok := findBS22Device(objects)
+			require.Equal(t, tc.want, ok)
+
+			if ok {
+				require.Equal(t, device.Path, found.Path)
+			}
+		})
+	}
+}

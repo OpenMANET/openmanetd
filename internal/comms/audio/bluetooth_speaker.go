@@ -194,17 +194,22 @@ func (g *speakerGate) run(ctx context.Context, set func(context.Context, bool) e
 }
 
 type bluetoothSpeaker struct {
-	gate    *speakerGate
-	conn    *dbus.Conn
-	cancel  context.CancelFunc
-	done    chan struct{}
-	path    dbus.ObjectPath
-	address string
-	once    sync.Once
-	volume  uint16
+	gate       *speakerGate
+	conn       *dbus.Conn
+	cancel     context.CancelFunc
+	done       chan struct{}
+	path       dbus.ObjectPath
+	address    string
+	volumePath string
+	once       sync.Once
+	volume     uint16
 }
 
 func openBluetoothSpeaker(deviceName string) (*bluetoothSpeaker, error) {
+	return openBluetoothSpeakerWithVolumeStore(deviceName, bluetoothVolumePath)
+}
+
+func openBluetoothSpeakerWithVolumeStore(deviceName, volumePath string) (*bluetoothSpeaker, error) {
 	// Exact configured identity only: never change another accessory's volume.
 	var address string
 
@@ -255,12 +260,12 @@ func openBluetoothSpeaker(deviceName string) (*bluetoothSpeaker, error) {
 			return fail(fmt.Errorf("bluetooth speaker volume unavailable"))
 		}
 
-		volume, err = rememberBluetoothVolume(bluetoothVolumePath, address, volume)
+		volume, err = rememberBluetoothVolume(volumePath, address, volume)
 		if err != nil {
 			return fail(fmt.Errorf("preserve Bluetooth playback volume: %w", err))
 		}
 
-		s := &bluetoothSpeaker{gate: &speakerGate{wake: make(chan struct{}, 1)}, conn: conn, path: path, volume: volume, address: address, done: make(chan struct{})}
+		s := &bluetoothSpeaker{gate: &speakerGate{wake: make(chan struct{}, 1)}, conn: conn, path: path, volume: volume, address: address, volumePath: volumePath, done: make(chan struct{})}
 		s.gate.volumeChanges = make(chan uint16, 16)
 
 		s.gate.volumeChanged = func(gain uint16, audible bool) {
@@ -282,7 +287,7 @@ func openBluetoothSpeaker(deviceName string) (*bluetoothSpeaker, error) {
 }
 
 func (s *bluetoothSpeaker) set(ctx context.Context, audible bool) error {
-	_, persistErr := writeBluetoothVolume(bluetoothVolumePath, s.address, s.volume, false)
+	_, persistErr := writeBluetoothVolume(s.volumePath, s.address, s.volume, false)
 
 	volume := speakerIdleGain
 	if audible {

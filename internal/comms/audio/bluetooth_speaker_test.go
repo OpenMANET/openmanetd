@@ -3,6 +3,7 @@ package audio
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -311,4 +312,83 @@ func TestBluetoothSpeakerRejectsUnusablePCM(t *testing.T) {
 			require.Nil(t, speaker)
 		})
 	}
+}
+
+func TestSpeakerStreamQueuesValidVolumeAndIgnoresClosedStream(t *testing.T) {
+	gate := &speakerGate{volumeChanges: make(chan uint16, 1)}
+	speaker := &bluetoothSpeaker{gate: gate, done: make(chan struct{})}
+	stream := &speakerStream{speaker: speaker}
+
+	for _, gain := range []int{-1, 16} {
+		stream.SetBluetoothVolume(gain)
+		require.Empty(t, gate.volumeChanges)
+	}
+
+	stream.SetBluetoothVolume(15)
+	stream.SetBluetoothVolume(7)
+	require.Len(t, gate.volumeChanges, 1)
+	require.Equal(t, uint16(15<<8), <-gate.volumeChanges)
+
+	stream.SetBluetoothVolume(0)
+	require.Len(t, gate.volumeChanges, 1)
+	require.Zero(t, <-gate.volumeChanges)
+
+	close(speaker.done)
+	stream.SetBluetoothVolume(7)
+	require.Empty(t, gate.volumeChanges)
+}
+
+func TestBluetoothSpeakerMutesOnOpenAndRestoresSavedGainOnClose(t *testing.T) {
+	bus := dbustest.Start(t, "org.bluealsa")
+
+	const (
+		deviceName = "bluealsa:DEV=01:02:03:04:05:06,PROFILE=sco"
+		selected   = dbus.ObjectPath("/org/bluez/hci0/dev_01_02_03_04_05_06")
+		pcm        = dbus.ObjectPath("/org/bluealsa/hci0/dev_01_02_03_04_05_06/hfpsco/sink")
+		gain       = uint16(10 << 8)
+	)
+
+	objects := map[dbus.ObjectPath]map[string]map[string]dbus.Variant{
+		pcm: {"org.bluealsa.PCM1": {
+			"Device": dbus.MakeVariant(selected), "Mode": dbus.MakeVariant("sink"),
+			"Transport": dbus.MakeVariant("HFP-AG"), "Volume": dbus.MakeVariant(gain),
+		}},
+	}
+
+	require.NoError(t, bus.ExportMethodTable(map[string]any{
+		"GetManagedObjects": func() (map[dbus.ObjectPath]map[string]map[string]dbus.Variant, *dbus.Error) {
+			return objects, nil
+		},
+	}, "/org/bluealsa", "org.freedesktop.DBus.ObjectManager"))
+
+	writes := make(chan uint16, 3)
+
+	require.NoError(t, bus.ExportMethodTable(map[string]any{
+		"Set": func(iface, prop string, value dbus.Variant) *dbus.Error {
+			volume, ok := value.Value().(uint16)
+			if !ok || iface != "org.bluealsa.PCM1" || prop != "Volume" {
+				return dbus.NewError("org.freedesktop.DBus.Error.InvalidArgs", nil)
+			}
+
+			select {
+			case writes <- volume:
+				return nil
+			default:
+				return dbus.NewError("org.freedesktop.DBus.Error.Failed", nil)
+			}
+		},
+	}, pcm, "org.freedesktop.DBus.Properties"))
+
+	store := filepath.Join(t.TempDir(), "volume.json")
+	speaker, err := openBluetoothSpeakerWithVolumeStore(deviceName, store)
+	require.NoError(t, err)
+	t.Cleanup(speaker.close)
+	require.Len(t, writes, 1)
+	require.Equal(t, speakerIdleGain, <-writes)
+
+	speaker.close()
+	speaker.close()
+	require.Len(t, writes, 1)
+	require.Equal(t, gain, <-writes)
+	require.FileExists(t, store)
 }

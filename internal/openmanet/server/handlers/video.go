@@ -70,11 +70,14 @@ func videoPort(tree uci.Tree, key, fallback string) string {
 }
 
 func (*VideoService) GetVideoSettings(context.Context, *emptypb.Empty) (*pb.GetVideoSettingsResponse, error) {
-	tree := uci.NewTree(uci.DefaultTreePath)
+	return readVideoSettings(uci.NewTree(uci.DefaultTreePath), "/usr/share/mediamtx/software-h264"), nil
+}
+
+func readVideoSettings(tree uci.Tree, softwareMarker string) *pb.GetVideoSettingsResponse {
 	get := func(key, def string) string { return option(tree, videoConfig, "playback", key, def) }
 	latency, _ := strconv.ParseInt(get("srt_latency_ms", "0"), 10, 32)
 	advertise := camera.CoTEnabled(tree)
-	_, softErr := os.Stat("/usr/share/mediamtx/software-h264")
+	_, softErr := os.Stat(softwareMarker)
 
 	return &pb.GetVideoSettingsResponse{
 		Options: &pb.VideoOptions{
@@ -92,7 +95,7 @@ func (*VideoService) GetVideoSettings(context.Context, *emptypb.Empty) (*pb.GetV
 		SrtPort:           videoPort(tree, "srt_address", "8890"),
 		RtspPort:          videoPort(tree, "rtsp_address", "554"),
 		SoftwareAvailable: softErr == nil,
-	}, nil
+	}
 }
 
 // srtCallerURL validates FFmpeg-style caller URLs and converts latency to the
@@ -228,6 +231,10 @@ func mediaRequest(ctx context.Context, method, path string, body []byte) ([]byte
 	tree := uci.NewTree(uci.DefaultTreePath)
 	endpoint := "http://127.0.0.1:" + videoPort(tree, "api_address", "9997") + path
 
+	return requestMediaMTX(ctx, method, endpoint, body)
+}
+
+func requestMediaMTX(ctx context.Context, method, endpoint string, body []byte) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, fmt.Errorf("request MediaMTX: %w", err)

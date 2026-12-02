@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,6 +18,7 @@ import (
 	"github.com/digineo/go-uci/v2"
 	pb "github.com/openmanet/openmanetd/internal/api/openmanet/video/v1"
 	"github.com/openmanet/openmanetd/internal/camera"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 )
@@ -289,6 +293,118 @@ func TestVideoStatusReportsOnlyFreshTelemetry(t *testing.T) {
 				require.Nil(t, status.Push)
 				require.Nil(t, status.Adaptive)
 			}
+		})
+	}
+}
+
+func TestReadVideoSettingsUsesDefaultsAndConfiguredPorts(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "software-h264")
+	defaults := readVideoSettings(uci.NewTree(dir), marker)
+
+	require.Equal(t, "srt", defaults.Options.Transport)
+	require.Equal(t, "current", defaults.Options.Resolution)
+	require.True(t, defaults.Options.HardwareAcceleration)
+	require.False(t, defaults.Options.Push)
+	require.EqualValues(t, 125, defaults.Options.Adaptive.MinKbps)
+	require.EqualValues(t, 1100, defaults.Options.Adaptive.MaxKbps)
+	require.Equal(t, "rpicamera", defaults.CameraPath)
+	require.Equal(t, "8890", defaults.SrtPort)
+	require.Equal(t, "554", defaults.RtspPort)
+	require.False(t, defaults.SoftwareAvailable)
+
+	for name, data := range map[string]string{
+		videoConfig:           "config video 'playback'\n option transport 'rtsp'\n option resolution '1440p'\n option hardware_acceleration '0'\n option push_enabled '1'\n option push_path 'onboard'\n option push_destination 'srt://radio:8890'\n option srt_latency_ms '120'\n",
+		"mediamtx":            "config mediamtx\n option srt_address '[::]:9000'\n option rtsp_address 'bad-address'\n",
+		"camera-onvif-server": "config camera 'rpicamera'\n option rtsp_name 'onboard'\n",
+		"software-h264":       "",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(data), 0600))
+	}
+
+	configured := readVideoSettings(uci.NewTree(dir), marker)
+	require.Equal(t, "rtsp", configured.Options.Transport)
+	require.Equal(t, "1440p", configured.Options.Resolution)
+	require.False(t, configured.Options.HardwareAcceleration)
+	require.True(t, configured.Options.Push)
+	require.Equal(t, "srt://radio:8890", configured.Options.Destination)
+	require.Equal(t, "onboard", configured.Options.Path)
+	require.EqualValues(t, 120, configured.Options.Latency)
+	require.Equal(t, "onboard", configured.CameraPath)
+	require.Equal(t, "9000", configured.SrtPort)
+	require.Equal(t, "554", configured.RtspPort)
+	require.True(t, configured.SoftwareAvailable)
+}
+
+func TestMediaMTXRequestPreservesErrorBodyAndDoesNotFollowRedirects(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusTemporaryRedirect, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			const (
+				payload = `{"source":"publisher"}`
+				reply   = `{"error":"path configuration not found"}`
+			)
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Equal(t, "/path", r.URL.Path)
+				assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.JSONEq(t, payload, string(body))
+				w.Header().Set("Location", "/must-not-follow")
+				w.WriteHeader(status)
+				_, err = io.WriteString(w, reply)
+				assert.NoError(t, err)
+			}))
+			t.Cleanup(server.Close)
+
+			data, code, err := requestMediaMTX(t.Context(), http.MethodPost, server.URL+"/path", []byte(payload))
+			require.Equal(t, status, code)
+			require.JSONEq(t, reply, string(data))
+
+			if status == http.StatusOK {
+				require.NoError(t, err)
+
+				return
+			}
+
+			require.ErrorContains(t, err, "MediaMTX returned")
+		})
+	}
+}
+
+func TestMediaMTXRequestRejectsMalformedURLAndCanceledRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, status, err := requestMediaMTX(ctx, http.MethodGet, "http://[::", nil)
+	require.ErrorContains(t, err, "request MediaMTX")
+	require.Zero(t, status)
+
+	_, status, err = requestMediaMTX(ctx, http.MethodGet, "http://127.0.0.1", nil)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, status)
+}
+
+func TestVideoStatusRejectsInvalidMediaMTXStatistics(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+		err  error
+		want string
+	}{
+		{name: "request failure", err: errors.New("service unavailable"), want: "listener statistics unavailable"},
+		{name: "malformed list", data: `{"items":{}}`, want: "listener statistics unavailable"},
+		{name: "malformed connection", data: `{"items":[{"id":3}]}`, want: "invalid MediaMTX connection statistics"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := func(context.Context, string, string, []byte) ([]byte, int, error) {
+				return []byte(tc.data), http.StatusOK, tc.err
+			}
+			status, err := readVideoStatus(t.Context(), request, "", "")
+			require.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
+			require.ErrorContains(t, err, tc.want)
+			require.Nil(t, status)
 		})
 	}
 }
