@@ -556,16 +556,16 @@ type DHCPRange struct {
 // It attempts to find the lowest available start address that can accommodate
 // the desired limit without overlapping with existing ranges.
 func CalculateAvailableDHCPStart(nodes []models.MeshNode, networkAddr, subnetMask string, desiredLimit int) (int, error) {
-	return calculateAvailableDHCPStart(nodes, networkAddr, subnetMask, desiredLimit, false)
+	return calculateAvailableDHCPStart(nodes, networkAddr, subnetMask, desiredLimit, 0, false)
 }
 
-// CalculateMeshPointDHCPStart allocates from the documented mesh point
-// pool offset, skipping both advertised pools and reserved radio addresses.
-func CalculateMeshPointDHCPStart(nodes []models.MeshNode, desiredLimit int) (int, error) {
-	return calculateAvailableDHCPStart(nodes, DefaultNetworkAddress, DefaultNetworkMask, desiredLimit, true)
+// CalculateMeshPointDHCPStart keeps the existing offset if it fits the mesh
+// point address space and does not overlap a peer pool or management IP.
+func CalculateMeshPointDHCPStart(nodes []models.MeshNode, desiredLimit, preferredStart int) (int, error) {
+	return calculateAvailableDHCPStart(nodes, DefaultNetworkAddress, DefaultNetworkMask, desiredLimit, preferredStart, true)
 }
 
-func calculateAvailableDHCPStart(nodes []models.MeshNode, networkAddr, subnetMask string, desiredLimit int, meshPoint bool) (int, error) { //nolint:gocognit
+func calculateAvailableDHCPStart(nodes []models.MeshNode, networkAddr, subnetMask string, desiredLimit, preferredStart int, meshPoint bool) (int, error) { //nolint:gocognit
 	if desiredLimit <= 0 {
 		return 0, fmt.Errorf("desiredLimit must be greater than 0")
 	}
@@ -605,12 +605,12 @@ func calculateAvailableDHCPStart(nodes []models.MeshNode, networkAddr, subnetMas
 	}
 
 	// Gateways retain the existing search order. Mesh points start at the
-	// documented offset and stop before the operator's static ranges.
+	// first address outside the gateway block and stop before static ranges.
 	first, minimum := 100, 1
 
 	if meshPoint {
 		const (
-			meshPointStart = 351
+			meshPointStart = 256
 			meshPointEnd   = 253*256 - 1
 		)
 
@@ -637,6 +637,12 @@ func calculateAvailableDHCPStart(nodes []models.MeshNode, networkAddr, subnetMas
 	sort.Slice(existingRanges, func(i, j int) bool {
 		return existingRanges[i].Start < existingRanges[j].Start
 	})
+
+	if meshPoint && preferredStart >= first && preferredStart <= networkSize-desiredLimit+1 {
+		if start := findDHCPGap(existingRanges, preferredStart, preferredStart+desiredLimit-1, desiredLimit); start != 0 {
+			return start, nil
+		}
+	}
 
 	if start := findDHCPGap(existingRanges, first, networkSize, desiredLimit); start != 0 {
 		return start, nil

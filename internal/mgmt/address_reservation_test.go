@@ -698,27 +698,35 @@ func TestReserveOnce_PointAloneRandomRange(t *testing.T) {
 	assert.Equal(t, 1, f.reboots)
 }
 
-func TestReserveOnce_PointWithPeersFirstFree(t *testing.T) {
+func TestReserveOnce_PointKeepsAvailableWizardPool(t *testing.T) {
 	f := newReservationFixture(t)
 	f.seedPeer(t, "aa:bb:cc:dd:ee:02", "10.41.1.1", 100)
 	f.seedPeer(t, "aa:bb:cc:dd:ee:03", "10.41.1.2", 116)
+	require.NoError(t, f.dhcp.SetType("dhcp", "ahwlan", "start", uci.TypeOption, "383"))
 
 	require.NoError(t, f.tick(t))
 
-	assert.Equal(t, "10.41.1.3", f.ahwlanIP(), "two or more peers switch the point to sequential first-free")
-	assert.Equal(t, "351", f.dhcpStart(), "fresh mesh points must start outside the gate address block")
+	assert.Equal(t, "10.41.1.3", f.ahwlanIP())
+	assert.Equal(t, "383", f.dhcpStart(), "reservation keeps the valid wizard pool")
+	assert.Equal(t, "1", f.dhcpConfigured())
 	assert.Equal(t, 1, f.reboots)
 }
 
-func TestReserveOnce_PointPoolSkipsReservedStaticAndDHCPAddresses(t *testing.T) {
-	f := newReservationFixture(t)
-	f.seedPeer(t, "aa:bb:cc:dd:ee:02", "10.41.1.95", 367)
-	f.seedPeer(t, "aa:bb:cc:dd:ee:03", "10.41.1.2", 100)
+func TestReserveOnce_PointReplacesInvalidOrConflictingWizardPool(t *testing.T) {
+	for _, preferred := range []string{"100", "351", "367", "bad-offset", ""} {
+		t.Run("start="+preferred, func(t *testing.T) {
+			f := newReservationFixture(t)
+			f.seedPeer(t, "aa:bb:cc:dd:ee:02", "10.41.1.95", 367)
+			f.seedPeer(t, "aa:bb:cc:dd:ee:03", "10.41.1.2", 256)
+			require.NoError(t, f.dhcp.SetType("dhcp", "ahwlan", "start", uci.TypeOption, preferred))
 
-	require.NoError(t, f.tick(t))
+			require.NoError(t, f.tick(t))
 
-	assert.Equal(t, "10.41.1.1", f.ahwlanIP())
-	assert.Equal(t, "383", f.dhcpStart(), "skip the peer static address at offset 351 and the following pool")
+			assert.Equal(t, "10.41.1.16", f.ahwlanIP())
+			assert.Equal(t, "273", f.dhcpStart(), "replacement skips peer pools and new management IP")
+			assert.Equal(t, "1", f.dhcpConfigured())
+		})
+	}
 }
 
 func TestReserveOnce_PointManagementAddressSkipsAdvertisedDHCPPool(t *testing.T) {
@@ -729,7 +737,7 @@ func TestReserveOnce_PointManagementAddressSkipsAdvertisedDHCPPool(t *testing.T)
 	require.NoError(t, f.tick(t))
 
 	assert.Equal(t, "10.41.1.17", f.ahwlanIP())
-	assert.Equal(t, "351", f.dhcpStart())
+	assert.Equal(t, "274", f.dhcpStart())
 }
 
 func TestReserveOnce_ConflictReReserves(t *testing.T) {

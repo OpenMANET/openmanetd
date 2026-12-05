@@ -226,23 +226,31 @@ func (arw *AddressReservationWorker) applyReservationWithDeps(nodes []models.Mes
 		return fmt.Errorf("select available static IP: %w", err)
 	}
 
+	// dhcp and network sections are keyed by the interface without its br- prefix.
+	normalizedIface, err := util.InterfaceWithoutBridge(arw.Config.IFace)
+	if err != nil {
+		return fmt.Errorf("normalize interface name: %w", err)
+	}
+
 	var dhcpStart int
 	if meshCfg.IsGatewayMode() {
 		dhcpStart, err = network.CalculateAvailableDHCPStart(nodes, network.DefaultNetworkAddress, network.DefaultNetworkMask, network.DefaultDHCPAddressLimit)
 	} else {
 		// Also exclude the static address chosen for this node on this tick.
 		nodes = append(nodes, models.MeshNode{IpAddr: staticIP})
-		dhcpStart, err = network.CalculateMeshPointDHCPStart(nodes, network.DefaultDHCPAddressLimit)
+
+		pool, readErr := network.GetDHCPConfigWithReader(normalizedIface, deps.dhcpReader)
+		if readErr != nil {
+			return fmt.Errorf("read mesh point DHCP pool: %w", readErr)
+		}
+
+		// A missing or malformed offset is handled as no preference.
+		preferredStart, _ := strconv.Atoi(pool.Start)
+		dhcpStart, err = network.CalculateMeshPointDHCPStart(nodes, network.DefaultDHCPAddressLimit, preferredStart)
 	}
 
 	if err != nil {
 		return fmt.Errorf("calculate DHCP start: %w", err)
-	}
-
-	// dhcp and network sections are keyed by the interface without its br- prefix.
-	normalizedIface, err := util.InterfaceWithoutBridge(arw.Config.IFace)
-	if err != nil {
-		return fmt.Errorf("normalize interface name: %w", err)
 	}
 
 	err = network.SetNetworkConfigWithReader(normalizedIface, &network.UCINetwork{
