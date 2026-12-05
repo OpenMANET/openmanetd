@@ -4,8 +4,10 @@ import './SettingsLayout.css';
 
 const TABS = [
   { to: '/settings', label: 'General', end: true },
+  { to: '/settings/bluetooth', label: 'Bluetooth', end: false },
   { to: '/settings/wireless', label: 'Wireless', end: false },
   { to: '/settings/network', label: 'Network', end: false },
+  { to: '/settings/video', label: 'Video', end: false },
   { to: '/settings/firmware', label: 'Firmware', end: false },
   { to: '/settings/terminal', label: 'Terminal', end: false },
   { to: '/settings/logs', label: 'Logs', end: false },
