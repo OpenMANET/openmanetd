@@ -706,8 +706,30 @@ func TestReserveOnce_PointWithPeersFirstFree(t *testing.T) {
 	require.NoError(t, f.tick(t))
 
 	assert.Equal(t, "10.41.1.3", f.ahwlanIP(), "two or more peers switch the point to sequential first-free")
-	assert.Equal(t, "132", f.dhcpStart())
+	assert.Equal(t, "351", f.dhcpStart(), "fresh mesh points must start outside the gate address block")
 	assert.Equal(t, 1, f.reboots)
+}
+
+func TestReserveOnce_PointPoolSkipsReservedStaticAndDHCPAddresses(t *testing.T) {
+	f := newReservationFixture(t)
+	f.seedPeer(t, "aa:bb:cc:dd:ee:02", "10.41.1.95", 367)
+	f.seedPeer(t, "aa:bb:cc:dd:ee:03", "10.41.1.2", 100)
+
+	require.NoError(t, f.tick(t))
+
+	assert.Equal(t, "10.41.1.1", f.ahwlanIP())
+	assert.Equal(t, "383", f.dhcpStart(), "skip the peer static address at offset 351 and the following pool")
+}
+
+func TestReserveOnce_PointManagementAddressSkipsAdvertisedDHCPPool(t *testing.T) {
+	f := newReservationFixture(t)
+	f.seedPeer(t, "aa:bb:cc:dd:ee:02", "10.41.1.40", 257)
+	f.seedPeer(t, "aa:bb:cc:dd:ee:03", "10.41.1.41", 100)
+
+	require.NoError(t, f.tick(t))
+
+	assert.Equal(t, "10.41.1.17", f.ahwlanIP())
+	assert.Equal(t, "351", f.dhcpStart())
 }
 
 func TestReserveOnce_ConflictReReserves(t *testing.T) {

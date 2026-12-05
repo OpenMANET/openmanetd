@@ -743,7 +743,7 @@ func SelectAvailableStaticIPFromNodeData(nodes []models.MeshNode, gatewayMode bo
 			candidateIP := fmt.Sprintf("10.41.%d.%d", thirdOctet, fourthOctet)
 
 			// Check if this IP is already reserved
-			if !reservedIPs[candidateIP] {
+			if !reservedIPs[candidateIP] && !meshPointAddressInDHCPPool(nodes, thirdOctet*256+fourthOctet) {
 				// IP is available, return it
 				return candidateIP, nil
 			}
@@ -769,7 +769,7 @@ func SelectAvailableStaticIPFromNodeData(nodes []models.MeshNode, gatewayMode bo
 			candidateIP := fmt.Sprintf("10.41.%d.%d", thirdOctet, fourthOctet)
 
 			// Check if this IP is already reserved
-			if reservedIPs[candidateIP] {
+			if reservedIPs[candidateIP] || meshPointAddressInDHCPPool(nodes, thirdOctet*256+fourthOctet) {
 				// IP is reserved, continue to next candidate
 				continue
 			}
@@ -780,6 +780,19 @@ func SelectAvailableStaticIPFromNodeData(nodes []models.MeshNode, gatewayMode bo
 	}
 
 	return "", fmt.Errorf("no available IP addresses in %s/16 range", DefaultNetworkAddress)
+}
+
+// meshPointAddressInDHCPPool prevents a later management address allocation
+// from reusing a block already given to DHCP clients.
+func meshPointAddressInDHCPPool(nodes []models.MeshNode, offset int) bool {
+	for _, node := range nodes {
+		if node.UciDhcpStart.Valid && node.UciDhcpLimit.Valid && node.UciDhcpStart.Int64 > 0 &&
+			int64(offset) >= node.UciDhcpStart.Int64 && int64(offset)-node.UciDhcpStart.Int64 < node.UciDhcpLimit.Int64 {
+			return true
+		}
+	}
+
+	return false
 }
 
 // GetDeviceByName loads and returns the UCI device configuration by name.

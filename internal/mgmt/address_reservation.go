@@ -226,6 +226,19 @@ func (arw *AddressReservationWorker) applyReservationWithDeps(nodes []models.Mes
 		return fmt.Errorf("select available static IP: %w", err)
 	}
 
+	var dhcpStart int
+	if meshCfg.IsGatewayMode() {
+		dhcpStart, err = network.CalculateAvailableDHCPStart(nodes, network.DefaultNetworkAddress, network.DefaultNetworkMask, network.DefaultDHCPAddressLimit)
+	} else {
+		// Also exclude the static address chosen for this node on this tick.
+		nodes = append(nodes, models.MeshNode{IpAddr: staticIP})
+		dhcpStart, err = network.CalculateMeshPointDHCPStart(nodes, network.DefaultDHCPAddressLimit)
+	}
+
+	if err != nil {
+		return fmt.Errorf("calculate DHCP start: %w", err)
+	}
+
 	// dhcp and network sections are keyed by the interface without its br- prefix.
 	normalizedIface, err := util.InterfaceWithoutBridge(arw.Config.IFace)
 	if err != nil {
@@ -243,11 +256,6 @@ func (arw *AddressReservationWorker) applyReservationWithDeps(nodes []models.Mes
 	}, deps.networkReader)
 	if err != nil {
 		return fmt.Errorf("set network config: %w", err)
-	}
-
-	dhcpStart, err := network.CalculateAvailableDHCPStart(nodes, network.DefaultNetworkAddress, network.DefaultNetworkMask, network.DefaultDHCPAddressLimit)
-	if err != nil {
-		return fmt.Errorf("calculate DHCP start: %w", err)
 	}
 
 	dhcpConfig := &network.UCIDHCP{

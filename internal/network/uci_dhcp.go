@@ -555,7 +555,17 @@ type DHCPRange struct {
 // Note: This function accounts for existing DHCP ranges to prevent conflicts.
 // It attempts to find the lowest available start address that can accommodate
 // the desired limit without overlapping with existing ranges.
-func CalculateAvailableDHCPStart(nodes []models.MeshNode, networkAddr, subnetMask string, desiredLimit int) (int, error) { //nolint:gocognit
+func CalculateAvailableDHCPStart(nodes []models.MeshNode, networkAddr, subnetMask string, desiredLimit int) (int, error) {
+	return calculateAvailableDHCPStart(nodes, networkAddr, subnetMask, desiredLimit, false)
+}
+
+// CalculateMeshPointDHCPStart allocates from the documented mesh point
+// pool offset, skipping both advertised pools and reserved radio addresses.
+func CalculateMeshPointDHCPStart(nodes []models.MeshNode, desiredLimit int) (int, error) {
+	return calculateAvailableDHCPStart(nodes, DefaultNetworkAddress, DefaultNetworkMask, desiredLimit, true)
+}
+
+func calculateAvailableDHCPStart(nodes []models.MeshNode, networkAddr, subnetMask string, desiredLimit int, meshPoint bool) (int, error) { //nolint:gocognit
 	if desiredLimit <= 0 {
 		return 0, fmt.Errorf("desiredLimit must be greater than 0")
 	}
@@ -594,108 +604,70 @@ func CalculateAvailableDHCPStart(nodes []models.MeshNode, networkAddr, subnetMas
 		return 0, fmt.Errorf("network size too small")
 	}
 
-	// Collect existing DHCP ranges from records
+	// Gateways retain the existing search order. Mesh points start at the
+	// documented offset and stop before the operator's static ranges.
+	first, minimum := 100, 1
+
+	if meshPoint {
+		const (
+			meshPointStart = 351
+			meshPointEnd   = 253*256 - 1
+		)
+
+		first, minimum = meshPointStart, meshPointStart
+		networkSize = min(networkSize, meshPointEnd)
+	}
+
 	var existingRanges []DHCPRange
 
 	for _, node := range nodes {
-		// Ensure we have valid DHCP start and limit
-		if !node.UciDhcpStart.Valid || !node.UciDhcpLimit.Valid {
-			continue
+		if meshPoint {
+			if addr := net.ParseIP(node.IpAddr).To4(); addr != nil && addr[0] == ip[0] && addr[1] == ip[1] {
+				offset := int(addr[2])*256 + int(addr[3])
+				existingRanges = append(existingRanges, DHCPRange{Start: offset, End: offset})
+			}
 		}
 
-		// Parse start and limit
-		start := int(node.UciDhcpStart.Int64)
-		limit := int(node.UciDhcpLimit.Int64)
-
-		if start > 0 && limit > 0 {
-			existingRanges = append(existingRanges, DHCPRange{
-				Start: start,
-				End:   start + limit - 1,
-			})
+		if node.UciDhcpStart.Valid && node.UciDhcpLimit.Valid && node.UciDhcpStart.Int64 > 0 && node.UciDhcpLimit.Int64 > 0 {
+			start, limit := int(node.UciDhcpStart.Int64), int(node.UciDhcpLimit.Int64)
+			existingRanges = append(existingRanges, DHCPRange{Start: start, End: start + limit - 1})
 		}
 	}
 
-	// Sort ranges by start address for easier conflict detection
 	sort.Slice(existingRanges, func(i, j int) bool {
 		return existingRanges[i].Start < existingRanges[j].Start
 	})
 
-	// Find the first available gap that can fit our desired range
-	// Strategy: Prefer offset 100 if available, otherwise find the first gap starting from 100 going forward,
-	// and only if nothing found after 100, search before 100
-
-	// Helper function to check if a candidate range is available
-	checkCandidate := func(start int) bool {
-		if start < 1 || start+desiredLimit-1 > networkSize {
-			return false
-		}
-
-		proposedEnd := start + desiredLimit - 1
-		for _, existing := range existingRanges {
-			if rangesOverlap(start, proposedEnd, existing.Start, existing.End) {
-				return false
-			}
-		}
-
-		return true
+	if start := findDHCPGap(existingRanges, first, networkSize, desiredLimit); start != 0 {
+		return start, nil
 	}
 
-	// First, try offset 100 (preferred default)
-	if checkCandidate(100) {
-		return 100, nil
-	}
-
-	// If 100 doesn't work, scan from 100 forward to find the first available gap
-	candidate := 100
-	for candidate+desiredLimit-1 <= networkSize {
-		if checkCandidate(candidate) {
-			return candidate, nil
-		}
-
-		// Move past any conflicting range
-		moved := false
-
-		proposedEnd := candidate + desiredLimit - 1
-		for _, existing := range existingRanges {
-			if rangesOverlap(candidate, proposedEnd, existing.Start, existing.End) {
-				candidate = existing.End + 1
-				moved = true
-
-				break
-			}
-		}
-
-		if !moved {
-			candidate++
-		}
-	}
-
-	// If no space found after 100, search from offset 1 to 99
-	candidate = 1
-	for candidate < 100 && candidate+desiredLimit-1 <= networkSize {
-		if checkCandidate(candidate) {
-			return candidate, nil
-		}
-
-		// Move past any conflicting range
-		moved := false
-
-		proposedEnd := candidate + desiredLimit - 1
-		for _, existing := range existingRanges {
-			if rangesOverlap(candidate, proposedEnd, existing.Start, existing.End) {
-				candidate = existing.End + 1
-				moved = true
-
-				break
-			}
-		}
-
-		if !moved {
-			candidate++
+	if minimum < first {
+		if start := findDHCPGap(existingRanges, minimum, min(networkSize, first+desiredLimit-2), desiredLimit); start != 0 {
+			return start, nil
 		}
 	}
 
 	return 0, fmt.Errorf("no available DHCP range found for limit %d within network size %d", desiredLimit, networkSize)
+}
+
+func findDHCPGap(ranges []DHCPRange, first, last, limit int) int {
+	candidate := first
+	for _, reserved := range ranges {
+		if candidate > last-limit+1 || reserved.Start > candidate+limit-1 {
+			break
+		}
+
+		if rangesOverlap(candidate, candidate+limit-1, reserved.Start, reserved.End) {
+			candidate = reserved.End + 1
+		}
+	}
+
+	if candidate <= last-limit+1 {
+		return candidate
+	}
+
+	return 0
 }
 
 // rangesOverlap checks if two ranges overlap.
