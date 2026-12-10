@@ -9,7 +9,7 @@ require (
 	github.com/common-nighthawk/go-figure v0.0.0-20210622060536-734e95fb86be
 	github.com/coreywagehoft/go-tak v1.2.0
 	github.com/creack/pty v1.1.24
-	github.com/digineo/go-uci/v2 v2.0.0-20231120164223-60c14814b8fe
+	github.com/digineo/go-uci/v2 v2.0.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/gen2brain/alsa v0.6.0
 	github.com/gen2brain/malgo v0.11.26
