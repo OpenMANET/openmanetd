@@ -46,10 +46,10 @@ require github.com/warthog618/go-gpiocdev v0.10.0
 
 require github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 
-require cel.dev/cel-go v0.32.0 // indirect
+require cel.dev/cel-go v0.33.2 // indirect
 
 require (
-	buf.build/go/protovalidate v1.4.0
+	buf.build/go/protovalidate v1.4.1
 	cel.dev/expr v0.25.3 // indirect
 	connectrpc.com/validate v0.7.0
 	filippo.io/edwards25519 v1.2.0 // indirect
