@@ -14,6 +14,7 @@ import (
 
 	"github.com/common-nighthawk/go-figure"
 	"github.com/openmanet/openmanetd/internal/auth"
+	"github.com/openmanet/openmanetd/internal/battery"
 	batmanadv "github.com/openmanet/openmanetd/internal/batman-adv"
 	"github.com/openmanet/openmanetd/internal/blos"
 	"github.com/openmanet/openmanetd/internal/comms"
@@ -260,11 +261,15 @@ func Start(staticFS fs.FS) {
 	setupSnapshotter := newWizardSnapshotter(setupReader)
 	setupRNG := rand.New(rand.NewSource(time.Now().UnixNano()))
 
+	batteryMonitor := battery.NewMonitor()
+	batteryMonitor.Start(ctx)
+
 	apiServer := server.APIServer{
 		Cfg:                   cfg,
 		Log:                   logger.GetLogger("api"),
 		DB:                    db,
 		GPS:                   gps,
+		Battery:               batteryMonitor,
 		BLOSManager:           blosManager,
 		Tailscale:             blosManager,
 		CommsManager:          commsManager,

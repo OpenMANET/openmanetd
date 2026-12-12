@@ -109,6 +109,14 @@ export const ICONS = Object.assign(Object.create(null), {
     </svg>
   ),
 
+  // Horizontal battery with terminal nub and charge bars.
+  battery: (
+    <svg {...SVG_PROPS} data-icon="battery">
+      <rect x="2" y="4" width="11" height="8" />
+      <path d="M13 6h1v4h-1M5 6v4M8 6v4" />
+    </svg>
+  ),
+
   // Arrow leaving an open door.
   signout: (
     <svg {...SVG_PROPS} data-icon="signout">
