@@ -1,0 +1,102 @@
+/* =============================================================================
+ * BatteryPower.css — Layout glue for the Battery Power telemetry page
+ * ============================================================================= */
+
+.battery-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.battery-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.battery-hw-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 18px;
+}
+
+@media (max-width: 900px) {
+  .battery-kpi-grid,
+  .battery-charts-grid,
+  .battery-hw-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .battery-kpi-grid,
+  .battery-charts-grid,
+  .battery-hw-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.battery-kpi-value {
+  font-size: 28px;
+  line-height: 1.1;
+  color: var(--text);
+}
+
+.battery-kpi-value.ok { color: var(--ok); }
+.battery-kpi-value.warn { color: var(--warn); }
+.battery-kpi-value.crit { color: var(--crit); }
+.battery-kpi-value.accent { color: var(--accent); }
+
+.battery-kpi-sub {
+  font-size: 11px;
+  color: var(--muted);
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.battery-bar-track {
+  width: 100%;
+  height: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  position: relative;
+  overflow: hidden;
+}
+
+.battery-bar-fill {
+  height: 100%;
+  background: var(--ok);
+  transition: width 0.35s ease;
+}
+
+.battery-bar-fill.warn { background: var(--warn); }
+.battery-bar-fill.crit { background: var(--crit); }
+
+.battery-chart-wrap {
+  position: relative;
+  width: 100%;
+  height: 220px;
+  background: var(--bg-2);
+  border: 1px solid var(--border-subtle);
+}
+
+.battery-chart-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: crosshair;
+}
+
+.battery-chart-tooltip {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border-hi);
+  padding: 5px 8px;
+  font-size: 11px;
+  color: var(--text);
+  pointer-events: none;
+  white-space: nowrap;
+}

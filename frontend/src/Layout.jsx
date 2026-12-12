@@ -10,25 +10,20 @@ import NavIcon from './components/NavIcon.jsx';
 import { MOBILE_BREAKPOINT } from './constants.js';
 import './Layout.css';
 
-// Nav items grouped by section. Operations = day-to-day use, System = admin.
-const NAV_GROUPS = [
-  {
-    label: 'Operations',
-    items: [
-      { to: '/',          label: 'Dashboard', short: 'Home',  icon: 'dashboard' },
-      { to: '/comms',     label: 'Comms',     short: 'Comms', icon: 'comms' },
-      { to: '/topology',  label: 'Topology',  short: 'Topo',  icon: 'topology' },
-      { to: '/gps',       label: 'GPS / GNSS', short: 'GPS',  icon: 'gps' },
-      { to: '/blos',      label: 'BLOS',      short: 'BLOS',  icon: 'blos' },
-    ],
-  },
-  {
-    label: 'System',
-    items: [
-      { to: '/settings',  label: 'Settings',  short: 'Config', icon: 'settings' },
-    ],
-  },
+const BASE_OPERATIONS_ITEMS = [
+  { to: '/',          label: 'Dashboard', short: 'Home',  icon: 'dashboard' },
+  { to: '/comms',     label: 'Comms',     short: 'Comms', icon: 'comms' },
+  { to: '/topology',  label: 'Topology',  short: 'Topo',  icon: 'topology' },
+  { to: '/gps',       label: 'GPS / GNSS', short: 'GPS',  icon: 'gps' },
+  { to: '/blos',      label: 'BLOS',      short: 'BLOS',  icon: 'blos' },
 ];
+
+const BATTERY_NAV_ITEM = {
+  to: '/battery',
+  label: 'Battery Power',
+  short: 'Power',
+  icon: 'battery',
+};
 
 // Bottom tab bar — 4 primary tabs plus a "More" overflow for the rest.
 const PRIMARY_TABS = [
@@ -37,7 +32,7 @@ const PRIMARY_TABS = [
   { to: '/topology', short: 'Topo',  icon: 'topology' },
   { to: '/gps',      short: 'GPS',   icon: 'gps' },
 ];
-const OVERFLOW_TABS = [
+const BASE_OVERFLOW_TABS = [
   { to: '/blos',     label: 'BLOS',     icon: 'blos' },
   { to: '/settings', label: 'Settings', icon: 'settings' },
 ];
@@ -53,6 +48,39 @@ export default function Layout() {
     () => typeof window !== 'undefined' && window.innerWidth <= MOBILE_BREAKPOINT
   );
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [hasBattery, setHasBattery] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/system/battery')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data && data.available) {
+          setHasBattery(true);
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  const navGroups = [
+    {
+      label: 'Operations',
+      items: hasBattery
+        ? [...BASE_OPERATIONS_ITEMS, BATTERY_NAV_ITEM]
+        : BASE_OPERATIONS_ITEMS,
+    },
+    {
+      label: 'System',
+      items: [
+        { to: '/settings',  label: 'Settings',  short: 'Config', icon: 'settings' },
+      ],
+    },
+  ];
+
+  const overflowTabs = hasBattery
+    ? [{ to: '/battery', label: 'Battery Power', icon: 'battery' }, ...BASE_OVERFLOW_TABS]
+    : BASE_OVERFLOW_TABS;
 
   useEffect(() => {
     let timeoutId = null;
@@ -91,7 +119,7 @@ export default function Layout() {
           <>
             <div className="tab-sheet-scrim" onClick={() => setSheetOpen(false)} />
             <nav className="tab-sheet" role="menu">
-              {OVERFLOW_TABS.map((item) => (
+              {overflowTabs.map((item) => (
                 <NavLink
                   key={item.to}
                   to={item.to}
@@ -160,7 +188,7 @@ export default function Layout() {
           </button>
         </div>
         <div className="sidebar-nav">
-          {NAV_GROUPS.map((group) => (
+          {navGroups.map((group) => (
             <React.Fragment key={group.label}>
               <div className="sidebar-group-label">{group.label}</div>
               {group.items.map((item) => (

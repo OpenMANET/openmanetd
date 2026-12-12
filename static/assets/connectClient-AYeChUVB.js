@@ -1,0 +1,1 @@
+import{i as e,t,v as n}from"./vendor-connect-rKO5eGh8.js";var r=t({baseUrl:`/rpc`,interceptors:[t=>async r=>{try{return await t(r)}catch(t){throw t instanceof e&&t.code===n.Unauthenticated&&window.dispatchEvent(new Event(`session-expired`)),t}}]});export{r as t};
