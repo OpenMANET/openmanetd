@@ -21,16 +21,18 @@ const (
 // BatteryReading represents a single instantaneous measurement from a battery
 // telemetry provider (I2C, SMBus, sysfs, HID, UART, etc.).
 type BatteryReading struct {
-	Protocol   string
-	Source     string
-	Address    string
-	Sensor     string
-	VoltageV   float64
-	ShuntMV    float64
-	CurrentMA  float64
-	PowerW     float64
-	Percentage float64
-	State      string
+	Protocol       string
+	ChargeProtocol string
+	CCCVPhase      string
+	Source         string
+	Address        string
+	Sensor         string
+	VoltageV       float64
+	ShuntMV        float64
+	CurrentMA      float64
+	PowerW         float64
+	Percentage     float64
+	State          string
 }
 
 // BatteryProvider reads instantaneous battery telemetry from a hardware or OS
@@ -51,33 +53,37 @@ type batterySample struct {
 }
 
 type batteryResponse struct {
-	Available  bool            `json:"available"`
-	Protocol   string          `json:"protocol"`
-	Bus        string          `json:"bus"`
-	Address    string          `json:"address"`
-	Sensor     string          `json:"sensor"`
-	VoltageV   float64         `json:"voltage_v"`
-	ShuntMV    float64         `json:"shunt_mv"`
-	CurrentMA  float64         `json:"current_ma"`
-	PowerW     float64         `json:"power_w"`
-	Percentage float64         `json:"percentage"`
-	State      string          `json:"state"`
-	History    []batterySample `json:"history"`
-	Error      string          `json:"error,omitempty"`
+	Available      bool            `json:"available"`
+	Protocol       string          `json:"protocol"`
+	ChargeProtocol string          `json:"charge_protocol"`
+	CCCVPhase      string          `json:"cccv_phase"`
+	Bus            string          `json:"bus"`
+	Address        string          `json:"address"`
+	Sensor         string          `json:"sensor"`
+	VoltageV       float64         `json:"voltage_v"`
+	ShuntMV        float64         `json:"shunt_mv"`
+	CurrentMA      float64         `json:"current_ma"`
+	PowerW         float64         `json:"power_w"`
+	Percentage     float64         `json:"percentage"`
+	State          string          `json:"state"`
+	History        []batterySample `json:"history"`
+	Error          string          `json:"error,omitempty"`
 }
 
 type batteryMonitor struct {
-	providers []BatteryProvider
-	mu        sync.RWMutex
-	available bool
-	lastErr   string
-	protocol  string
-	bus       string
-	address   string
-	sensor    string
-	latest    batterySample
-	state     string
-	history   []batterySample
+	providers      []BatteryProvider
+	mu             sync.RWMutex
+	available      bool
+	lastErr        string
+	protocol       string
+	chargeProtocol string
+	cccvPhase      string
+	bus            string
+	address        string
+	sensor         string
+	latest         batterySample
+	state          string
+	history        []batterySample
 }
 
 func newBatteryMonitor(providers ...BatteryProvider) *batteryMonitor {
@@ -156,6 +162,14 @@ func (m *batteryMonitor) sampleOnce(ctx context.Context) {
 	m.available = true
 	m.lastErr = ""
 	m.protocol = reading.Protocol
+	m.chargeProtocol = reading.ChargeProtocol
+	if m.chargeProtocol == "" {
+		m.chargeProtocol = "CCCV"
+	}
+	m.cccvPhase = reading.CCCVPhase
+	if m.cccvPhase == "" {
+		m.cccvPhase = classifyCCCVPhase(reading.CurrentMA, reading.VoltageV)
+	}
 	m.bus = reading.Source
 	m.address = reading.Address
 	m.sensor = reading.Sensor
@@ -178,19 +192,21 @@ func (m *batteryMonitor) snapshot() batteryResponse {
 	copy(histCopy, m.history)
 
 	return batteryResponse{
-		Available:  m.available,
-		Protocol:   m.protocol,
-		Bus:        m.bus,
-		Address:    m.address,
-		Sensor:     m.sensor,
-		VoltageV:   m.latest.VoltageV,
-		ShuntMV:    m.latest.ShuntMV,
-		CurrentMA:  m.latest.CurrentMA,
-		PowerW:     m.latest.PowerW,
-		Percentage: m.latest.Percentage,
-		State:      m.state,
-		History:    histCopy,
-		Error:      m.lastErr,
+		Available:      m.available,
+		Protocol:       m.protocol,
+		ChargeProtocol: m.chargeProtocol,
+		CCCVPhase:      m.cccvPhase,
+		Bus:            m.bus,
+		Address:        m.address,
+		Sensor:         m.sensor,
+		VoltageV:       m.latest.VoltageV,
+		ShuntMV:        m.latest.ShuntMV,
+		CurrentMA:      m.latest.CurrentMA,
+		PowerW:         m.latest.PowerW,
+		Percentage:     m.latest.Percentage,
+		State:          m.state,
+		History:        histCopy,
+		Error:          m.lastErr,
 	}
 }
 
@@ -208,6 +224,28 @@ func classifyBatteryState(currentMA, voltageV float64) string {
 	}
 
 	return "idle"
+}
+
+// classifyCCCVPhase returns the Li-ion CC/CV (Constant Current / Constant Voltage)
+// phase from instantaneous pack current and voltage.
+func classifyCCCVPhase(currentMA, voltageV float64) string {
+	if currentMA > batteryChargeMA {
+		if voltageV >= batteryFullThreshold {
+			return "cv"
+		}
+
+		return "cc"
+	}
+
+	if currentMA >= batteryDischargeMA && voltageV >= batteryFullThreshold {
+		return "full"
+	}
+
+	if currentMA < batteryDischargeMA {
+		return "discharge"
+	}
+
+	return "standby"
 }
 
 // voltageTo3SPercent maps 3S Li-ion pack voltage (9.6V - 12.6V) to 0-100%.

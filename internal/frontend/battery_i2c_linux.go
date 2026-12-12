@@ -63,16 +63,18 @@ func (p *ina219I2CProvider) Read(_ context.Context) (BatteryReading, error) {
 	voltageV := float64(busRaw>>3) * 0.004
 
 	return BatteryReading{
-		Protocol:   "i2c",
-		Source:     p.devicePath,
-		Address:    fmt.Sprintf("0x%02x", p.address),
-		Sensor:     "INA219",
-		VoltageV:   voltageV,
-		ShuntMV:    shuntMV,
-		CurrentMA:  currentMA,
-		PowerW:     voltageV * (currentMA / 1000.0),
-		Percentage: voltageTo3SPercent(voltageV),
-		State:      classifyBatteryState(currentMA, voltageV),
+		Protocol:       "i2c",
+		ChargeProtocol: "CCCV",
+		CCCVPhase:      classifyCCCVPhase(currentMA, voltageV),
+		Source:         p.devicePath,
+		Address:        fmt.Sprintf("0x%02x", p.address),
+		Sensor:         "INA219",
+		VoltageV:       voltageV,
+		ShuntMV:        shuntMV,
+		CurrentMA:      currentMA,
+		PowerW:         voltageV * (currentMA / 1000.0),
+		Percentage:     voltageTo3SPercent(voltageV),
+		State:          classifyBatteryState(currentMA, voltageV),
 	}, nil
 }
 

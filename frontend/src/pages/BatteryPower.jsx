@@ -307,6 +307,17 @@ export default function BatteryPower() {
   const powerW = data?.power_w ?? 0;
   const state = data?.state || 'unknown';
   const protocolLabel = (data?.protocol || 'i2c').toUpperCase();
+  const chargeProtocol = data?.charge_protocol || 'CCCV';
+  const cccvPhase = data?.cccv_phase || '';
+
+  const cccvLabels = {
+    cc: 'CC (Constant Current)',
+    cv: 'CV (Constant Voltage)',
+    full: 'Full / Terminated',
+    discharge: 'Discharging',
+    standby: 'Standby',
+  };
+  const cccvLabel = cccvLabels[cccvPhase] || state.toUpperCase();
 
   const remainingMah = (pct / 100) * capacityMah;
   let timeRemainingLabel;
@@ -315,9 +326,18 @@ export default function BatteryPower() {
   if (state === 'charging') {
     const chargeCurrent = Math.max(currentMa, 1);
     const neededMah = Math.max(0, capacityMah - remainingMah);
-    const minsToFull = currentMa > 20 ? (neededMah / chargeCurrent) * 60 : null;
+    let minsToFull = currentMa > 20 ? (neededMah / chargeCurrent) * 60 : null;
+    if (minsToFull != null && cccvPhase === 'cv') {
+      // CV phase tapers current asymptotically; apply 1.35x taper factor
+      minsToFull *= 1.35;
+    }
     timeRemainingLabel = minsToFull != null ? formatDuration(minsToFull) : 'Charging';
-    timeSubLabel = minsToFull != null ? 'Est. time to full' : 'External power connected';
+    timeSubLabel =
+      cccvPhase === 'cv'
+        ? 'CV taper · est. to full'
+        : cccvPhase === 'cc'
+        ? 'CC bulk · est. to full'
+        : 'External power connected';
   } else if (state === 'full') {
     timeRemainingLabel = 'Full';
     timeSubLabel = 'External power connected';
@@ -492,7 +512,11 @@ export default function BatteryPower() {
           <div className="battery-hw-grid">
             <div className="kv">
               <span className="k">Protocol</span>
-              <span className="v">{protocolLabel}</span>
+              <span className="v">{protocolLabel} / {chargeProtocol}</span>
+            </div>
+            <div className="kv">
+              <span className="k">CCCV Phase</span>
+              <span className="v">{cccvLabel}</span>
             </div>
             <div className="kv">
               <span className="k">Source</span>

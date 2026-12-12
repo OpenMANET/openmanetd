@@ -70,6 +70,33 @@ func TestClassifyBatteryState(t *testing.T) {
 	}
 }
 
+func TestClassifyCCCVPhase(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		currentMA float64
+		voltageV  float64
+		want      string
+	}{
+		{name: "cc_bulk", currentMA: 500, voltageV: 11.6, want: "cc"},
+		{name: "cv_taper", currentMA: 120, voltageV: 12.55, want: "cv"},
+		{name: "full", currentMA: 0, voltageV: 12.55, want: "full"},
+		{name: "discharge", currentMA: -140, voltageV: 12.1, want: "discharge"},
+		{name: "standby", currentMA: -5, voltageV: 11.5, want: "standby"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := classifyCCCVPhase(tc.currentMA, tc.voltageV); got != tc.want {
+				t.Fatalf("classifyCCCVPhase(%v, %v) = %q, want %q", tc.currentMA, tc.voltageV, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBatteryMonitorProviderFallbackAndHandler(t *testing.T) {
 	t.Parallel()
 
@@ -109,6 +136,10 @@ func TestBatteryMonitorProviderFallbackAndHandler(t *testing.T) {
 
 	if !resp.Available || resp.Protocol != "smbus" || resp.Sensor != "BQ40Z50" {
 		t.Fatalf("unexpected response: %+v", resp)
+	}
+
+	if resp.ChargeProtocol != "CCCV" || resp.CCCVPhase != "discharge" {
+		t.Fatalf("unexpected CCCV fields: protocol=%q phase=%q", resp.ChargeProtocol, resp.CCCVPhase)
 	}
 
 	if len(resp.History) != 1 {
