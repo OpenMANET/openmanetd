@@ -355,7 +355,21 @@ function HostInspector({ host, meshData, ipByHostname, hostById, edges, algorith
       </div>
       <div className="kv">
         <span className="k">IP</span>
-        <span className="v">{ip}</span>
+        <span className="v">
+          {ip && ip !== '—' ? (
+            <a
+              href={`https://${ip}:8081/`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="topo-ip-link"
+              title={`Open ${host.baseHostname || ip} control panel`}
+            >
+              {ip}
+            </a>
+          ) : (
+            '—'
+          )}
+        </span>
       </div>
       <div className="kv">
         <span className="k">Segment</span>
