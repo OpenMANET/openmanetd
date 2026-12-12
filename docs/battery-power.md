@@ -4,8 +4,8 @@ The **Battery Power** page (`/battery`) provides live battery telemetry, remaini
 
 ## How It Works
 
-* **Conditional Sidebar Tab:** On load, the UI queries `GET /api/system/battery`. The **Battery Power** tab only appears in the left sidebar (and mobile overflow menu) when `available: true` is returned, keeping the interface clean on radios without battery hardware.
-* **Background Telemetry Sampler:** `internal/frontend/battery.go` polls registered `BatteryProvider` implementations every 2 seconds and stores up to 900 samples (~30 minutes) in an in-memory ring buffer.
+* **Conditional Sidebar Tab:** On load, the UI calls `BatteryService.GetBatteryStatus` over ConnectRPC. The **Battery Power** tab only appears in the left sidebar (and mobile overflow menu) when `available: true` is returned, keeping the interface clean on radios without battery hardware.
+* **Background Telemetry Sampler:** `internal/battery/monitor.go` polls registered `battery.Provider` implementations every 2 seconds and stores up to 900 samples (~30 minutes) in an in-memory ring buffer, exposed via `openmanet.battery.v1.BatteryService/GetBatteryStatus`.
 * **KPI Cards & Graphs:**
   * **Battery Remaining (`%`):** Mapped from a 3S Li-ion open-circuit voltage curve (`9.60 V`–`12.60 V`), with per-cell voltage estimate and remaining `mAh`.
   * **Est. Time Remaining:** Computed from the selected **Pack Capacity** (`2000`–`10000 mAh`, persisted in `localStorage`) and instantaneous load/charge current.
@@ -14,16 +14,16 @@ The **Battery Power** page (`/battery`) provides live battery telemetry, remaini
 
 ## Extensible Provider Architecture
 
-Battery telemetry is abstracted behind the `BatteryProvider` interface in `internal/frontend/battery.go`:
+Battery telemetry is abstracted behind the `battery.Provider` interface in `internal/battery/monitor.go`:
 
 ```go
-type BatteryProvider interface {
+type Provider interface {
 	Name() string
-	Read(ctx context.Context) (BatteryReading, error)
+	Read(ctx context.Context) (Reading, error)
 }
 ```
 
-Currently, `ina219I2CProvider` (`internal/frontend/battery_i2c_linux.go`) implements the `i2c` protocol for `/dev/i2c-1` at address `0x41`. Additional protocols (e.g., SMBus, `/sys/class/power_supply`, USB HID, or UART BMS) can be added by implementing `BatteryProvider` and passing them to `newBatteryMonitor(...)`.
+Currently, `ina219I2CProvider` (`internal/battery/i2c_linux.go`) implements the `i2c` protocol for `/dev/i2c-1` at address `0x41`. Additional protocols (e.g., SMBus, `/sys/class/power_supply`, USB HID, or UART BMS) can be added by implementing `battery.Provider` and passing them to `battery.NewMonitor(...)`.
 
 ---
 

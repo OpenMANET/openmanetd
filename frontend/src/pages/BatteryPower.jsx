@@ -3,8 +3,34 @@
 // =============================================================================
 
 import { useState, useRef, useMemo, useCallback, useEffect } from 'react';
+import { createClient } from '@connectrpc/connect';
+import { transport } from '../services/connectClient.js';
+import { BatteryService } from '../gen/openmanet/battery/v1/battery_service_pb.js';
+import { BatteryState, CCCVPhase } from '../gen/openmanet/battery/v1/battery_pb.js';
 import { useVisibleInterval } from '../hooks/useVisibleInterval.js';
 import './BatteryPower.css';
+
+const batteryClient = createClient(BatteryService, transport);
+
+const STATE_NAMES = {
+  [BatteryState.CHARGING]: 'charging',
+  [BatteryState.DISCHARGING]: 'discharging',
+  [BatteryState.FULL]: 'full',
+  [BatteryState.IDLE]: 'idle',
+};
+
+const CCCV_NAMES = {
+  [CCCVPhase.CC]: 'cc',
+  [CCCVPhase.CV]: 'cv',
+  [CCCVPhase.FULL]: 'full',
+  [CCCVPhase.DISCHARGE]: 'discharge',
+  [CCCVPhase.STANDBY]: 'standby',
+};
+
+function protoTimestampToMs(ts) {
+  if (!ts) return 0;
+  return Number(ts.seconds ?? 0) * 1000 + Math.floor(Number(ts.nanos ?? 0) / 1e6);
+}
 
 const POLL_MS = 2000;
 const CAPACITY_STORAGE_KEY = 'openmanet_battery_capacity_mah';
@@ -245,10 +271,32 @@ export default function BatteryPower() {
 
   const fetchBattery = useCallback(async () => {
     try {
-      const res = await fetch('/api/system/battery');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      setData(json);
+      const resp = await batteryClient.getBatteryStatus({});
+      const history = (resp.history || []).map((s) => ({
+        ts_ms: protoTimestampToMs(s.timestamp),
+        voltage_v: s.voltageV ?? 0,
+        shunt_mv: s.shuntMv ?? 0,
+        current_ma: s.currentMa ?? 0,
+        power_w: s.powerW ?? 0,
+        percentage: s.percentage ?? 0,
+      }));
+      setData({
+        available: Boolean(resp.available),
+        protocol: resp.protocol || 'i2c',
+        charge_protocol: resp.chargeProtocol || 'CCCV',
+        cccv_phase: CCCV_NAMES[resp.cccvPhase] || '',
+        bus: resp.bus || '/dev/i2c-1',
+        address: resp.address || '0x41',
+        sensor: resp.sensor || 'INA219',
+        voltage_v: resp.voltageV ?? 0,
+        shunt_mv: resp.shuntMv ?? 0,
+        current_ma: resp.currentMa ?? 0,
+        power_w: resp.powerW ?? 0,
+        percentage: resp.percentage ?? 0,
+        state: STATE_NAMES[resp.state] || 'unknown',
+        history,
+        error: resp.error || '',
+      });
       setError(null);
     } catch (err) {
       setError(err.message || 'Failed to read battery telemetry');

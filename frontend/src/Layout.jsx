@@ -4,7 +4,10 @@
 
 import React, { useState, useEffect } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
+import { createClient } from '@connectrpc/connect';
 import { useAuth } from './contexts/useAuth.js';
+import { transport } from './services/connectClient.js';
+import { BatteryService } from './gen/openmanet/battery/v1/battery_service_pb.js';
 import SetupDismissBanner from './components/SetupDismissBanner.jsx';
 import NavIcon from './components/NavIcon.jsx';
 import { MOBILE_BREAKPOINT } from './constants.js';
@@ -24,6 +27,8 @@ const BATTERY_NAV_ITEM = {
   short: 'Power',
   icon: 'battery',
 };
+
+const batteryClient = createClient(BatteryService, transport);
 
 // Bottom tab bar — 4 primary tabs plus a "More" overflow for the rest.
 const PRIMARY_TABS = [
@@ -52,8 +57,7 @@ export default function Layout() {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/system/battery')
-      .then((res) => (res.ok ? res.json() : null))
+    batteryClient.getBatteryStatus({})
       .then((data) => {
         if (active && data && data.available) {
           setHasBattery(true);

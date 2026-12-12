@@ -49,7 +49,6 @@ type Server struct {
 	cfg          *config.Config
 	sessionStore *auth.SessionStore
 	cpu          *cpuSampler
-	battery      *batteryMonitor
 	term         *terminal.Manager
 	rpcProxy     http.Handler
 	authProxy    http.Handler
@@ -109,9 +108,6 @@ func NewFrontendServer(ctx context.Context, cfg *config.Config, staticFS fs.FS, 
 	cpu := newCPUSampler()
 	cpu.Start(ctx)
 
-	battery := newBatteryMonitor()
-	battery.Start(ctx)
-
 	rpcProxy, authProxy := buildAPIProxies(apiAddr, log)
 
 	return &Server{
@@ -120,7 +116,6 @@ func NewFrontendServer(ctx context.Context, cfg *config.Config, staticFS fs.FS, 
 		hub:          hub,
 		cfg:          cfg,
 		cpu:          cpu,
-		battery:      battery,
 		indexHTML:    indexHTML,
 		sessionStore: sessionStore,
 		authEnabled:  authEnabled,
@@ -289,7 +284,6 @@ func (s *Server) handler() http.Handler {
 
 	// System management API endpoints.
 	mux.HandleFunc("/api/system/info", s.handleSystemInfo)
-	mux.HandleFunc("/api/system/battery", s.handleSystemBattery)
 	mux.HandleFunc("/api/system/processes", s.handleSystemProcesses)
 	mux.HandleFunc("/api/system/storage", s.handleSystemStorage)
 	mux.HandleFunc("/api/system/logs", s.handleSystemLogs)
