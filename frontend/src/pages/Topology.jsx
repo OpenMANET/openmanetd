@@ -332,9 +332,17 @@ function GossipCoverageBadge({ coverage }) {
   );
 }
 
+function peerControlPanelHref(ip) {
+  if (!ip || ip === '—') return null;
+  if (typeof window === 'undefined') return `https://${ip}/`;
+  const port = window.location.port ? `:${window.location.port}` : '';
+  return `${window.location.protocol}//${ip}${port}/`;
+}
+
 function HostInspector({ host, meshData, ipByHostname, hostById, edges, algorithm }) {
   const role = roleLabelForHost(host, meshData);
   const ip = ipByHostname.get((host.baseHostname || '').toLowerCase()) || '—';
+  const ipHref = peerControlPanelHref(ip);
   const isRemote = isRemoteSegmentId(host.segmentId);
   const segmentLabel = isRemote ? 'REMOTE' : 'LOCAL';
   const onMyRoute = host.isSelf || Boolean(host.myHardIfname);
@@ -355,7 +363,21 @@ function HostInspector({ host, meshData, ipByHostname, hostById, edges, algorith
       </div>
       <div className="kv">
         <span className="k">IP</span>
-        <span className="v">{ip}</span>
+        <span className="v">
+          {ipHref ? (
+            <a
+              href={ipHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="topo-ip-link"
+              title={`Open ${host.baseHostname || ip} control panel`}
+            >
+              {ip}
+            </a>
+          ) : (
+            '—'
+          )}
+        </span>
       </div>
       <div className="kv">
         <span className="k">Segment</span>
