@@ -2,6 +2,8 @@
 
 The **Battery Power** page (`/battery`) provides live battery telemetry, remaining runtime estimation, CC/CV charging phase detection, and 30-minute rolling history graphs inside the OpenMANET web UI.
 
+![Battery Power page](images/battery-power.png)
+
 ## How It Works
 
 * **Conditional Sidebar Tab:** On load, the UI calls `BatteryService.GetBatteryStatus` over ConnectRPC. The **Battery Power** tab only appears in the left sidebar (and mobile overflow menu) when `available: true` is returned, keeping the interface clean on radios without battery hardware.
