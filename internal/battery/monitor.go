@@ -25,12 +25,12 @@ type Reading struct {
 	Source         string
 	Address        string
 	Sensor         string
+	State          string
 	VoltageV       float64
 	ShuntMV        float64
 	CurrentMA      float64
 	PowerW         float64
 	Percentage     float64
-	State          string
 }
 
 // Provider reads instantaneous battery telemetry from a hardware or OS backend.
@@ -51,28 +51,27 @@ type Sample struct {
 
 // Snapshot is an immutable point-in-time view of battery telemetry and history.
 type Snapshot struct {
-	Available      bool
 	Protocol       string
 	ChargeProtocol string
 	CCCVPhase      string
 	Bus            string
 	Address        string
 	Sensor         string
+	State          string
+	Error          string
+	History        []Sample
 	VoltageV       float64
 	ShuntMV        float64
 	CurrentMA      float64
 	PowerW         float64
 	Percentage     float64
-	State          string
-	History        []Sample
-	Error          string
+	Available      bool
 }
 
 // Monitor periodically samples registered battery providers and retains history.
 type Monitor struct {
 	providers      []Provider
-	mu             sync.RWMutex
-	available      bool
+	history        []Sample
 	lastErr        string
 	protocol       string
 	chargeProtocol string
@@ -80,9 +79,10 @@ type Monitor struct {
 	bus            string
 	address        string
 	sensor         string
-	latest         Sample
 	state          string
-	history        []Sample
+	latest         Sample
+	mu             sync.RWMutex
+	available      bool
 }
 
 // NewMonitor creates a Monitor that probes the given providers in order.
