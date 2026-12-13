@@ -109,3 +109,59 @@ func TestMonitorProviderFallback(t *testing.T) {
 		t.Fatalf("expected 1 history sample, got %d", len(snap.History))
 	}
 }
+
+func TestMonitorAllFailAndHistoryRingBuffer(t *testing.T) {
+	t.Parallel()
+
+	// Default constructor uses INA219 provider
+	def := NewMonitor()
+	if len(def.providers) != 1 || def.providers[0].Name() != "i2c" {
+		t.Fatalf("expected default i2c provider, got %+v", def.providers)
+	}
+
+	// All providers failing sets available=false and lastErr
+	failing := &stubProvider{name: "i2c", err: errors.New("bus down")}
+	monFail := NewMonitor(failing)
+	monFail.SampleOnce(context.Background())
+
+	snapFail := monFail.Snapshot()
+	if snapFail.Available || snapFail.Error != "bus down" {
+		t.Fatalf("expected unavailable with 'bus down', got %+v", snapFail)
+	}
+
+	// Ring buffer caps at historyCap (900)
+	okProv := &stubProvider{
+		name: "i2c",
+		reading: Reading{
+			Protocol:   "i2c",
+			Source:     "/dev/i2c-1",
+			Address:    "0x41",
+			Sensor:     "INA219",
+			VoltageV:   12.0,
+			CurrentMA:  -100,
+			PowerW:     -1.2,
+			Percentage: 82.0,
+			State:      "discharging",
+		},
+	}
+
+	mon := NewMonitor(okProv)
+	for range historyCap + 10 {
+		mon.SampleOnce(context.Background())
+	}
+
+	snap := mon.Snapshot()
+	if len(snap.History) != historyCap {
+		t.Fatalf("expected history capped at %d, got %d", historyCap, len(snap.History))
+	}
+
+	// Start and cancel context cleanly
+	ctx, cancel := context.WithCancel(context.Background())
+	monStart := NewMonitor(okProv)
+	monStart.Start(ctx)
+	cancel()
+
+	if !monStart.Snapshot().Available {
+		t.Fatal("expected Start to take initial sample")
+	}
+}

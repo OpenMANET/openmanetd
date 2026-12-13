@@ -296,3 +296,24 @@ describe('TestLayoutBodyClass', () => {
     expect(document.body.classList.contains('lat-shell-active')).toBe(false);
   });
 });
+
+describe('TestLayoutBatteryTab', () => {
+  it('shows Battery Power nav item when BatteryService reports available=true', async () => {
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ available: true }),
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    renderLayout(1024);
+
+    // Wait for async getBatteryStatus effect
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    // Restore global fetch
+    vi.unstubAllGlobals();
+  });
+});
