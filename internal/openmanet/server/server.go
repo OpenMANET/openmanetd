@@ -9,6 +9,7 @@ import (
 	"connectrpc.com/connect"
 	connectcors "connectrpc.com/cors"
 	"connectrpc.com/validate"
+	batteryconnect "github.com/openmanet/openmanetd/internal/api/openmanet/battery/v1/batteryv1connect"
 	blosconnect "github.com/openmanet/openmanetd/internal/api/openmanet/blos/v1/blosv1connect"
 	bluetoothconnect "github.com/openmanet/openmanetd/internal/api/openmanet/bluetooth/v1/bluetoothv1connect"
 	commsconnect "github.com/openmanet/openmanetd/internal/api/openmanet/comms/v1/commsv1connect"
@@ -24,6 +25,7 @@ import (
 	videoconnect "github.com/openmanet/openmanetd/internal/api/openmanet/video/v1/videov1connect"
 	wificonfigconnect "github.com/openmanet/openmanetd/internal/api/openmanet/wifi_config/v1/wifi_configv1connect"
 	"github.com/openmanet/openmanetd/internal/auth"
+	"github.com/openmanet/openmanetd/internal/battery"
 	batmanadv "github.com/openmanet/openmanetd/internal/batman-adv"
 	"github.com/openmanet/openmanetd/internal/blos"
 	"github.com/openmanet/openmanetd/internal/comms"
@@ -49,6 +51,7 @@ type APIServer struct {
 	ApiServer             *http.Server
 	Wifi                  mgmt.WirelessProvider
 	GPS                   *gpsd.GPSService
+	Battery               *battery.Monitor
 	BLOSManager           blos.BLOSLifecycle
 	CommsManager          comms.CommsLifecycle
 	BluetoothManager      handlers.BluetoothManager
@@ -200,6 +203,11 @@ func NewAPIServer(cfg APIServer) *APIServer {
 		Cfg: cfg.Cfg,
 		Log: cfg.Log,
 		GPS: cfg.GPS,
+	}, connect.WithInterceptors(validateInterceptor)))
+
+	api.Handle(batteryconnect.NewBatteryServiceHandler(&handlers.BatteryService{
+		Log:     cfg.Log,
+		Battery: cfg.Battery,
 	}, connect.WithInterceptors(validateInterceptor)))
 
 	// SetupService runs the first-boot wizard. The middleware exempts
