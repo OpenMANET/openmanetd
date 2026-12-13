@@ -1427,6 +1427,20 @@ func BatmanDeviceExists(reader ConfigReader, name string) bool {
 	return ok && len(proto) > 0 && proto[0] == batadvProto
 }
 
+// IsBatmanHardif reports whether name is a batadv_hardif interface attached
+// to a configured batman-adv interface.
+func IsBatmanHardif(reader ConfigReader, name string) bool {
+	if !batmanInterfaceExists(reader, name) {
+		return false
+	}
+
+	proto, _ := reader.Get(networkConfigName, name, optionProto)
+	master, _ := reader.Get(networkConfigName, name, "master")
+
+	return len(proto) == 1 && proto[0] == batadvHardifProto &&
+		len(master) == 1 && BatmanDeviceExists(reader, master[0])
+}
+
 // EnsureBatmanHardifInterface creates network.<ifaceName> as a
 // batadv_hardif on deviceName when it does not exist and reports
 // whether it did so. An existing section is left untouched, whatever
