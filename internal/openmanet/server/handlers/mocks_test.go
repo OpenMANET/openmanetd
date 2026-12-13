@@ -472,6 +472,8 @@ func newTestDB(t *testing.T) *models.Queries {
 type diskWirelessReader struct{ uci.Tree }
 
 func (r *diskWirelessReader) ReloadConfig() error {
+	r.Revert("mesh11sd")
+
 	if err := r.LoadConfig("wireless", true); err != nil {
 		return fmt.Errorf("reload wireless fixture: %w", err)
 	}

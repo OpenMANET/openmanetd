@@ -370,6 +370,9 @@ func (r *UCIWirelessConfigReader) Commit() error {
 }
 
 func (r *UCIWirelessConfigReader) ReloadConfig() error {
+	// Drop the global HaLow parameters before any subsequent radio write.
+	r.tree.Revert(mesh11sdConfigName)
+
 	if err := r.tree.LoadConfig(wirelessConfigName, true); err != nil {
 		return fmt.Errorf("reload wireless: %w", err)
 	}

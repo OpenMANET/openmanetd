@@ -668,11 +668,91 @@ func (s *WifiConfigService) stageRadioSettings(ctx context.Context, radioName st
 
 	ifaceCfg.Disabled = ifaceDisabledValue(settings)
 
+	batmanHaLow := effMode == uciModeMesh && s.isHaLowRadio(radioName) &&
+		s.isBatmanMeshInterface(ifaceName, ifaceCfg.Network)
+	if batmanHaLow {
+		ifaceCfg.MeshFwding = "0"
+	}
+
 	if err := network.SetWirelessIfaceConfigWithReader(ifaceName, ifaceCfg, s.ConfigReader); err != nil {
 		return &stageWriteError{msg: fmt.Sprintf("failed to update iface config: %v", err)}
 	}
 
+	if batmanHaLow {
+		return s.syncHaLowMeshForwarding(ifaceName, ifaceSections)
+	}
+
 	return nil
+}
+
+func (s *WifiConfigService) isHaLowRadio(radio string) bool {
+	band, _ := s.ConfigReader.Get(wirelessConfig, radio, "band")
+
+	return (len(band) > 0 && band[0] == "s1g") || network.IsMorseDevice(s.ConfigReader, radio)
+}
+
+func (s *WifiConfigService) isBatmanMeshInterface(iface, requestedNetwork string) bool {
+	networks := []string{requestedNetwork}
+	if requestedNetwork == "" {
+		networks, _ = s.ConfigReader.Get(wirelessConfig, iface, "network")
+	}
+
+	// Treat multiple bindings as ambiguous: a BATMAN hardif alongside an
+	// unrelated network is not sufficient evidence for a global change.
+	if len(networks) != 1 {
+		return false
+	}
+
+	names := strings.Fields(networks[0])
+
+	return len(names) == 1 && network.IsBatmanHardif(s.ConfigReader, names[0])
+}
+
+// syncHaLowMeshForwarding runs after the wireless and network writes commit.
+// mesh11sd uses its global mesh_params for HaLow interfaces. Keep the setting
+// intact if any other configured HaLow mesh could rely on native forwarding.
+func (s *WifiConfigService) syncHaLowMeshForwarding(ifaceName string, ifaceSections []string) error {
+	for _, other := range ifaceSections {
+		if other == ifaceName || s.effectiveIfaceMode(other, "") != uciModeMesh {
+			continue
+		}
+
+		radio, _ := s.ConfigReader.Get(wirelessConfig, other, "device")
+		if len(radio) != 1 || (s.isHaLowRadio(radio[0]) && !s.isBatmanMeshInterface(other, "")) {
+			return nil
+		}
+	}
+
+	// An absent option cannot override wireless, including when mesh11sd
+	// is not installed. Set only an existing value that needs correction.
+	params, err := network.GetMesh11sdMeshParamsWithReader(s.ConfigReader)
+	if err != nil {
+		return &stageWriteError{msg: fmt.Sprintf("radio saved but mesh11sd settings could not be read: %v", err)}
+	}
+
+	if params.MeshFwding == "" || params.MeshFwding == "0" {
+		return nil
+	}
+
+	if err := network.SetMeshFwding(s.ConfigReader, "0"); err != nil {
+		return s.mesh11sdWriteFailed(err)
+	}
+
+	if err := network.CommitMesh11sd(s.ConfigReader); err != nil {
+		return s.mesh11sdWriteFailed(err)
+	}
+
+	return nil
+}
+
+func (s *WifiConfigService) mesh11sdWriteFailed(err error) error {
+	// Drop any uncommitted mesh11sd edit so a later radio write cannot
+	// commit it after the eligibility check has changed.
+	if reloadErr := s.ConfigReader.ReloadConfig(); reloadErr != nil {
+		err = errors.Join(err, fmt.Errorf("refresh UCI after failed mesh11sd write: %w", reloadErr))
+	}
+
+	return &stageWriteError{msg: fmt.Sprintf("radio saved but mesh11sd forwarding could not be updated: %v", err)}
 }
 
 // radioSupportsSecondaryMesh reports whether radioName is backed by a

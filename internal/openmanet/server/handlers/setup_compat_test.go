@@ -739,10 +739,15 @@ func TestCompat_Mesh11sdGateAnnouncements_Point(t *testing.T) {
 // TestCompat_Mesh11sdFwdingDisabled asserts mesh_fwding=0 (batman-adv
 // owns forwarding when batman is in play, which it always is here).
 func TestCompat_Mesh11sdFwdingDisabled(t *testing.T) {
-	tr := runScenarioApply(t, gateRouterEthProfile())
-	assert.Equal(t, "0",
-		tr.getOne("mesh11sd", "mesh_params", "mesh_fwding"),
-		"mesh11sd.mesh_fwding must be 0 — batman-adv handles forwarding")
+	for name, profile := range map[string]*setupv1.MeshNodeProfile{
+		"gate":  gateRouterEthProfile(),
+		"point": pointExtenderProfile(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := runScenarioApply(t, profile)
+			assert.Equal(t, "0", tr.getOne("mesh11sd", "mesh_params", "mesh_fwding"))
+		})
+	}
 }
 
 // TestCompat_Mesh11sdNolearnEnabled asserts mesh_nolearn=1 on every
