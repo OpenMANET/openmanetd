@@ -1709,6 +1709,73 @@ func TestUpdateRadioSettings_MeshModeSetsMeshFwdingZero(t *testing.T) {
 	}
 }
 
+func TestUpdateRadioSettings_SynchronizesHaLowMeshForwarding(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		radio      string
+		mode       wificonfigv1.WifiMode
+		standalone bool
+		mixed      bool
+		noMesh11sd bool
+		wantGlobal string
+		wantIface  string
+	}{
+		{name: "explicit mesh", radio: "radio3", mode: wificonfigv1.WifiMode_WIFI_MODE_MESH, wantGlobal: "0", wantIface: "0"},
+		{name: "channel only", radio: "radio3", wantGlobal: "0", wantIface: "0"},
+		{name: "mixed HaLow meshes", radio: "radio3", mixed: true, wantGlobal: "1", wantIface: "0"},
+		{name: "standalone HaLow", radio: "radio3", standalone: true, wantGlobal: "1", wantIface: "1"},
+		{name: "mesh11sd absent", radio: "radio3", noMesh11sd: true, wantIface: "0"},
+		{name: "non-HaLow mesh", radio: "radio2", mode: wificonfigv1.WifiMode_WIFI_MODE_MESH, wantGlobal: "1", wantIface: "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newTestWifiConfigService(t)
+			reader := svc.ConfigReader
+
+			if !tc.noMesh11sd {
+				require.NoError(t, reader.SetType("mesh11sd", "mesh_params", "mesh_fwding", uci.TypeOption, "1"))
+				require.NoError(t, reader.SetType("mesh11sd", "mesh_params", "mesh_ttl", uci.TypeOption, "31"))
+			}
+
+			if tc.standalone {
+				// A batmesh name alone is not a BATMAN hard interface.
+				require.NoError(t, reader.SetType("network", "batmesh0", "proto", uci.TypeOption, "static"))
+			}
+
+			if tc.mixed {
+				require.NoError(t, reader.AddSection("wireless", "radio4", "wifi-device"))
+				require.NoError(t, reader.SetType("wireless", "radio4", "band", uci.TypeOption, "s1g"))
+				require.NoError(t, reader.AddSection("wireless", "standalone", "wifi-iface"))
+				require.NoError(t, reader.SetType("wireless", "standalone", "device", uci.TypeOption, "radio4"))
+				require.NoError(t, reader.SetType("wireless", "standalone", "mode", uci.TypeOption, "mesh"))
+				require.NoError(t, reader.SetType("wireless", "standalone", "network", uci.TypeOption, "native_mesh"))
+			}
+
+			iface := "default_" + tc.radio
+			require.NoError(t, reader.SetType("wireless", iface, "mesh_fwding", uci.TypeOption, "1"))
+
+			resp, err := svc.UpdateRadioSettings(context.Background(), &wificonfigv1.UpdateRadioSettingsRequest{
+				RadioName: tc.radio,
+				Settings:  &wificonfigv1.RadioSettings{Channel: "6", Mode: tc.mode},
+			})
+			require.NoError(t, err)
+			require.True(t, resp.GetSuccess(), resp.GetMessage())
+
+			global, ok := reader.Get("mesh11sd", "mesh_params", "mesh_fwding")
+			if tc.noMesh11sd {
+				assert.False(t, ok)
+			} else {
+				assert.Equal(t, []string{tc.wantGlobal}, global)
+
+				ttl, _ := reader.Get("mesh11sd", "mesh_params", "mesh_ttl")
+				assert.Equal(t, []string{"31"}, ttl)
+			}
+
+			wireless, _ := reader.Get("wireless", iface, "mesh_fwding")
+			assert.Equal(t, []string{tc.wantIface}, wireless)
+		})
+	}
+}
+
 func TestUpdateRadioSettings_NonMeshModeLeavesMeshFwdingAlone(t *testing.T) {
 	reader := newWifiConfigMockReader()
 	svc := newTestWifiConfigService(t)
