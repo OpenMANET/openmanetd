@@ -2,11 +2,15 @@ package gpsd
 
 import (
 	"fmt"
+	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/openmanet/openmanetd/internal/network"
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
 )
 
 // Tests for nmea.go functions:
@@ -403,4 +407,53 @@ func TestFormatGGA_WithDGPSData(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestForwardRawNMEAUsesLocalDHCPLeasesWithoutProbing(t *testing.T) {
+	leases := []network.DHCPLease{
+		{IPAddr: "192.0.2.2"},
+		{IPAddr: "192.0.2.3"},
+		{IPAddr: "198.51.100.9"},
+		{IPAddr: "2001:db8::9"},
+		{IPAddr: "invalid"},
+	}
+	gps := &GPSService{
+		Log: zerolog.Nop(),
+		GetDHCPLeases: func() (*network.DHCPLeasesResponse, error) {
+			return &network.DHCPLeasesResponse{DHCPLeases: leases}, nil
+		},
+		listInterfaces: func() ([]net.Interface, error) {
+			return []net.Interface{{Name: "test-lan", Flags: net.FlagUp}}, nil
+		},
+		interfaceAddrs: func(*net.Interface) ([]net.Addr, error) {
+			return []net.Addr{&net.IPNet{
+				IP:   net.IPv4(192, 0, 2, 1),
+				Mask: net.CIDRMask(24, 32),
+			}}, nil
+		},
+		arpProbe: func(*net.Interface, netip.Addr) error {
+			t.Fatal("NMEA forwarding attempted an explicit ARP probe")
+
+			return nil
+		},
+	}
+
+	const sentence = "$GPGGA,,,,,,0,,,,,,,,*66"
+
+	var destinations []string
+
+	send := func(ipAddr, payload string) {
+		destinations = append(destinations, ipAddr)
+
+		assert.Equal(t, sentence+"\r\n", payload)
+	}
+
+	gps.forwardRawNMEA(sentence, send)
+	assert.Equal(t, []string{"192.0.2.2", "192.0.2.3"}, destinations)
+
+	leases = leases[1:]
+	destinations = nil
+
+	gps.forwardRawNMEA(sentence, send)
+	assert.Equal(t, []string{"192.0.2.3"}, destinations)
 }
