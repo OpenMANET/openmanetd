@@ -120,15 +120,16 @@ func calculateNMEAChecksum(sentence string) byte {
 
 // sendRawNMEAToActiveDevices forwards a sentence to locally connected DHCP lease addresses.
 func (g *GPSService) sendRawNMEAToActiveDevices(sentence string) {
-	g.forwardRawNMEA(sentence, g.sendNMEADatagram)
-}
-
-func (g *GPSService) forwardRawNMEA(sentence string, send func(ipAddr, payload string)) {
 	leases, err := g.getDHCPLeases()
 	if err != nil {
 		g.Log.Debug().Err(err).Msg("Failed to get DHCP leases for NMEA distribution")
 
 		return
+	}
+
+	dial := g.dialNMEA
+	if dial == nil {
+		dial = net.Dial
 	}
 
 	payload := sentence + "\r\n"
@@ -141,19 +142,12 @@ func (g *GPSService) forwardRawNMEA(sentence string, send func(ipAddr, payload s
 			continue
 		}
 
-		send(lease.IPAddr, payload)
+		g.sendNMEADatagram(dial, lease.IPAddr, payload)
 	}
 }
 
-func (g *GPSService) sendNMEADatagram(ipAddr, payload string) {
-	addr, err := net.ResolveUDPAddr("udp", fmt.Sprintf("%s:%s", ipAddr, DefaultTAKGPSPort))
-	if err != nil {
-		g.Log.Debug().Err(err).Str("ip", ipAddr).Msg("Failed to resolve address for NMEA")
-
-		return
-	}
-
-	conn, err := net.DialUDP("udp", nil, addr)
+func (g *GPSService) sendNMEADatagram(dial func(network, address string) (net.Conn, error), ipAddr, payload string) {
+	conn, err := dial("udp4", net.JoinHostPort(ipAddr, DefaultTAKGPSPort))
 	if err != nil {
 		g.Log.Debug().Err(err).Str("ip", ipAddr).Msg("Failed to dial UDP for NMEA")
 
