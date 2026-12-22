@@ -35,14 +35,17 @@ func (m *CommsManager) StartBluetooth(ctx context.Context, accessory bluetooth.A
 		return fmt.Errorf("start Bluetooth: %w", err)
 	}
 
-	if !m.bluetoothRunning && m.running {
+	replaces := !m.bluetoothRunning && m.running
+
+	m.disableLocked()
+
+	if replaces {
+		// Only now, because comms may save its last talk group while it stops.
 		previous := m.buildFn()
 		if !previous.usesBluetooth() {
 			m.bluetoothRestore = previous
 		}
 	}
-
-	m.disableLocked()
 
 	if err := m.enableLocked(ctx, cc); err != nil {
 		m.bluetoothRunning = false

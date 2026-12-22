@@ -93,11 +93,18 @@ func TestSelectedBluetoothAudioUsesExactAccessory(t *testing.T) {
 
 func TestBluetoothRuntimeRestoresPreviousComms(t *testing.T) {
 	started := make(chan *CommsConfig, 3)
-	m := &CommsManager{logger: zerolog.Nop(), buildFn: func() *CommsConfig { return NewComms(CommsConfig{ControlSource: defaultCtrlSrc}) }, startFn: func(cc *CommsConfig) startFunc {
+	saved := 1 // the talk group in the config file; used with the manager's lock held
+	m := &CommsManager{logger: zerolog.Nop(), buildFn: func() *CommsConfig {
+		return NewComms(CommsConfig{ControlSource: defaultCtrlSrc, RoapiTalkgroup: saved})
+	}, startFn: func(cc *CommsConfig) startFunc {
 		started <- cc
 
 		return func(ctx context.Context) error {
 			<-ctx.Done()
+
+			if !cc.usesBluetooth() {
+				saved = 3 // as with ROAPI, when a talk group was selected a moment ago
+			}
 
 			return nil
 		}
@@ -117,7 +124,10 @@ func TestBluetoothRuntimeRestoresPreviousComms(t *testing.T) {
 	require.Nil(t, cfg.AudioMixerStartup)
 	session.Off()
 	require.NoError(t, m.StopBluetooth())
-	require.Equal(t, defaultCtrlSrc, (<-started).ControlSource)
+
+	cfg = <-started
+	require.Equal(t, defaultCtrlSrc, cfg.ControlSource)
+	require.Equal(t, 3, cfg.RoapiTalkgroup, "what comms saved while it stopped")
 }
 
 func TestBluetoothSetupToneDoesNotOpenTX(t *testing.T) {
