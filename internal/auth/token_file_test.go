@@ -386,3 +386,22 @@ func TestTokenFile_CreationNeverReplaces(t *testing.T) {
 		require.Len(t, entries, 1, "temporary file left behind")
 	}
 }
+
+func TestTokenFile_ExactlyTheSizeLimit(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		contents string
+		ok       bool
+	}{
+		{"4096 bytes", strings.Repeat("q", 4095) + "\n", true},
+		{"4097 bytes", strings.Repeat("q", 4096) + "\n", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &auth.TokenFile{Path: writeTokenFile(t, tt.contents, 0o600)}
+
+			err := f.Ensure()
+			assert.Equal(t, tt.ok, err == nil)
+			assert.Equal(t, tt.ok, f.Token() != "")
+		})
+	}
+}
