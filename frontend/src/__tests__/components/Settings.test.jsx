@@ -4,7 +4,7 @@
 
 import { ControlSource } from '../../gen/openmanet/comms/v1/config_pb.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
 
 // Mock the ConnectRPC transport and dashboard client used by Settings.jsx
 // for the restart button. vi.hoisted ensures the fn is available when
@@ -1060,5 +1060,268 @@ describe('TestSettingsSaveRunning', () => {
 
     expect(screen.getByText('Unsaved changes')).toBeTruthy();
     expect(saveButton()).toBeEnabled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// When a failed save may be sent again
+// ---------------------------------------------------------------------------
+
+describe('TestSettingsRetryOnlyWhenKept', () => {
+  async function failWith(source, held) {
+    await renderSaved();
+    pickSource(source);
+    failUpdate(held);
+    await saveAndFail();
+  }
+
+  // Nothing changed on the node, so there is nothing to send again.
+  it('leaves nothing to send once the form is back on what the node holds', async () => {
+    await failWith('web', {});
+
+    pickSource('openvlm');
+
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it('saves Debug Mode alone without restarting comms', async () => {
+    await failWith('web', {});
+    pickSource('openvlm');
+
+    fireEvent.click(debugToggle());
+    await save().catch(() => {});
+
+    expect(mockUpdateCommsConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['the source', { controlSource: ControlSource.OPENVLM, roapiEnabled: true }],
+    ['the switch', { controlSource: ControlSource.NANOPTT, roapiEnabled: false }],
+    ['comms', { controlSource: ControlSource.NANOPTT, roapiEnabled: true, commsEnabled: false }],
+  ])('does not count the request as kept when the node differs in %s', async (_, held) => {
+    await renderSaved();
+    pickSource('nanoptt');
+    fireEvent.click(roapiSwitch());
+    failUpdate(held);
+    // The node's own values differ from the request in one setting only.
+    await saveAndFail();
+    pickSource(held.controlSource === ControlSource.OPENVLM ? 'openvlm' : 'nanoptt');
+    if (roapiSwitch().getAttribute('aria-checked') !== String(held.roapiEnabled)) {
+      fireEvent.click(roapiSwitch());
+    }
+    if ((commsToggle().textContent === 'Enabled') !== (held.commsEnabled ?? true)) {
+      fireEvent.click(commsToggle());
+    }
+
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
+    expect(saveButton()).toBeDisabled();
+  });
+
+  // The node could not be asked, so it may have kept the request.
+  it('still sends it again when a later read shows that the node had kept it', async () => {
+    await failWith('web', null);
+    mockGetCommsConfig.mockResolvedValue(saved(WEB_KEPT));
+    pickSource('nanoptt');
+    failUpdate(WEB_KEPT);
+    await saveAndFail();
+
+    pickSource('web');
+
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
+    expect(await saveAgain()).toEqual({ enableComms: true, controlSource: ControlSource.WEB });
+  });
+
+  // The first failed save left comms stopped; a later one that the node did not
+  // take changes nothing about that.
+  it('still sends an earlier kept request again after a later one was not kept', async () => {
+    await renderSaved();
+    pickSource('web');
+    failUpdate(WEB_KEPT);
+    await saveAndFail();
+    pickSource('nanoptt');
+    failUpdate(WEB_KEPT);
+    await saveAndFail();
+
+    pickSource('web');
+
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
+    expect(await saveAgain()).toEqual({ enableComms: true, controlSource: ControlSource.WEB });
+  });
+});
+
+describe('TestSettingsUntouchedSwitch', () => {
+  it('is sent, whichever way it is turned, after it was sent and could not be read back', async () => {
+    await renderSaved();
+    fireEvent.click(roapiSwitch());
+    failUpdate(null);
+    await saveAndFail();
+
+    fireEvent.click(roapiSwitch());
+
+    expect(await saveAgain({})).toHaveProperty('roapiEnabled', false);
+  });
+
+  it.each([
+    ['as the page loaded it', false],
+    ['changed elsewhere since', true],
+  ])('is not sent after a failure that cannot be read back, %s', async (_, onNode) => {
+    await renderSaved();
+    mockGetCommsConfig.mockResolvedValue(saved({ roapiEnabled: onNode }));
+    pickSource('nanoptt');
+    failUpdate(null);
+    await saveAndFail();
+
+    expect(roapiSwitch()).toHaveAttribute('aria-checked', String(onNode));
+    expect(await saveAgain({ roapiEnabled: onNode })).not.toHaveProperty('roapiEnabled');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Uncovered paths
+// ---------------------------------------------------------------------------
+
+describe('TestSettingsSaveRequests', () => {
+  it('sends ROIP when it is picked', async () => {
+    await renderSaved();
+
+    pickSource('roip');
+
+    expect(await save()).toEqual({ enableComms: true, controlSource: ControlSource.ROIP });
+  });
+
+  it('writes Debug Mode alone without a comms update', async () => {
+    await renderSaved();
+
+    fireEvent.click(debugToggle());
+    fireEvent.click(saveButton());
+    await screen.findByText('Configuration saved.');
+
+    expect(mockUpdateCommsConfig).not.toHaveBeenCalled();
+  });
+
+  it('previews a switch that was turned off over an enabled file', async () => {
+    mockFetchSuccess(HOSTNAME_RESPONSE, { comms: { roapi: { enable: true, talkgroup: 3 } } });
+    mockGetCommsConfig.mockResolvedValue(saved({ roapiEnabled: true }));
+    const { container } = render(<SettingsPage />);
+    await screen.findByText('OpenMANETd Configuration');
+    fireEvent.click(screen.getByText('Raw Configuration (YAML)'));
+
+    fireEvent.click(roapiSwitch());
+
+    expect(container.querySelector('pre').textContent)
+      .toContain('  roapi:\n    enable: false\n    talkgroup: 3\n');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Messages beside the form that they belong to
+// ---------------------------------------------------------------------------
+
+describe('TestSettingsMessages', () => {
+  const panel = (title) => screen.getByRole('heading', { name: title }).closest('.lat-panel');
+  const region = (title) => within(panel(title)).getByRole('status');
+
+  /** The one place the message shows: the live region of that panel. */
+  function expectOnlyIn(title, text) {
+    expect(screen.getAllByText(text)).toHaveLength(1);
+    expect(region(title)).toContainElement(screen.getByText(text));
+    // A live role inside the region would make it be read twice.
+    expect(region(title).querySelector('[role], [aria-live]')).toBeNull();
+  }
+
+  const failPosts = () => vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ ok: false, status: 500 })));
+  const PANELS = ['Hostname', 'Service Control', 'OpenMANETd Configuration'];
+
+  // A region that appears together with its text is often not announced.
+  it('has an empty live region in each form before there is a message', async () => {
+    await renderSaved();
+
+    PANELS.forEach((title) => expect(region(title)).toBeEmptyDOMElement());
+  });
+
+  it.each([
+    ['Configuration saved.', 'ok', () => {}],
+    ['Failed to save config: rpc unavailable', 'crit',
+      () => mockUpdateCommsConfig.mockRejectedValueOnce(new Error('rpc unavailable'))],
+    [READ_BACK, 'warn', () => mockUpdateCommsConfig.mockImplementationOnce(() => {
+      mockGetCommsConfig.mockRejectedValue(new Error('gone'));
+      return Promise.resolve({});
+    })],
+  ])('shows "%s" beside Save Configuration', async (text, tone, arrange) => {
+    await renderSaved();
+    arrange();
+
+    fireEvent.click(roapiSwitch());
+    fireEvent.click(saveButton());
+    await screen.findByText(text);
+
+    expectOnlyIn('OpenMANETd Configuration', text);
+    expect(screen.getByText(text)).toHaveClass('lat-alert', tone);
+    expect(saveButton().parentElement).toContainElement(region('OpenMANETd Configuration'));
+  });
+
+  async function saveHostname() {
+    fireEvent.change(screen.getByDisplayValue('my-device'), { target: { value: 'new-host' } });
+    fireEvent.click(within(panel('Hostname')).getByRole('button', { name: 'Save' }));
+  }
+
+  it('shows the hostname messages beside its Save', async () => {
+    await renderSaved();
+    await saveHostname();
+    await screen.findByText('Hostname saved.');
+    expectOnlyIn('Hostname', 'Hostname saved.');
+    cleanup();
+
+    await renderSaved();
+    failPosts();
+    await saveHostname();
+    await screen.findByText('Failed to save hostname: HTTP 500');
+    expectOnlyIn('Hostname', 'Failed to save hostname: HTTP 500');
+  });
+
+  it.each([
+    ['openmanetd restart requested.', { success: true, message: '' }],
+    ['Failed to restart: busy', { success: false, message: 'busy' }],
+  ])('shows "%s" beside the restart button', async (text, response) => {
+    await renderSaved();
+    mockExecuteQuickAction.mockResolvedValueOnce(response);
+
+    fireEvent.click(screen.getByText('Restart openmanetd'));
+    await screen.findByText(text);
+
+    expectOnlyIn('Service Control', text);
+  });
+
+  it('keeps one message at a time across the forms', async () => {
+    await renderSaved();
+    await saveHostname();
+    await screen.findByText('Hostname saved.');
+
+    fireEvent.click(roapiSwitch());
+    await save();
+
+    expect(region('Hostname')).toBeEmptyDOMElement();
+  });
+
+  // The button may be at the bottom edge of a phone's screen.
+  it('scrolls a new message into view without taking the focus', async () => {
+    const scrolled = [];
+    Element.prototype.scrollIntoView = function scrollIntoView(options) {
+      scrolled.push([this.textContent, options]);
+    };
+    try {
+      await renderSaved();
+      expect(scrolled).toEqual([]);
+      const hostname = screen.getByDisplayValue('my-device');
+      hostname.focus();
+
+      fireEvent.click(roapiSwitch());
+      await save();
+
+      await waitFor(() => expect(scrolled).toEqual([['Configuration saved.', { block: 'nearest' }]]));
+      expect(document.activeElement).toBe(hostname);
+    } finally {
+      delete Element.prototype.scrollIntoView;
+    }
   });
 });

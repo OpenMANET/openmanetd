@@ -5,7 +5,7 @@
 // inputs/toggles/buttons. Label copy is preserved so existing tests continue
 // to assert against the same strings.
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createClient } from "@connectrpc/connect";
 import { transport } from "../services/connectClient.js";
 import authFetch from "../services/authFetch.js";
@@ -90,6 +90,32 @@ function sentComms(req, before) {
   };
 }
 
+// Whether a node whose update failed may hold the request: it could not be
+// asked (null), or it holds everything that was sent.
+function mayHold(held, req) {
+  if (held === null) return true;
+  return held.comms_enabled === req.enableComms
+    && held.control_source === controlSourceToString(req.controlSource)
+    && (req.roapiEnabled === undefined || held.roapi_enabled === req.roapiEnabled);
+}
+
+// The message of one form, beside its button. The live region is always there,
+// because a screen reader may not announce one that appears with its text.
+function FormNotice({ notice }) {
+  const ref = useRef(null);
+
+  // On a phone the button can be at the bottom edge of the screen.
+  useEffect(() => {
+    if (notice) ref.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [notice]);
+
+  return (
+    <div ref={ref} className="settings-notice" role="status">
+      {notice && <div className={`lat-alert ${notice.tone}`}>{notice.text}</div>}
+    </div>
+  );
+}
+
 // Simple YAML formatter for preview display (no external library needed).
 function formatYaml(obj, indent) {
   if (!obj || typeof obj !== 'object') return '';
@@ -141,8 +167,8 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState(null);
-  const [success, setSuccess] = useState(null);
-  const [warning, setWarning] = useState(null);
+  // { form: 'hostname' | 'service' | 'config', tone, text }, one at a time.
+  const [notice, setNotice] = useState(null);
   // A failed update may have been saved by the node without comms starting, so
   // it must be possible to send it again even when the form matches the node.
   const [retry, setRetry] = useState(false);
@@ -223,7 +249,7 @@ export default function SettingsPage() {
     return formatYaml(merged, 0);
   }, [fullConfig, config]);
 
-  const clearMessages = () => { setError(null); setSuccess(null); setWarning(null); };
+  const clearMessages = () => { setError(null); setNotice(null); };
 
   const handleSaveHostname = async () => {
     clearMessages();
@@ -236,9 +262,9 @@ export default function SettingsPage() {
       });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       setOriginalHostname(hostname);
-      setSuccess('Hostname saved.');
+      setNotice({ form: 'hostname', tone: 'ok', text: 'Hostname saved.' });
     } catch (e) {
-      setError('Failed to save hostname: ' + e.message);
+      setNotice({ form: 'hostname', tone: 'crit', text: 'Failed to save hostname: ' + e.message });
     } finally {
       setSaving(false);
     }
@@ -292,10 +318,14 @@ export default function SettingsPage() {
               comms_enabled: undefined,
               control_source: undefined,
               roapi_available: undefined,
-              ...(roapiChanged && { roapi_enabled: undefined }),
+              // If it was not sent, the node still has what it had just before.
+              roapi_enabled: roapiChanged ? undefined : now.roapiEnabled,
             }),
           }));
-          setRetry(true);
+          // Kept but not running, it has to be sent again. A request the node
+          // did not take leaves an earlier kept one as it was.
+          const kept = mayHold(held, req);
+          setRetry((r) => r || kept);
           throw e;
         }
         setRetry(false);
@@ -327,13 +357,17 @@ export default function SettingsPage() {
 
       setOriginalConfig(next);
       if (unread) {
-        setWarning('Configuration saved, but the settings could not be read back. '
-          + 'Reload the page to see what the node holds.');
+        setNotice({
+          form: 'config',
+          tone: 'warn',
+          text: 'Configuration saved, but the settings could not be read back. '
+            + 'Reload the page to see what the node holds.',
+        });
       } else {
-        setSuccess('Configuration saved.');
+        setNotice({ form: 'config', tone: 'ok', text: 'Configuration saved.' });
       }
     } catch (e) {
-      setError('Failed to save config: ' + e.message);
+      setNotice({ form: 'config', tone: 'crit', text: 'Failed to save config: ' + e.message });
     } finally {
       setSaving(false);
     }
@@ -347,9 +381,9 @@ export default function SettingsPage() {
         action: QuickAction.RESTART_OPENMANETD,
       });
       if (!resp.success) throw new Error(resp.message || 'action failed');
-      setSuccess('openmanetd restart requested.');
+      setNotice({ form: 'service', tone: 'ok', text: 'openmanetd restart requested.' });
     } catch (e) {
-      setError('Failed to restart: ' + e.message);
+      setNotice({ form: 'service', tone: 'crit', text: 'Failed to restart: ' + e.message });
     } finally {
       setTimeout(() => setRestarting(false), 2000);
     }
@@ -411,6 +445,8 @@ export default function SettingsPage() {
     && originalConfig.roapi_available === true
     && originalConfig.comms_enabled === true;
 
+  const noticeFor = (form) => (notice?.form === form ? notice : null);
+
   return (
     <div className="settings-wrapper">
       <div className="lat-topbar">
@@ -432,8 +468,6 @@ export default function SettingsPage() {
       </div>
 
       {error && <div className="settings-banner crit">{error}</div>}
-      {success && <div className="settings-banner ok">{success}</div>}
-      {warning && <div className="settings-banner warn" role="status">{warning}</div>}
 
       <div className="lat-body settings-grid">
 
@@ -456,20 +490,24 @@ export default function SettingsPage() {
             >
               {saving ? 'Saving...' : 'Save'}
             </button>
+            <FormNotice notice={noticeFor('hostname')} />
           </div>
         </div>
 
         {/* Service Control */}
         <div className="lat-panel">
           <div className="panel-head"><h3>Service Control</h3></div>
-          <button
-            className="lat-btn danger solid"
-            onClick={handleRestart}
-            disabled={restarting}
-            type="button"
-          >
-            {restarting ? 'Restarting...' : 'Restart openmanetd'}
-          </button>
+          <div className="settings-action">
+            <button
+              className="lat-btn danger solid"
+              onClick={handleRestart}
+              disabled={restarting}
+              type="button"
+            >
+              {restarting ? 'Restarting...' : 'Restart openmanetd'}
+            </button>
+            <FormNotice notice={noticeFor('service')} />
+          </div>
         </div>
 
         {/* Passphrase (operator account) */}
@@ -611,6 +649,7 @@ export default function SettingsPage() {
             {configChanged && (
               <span className="settings-unsaved">Unsaved changes</span>
             )}
+            <FormNotice notice={noticeFor('config')} />
           </div>
         </div>
 

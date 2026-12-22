@@ -16,14 +16,15 @@ const STATUS_TIMEOUT_MS = 4000;
 
 // Returns { connected, name, version, connectedForSec }, or null on error.
 // connectedForSec is 0 when nobody is connected. name and version come from the
-// device, so render them as text only.
+// device, so render them as text only. A field the server leaves out arrives as
+// its proto3 default, so only the message connected_for can be missing.
 export async function fetchRoapiStatus() {
   try {
     const resp = await roapiClient.getRoapiStatus({}, { timeoutMs: STATUS_TIMEOUT_MS });
     return {
       connected: resp.connected === true,
-      name: resp.name ?? '',
-      version: resp.version ?? '',
+      name: resp.name,
+      version: resp.version,
       connectedForSec: Number(resp.connectedFor?.seconds ?? 0n),
     };
   } catch {

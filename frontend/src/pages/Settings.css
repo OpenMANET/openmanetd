@@ -45,9 +45,19 @@
   font-family: var(--font-mono);
   font-size: 11px;
 }
-.settings-banner.ok { border-left-color: var(--ok); color: var(--ok); }
 .settings-banner.crit { border-left-color: var(--crit); color: var(--crit); }
-.settings-banner.warn { border-left-color: var(--warn); color: var(--warn); }
+
+/* A form's message, beside its button. An empty one takes no room but stays in
+   the page: display:none would drop the live region. */
+.settings-notice { min-width: 0; overflow-wrap: anywhere; }
+/* On a phone the fixed tab bar lies over the bottom of the screen, so scrolling
+   a message into view has to stop above it (the 72px of .layout-content). */
+.layout-mobile .settings-notice { scroll-margin-bottom: 72px; }
+/* A line of its own, so that it does not squeeze the input. */
+.settings-row .settings-notice:not(:empty) { flex-basis: 100%; }
+.settings-save-row .settings-notice:not(:empty) { flex: 1 1 220px; }
+.settings-action { display: flex; flex-direction: column; }
+.settings-action .settings-notice:not(:empty) { margin-top: 8px; }
 
 .settings-grid {
   grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
@@ -56,6 +66,7 @@
 
 .settings-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
 }
@@ -79,6 +90,7 @@
 
 .settings-save-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   margin-top: 12px;
