@@ -764,6 +764,44 @@ func TestHeadsetSource(t *testing.T) {
 	})
 }
 
+// The hook runs in the microphone's callback with txMu held. If it waited until the device
+// has taken a frame, a slow device would hold up the headset's talk on the mesh.
+func TestHeadsetSource_NobodyListens(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg, rt := newRadioNode(t, 1)
+		_, deps := openHeadset(t, cfg, rt)
+		src := cfg.headsetSource(rt)
+		pcm := make([]int16, audiopool.FrameSize)
+
+		for i := range int16(2*roapi.QueueFrames + 5) {
+			done := make(chan struct{})
+
+			go func() {
+				defer close(done)
+
+				deps.OnFrame(flatFrame(i))
+			}()
+
+			synctest.Wait()
+
+			select {
+			case <-done:
+			default:
+				src.Next(pcm) // makes room, so that the goroutine can end
+				<-done
+				t.Fatalf("frame %d had to wait", i)
+			}
+		}
+
+		for i := range int16(roapi.QueueFrames) {
+			require.Equal(t, voice, src.Next(pcm))
+			assert.Equal(t, roapi.QueueFrames+5+i, flatValue(t, pcm), "the newest ones are kept")
+		}
+
+		assert.Equal(t, none, src.Next(pcm))
+	})
+}
+
 // From the microphone to the radio with a real encoder: only while the button is down,
 // after the gain, and the mesh gets the same frames.
 func TestHeadsetSource_FromTheMicrophone(t *testing.T) {
