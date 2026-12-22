@@ -81,11 +81,9 @@ func Start(staticFS fs.FS) {
 	commsManager.SetLinkProbe(newLinkProbe(batctlSnapshotter))
 
 	// Set before the first Enable too, or that run has no token for the radio device.
-	roapiTokenFile := roapiToken(cfg.GetConfigFilePath())
-	commsManager.SetRoapiPrepare(roapiTokenFile.Ensure)
+	roapiTokenFile := prepareRoapiToken(commsManager, cfg.GetConfigFilePath())
 
-	bluetoothManager, stopBluetooth := startBluetooth(ctx, commsManager, cfg.GetConfigFilePath(),
-		cfg.GetBluetoothManaged(), logger.GetLogger("bluetooth"))
+	bluetoothManager, stopBluetooth := startConfiguredBluetooth(ctx, commsManager, cfg, logger.GetLogger("bluetooth"))
 
 	if board.CommsSupported() && cfg.GetCommsEnable() {
 		if err := commsManager.Enable(); err != nil {
@@ -354,12 +352,7 @@ func Start(staticFS fs.FS) {
 	// Cancel context to signal all context-aware goroutines (mgmt workers, hub, etc.)
 	cancel()
 
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
-
-	// The engine that runs counts, not the setting, which may have changed since.
-	_ = stopAPI(shutdownCtx, api, commsManager, comms.Default().Roapi() != nil)
-
-	shutdownCancel()
+	_ = stopAPI(api, commsManager)
 
 	_ = database.CloseConnection()
 
@@ -375,21 +368,30 @@ func Start(staticFS fs.FS) {
 	os.Exit(0)
 }
 
-// roapiToken returns the file with the radio device's access token. It lies next to the
-// config file. Without a config file there is no place for it, and Ensure fails.
-func roapiToken(configPath string) *auth.TokenFile {
-	if configPath == "" {
-		return &auth.TokenFile{}
+// prepareRoapiToken returns the file with the radio device's access token, and has comms
+// load it before it starts ROAPI. The file lies next to the config file. Without a config
+// file there is no place for it, and ROAPI does not start.
+func prepareRoapiToken(c interface{ SetRoapiPrepare(func() error) }, configPath string) *auth.TokenFile {
+	token := &auth.TokenFile{}
+	if configPath != "" {
+		token.Path = filepath.Join(filepath.Dir(configPath), "roapi.token")
 	}
 
-	return &auth.TokenFile{Path: filepath.Join(filepath.Dir(configPath), "roapi.token")}
+	c.SetRoapiPrepare(token.Ensure)
+
+	return token
 }
 
-// stopAPI ends a ROAPI session first. Its open stream would hold Shutdown for the full timeout.
-func stopAPI(ctx context.Context, api interface{ Stop(context.Context) error }, c comms.CommsLifecycle, roapi bool) error {
-	if roapi {
+// stopAPI gives the calls that are open 10 s to end. It ends a ROAPI session first,
+// because the open stream would take all of that time.
+func stopAPI(api interface{ Stop(context.Context) error }, c comms.CommsLifecycle) error {
+	// The engine that runs counts, not the setting, which may have changed since.
+	if comms.Default().Roapi() != nil {
 		c.Disable()
 	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 
 	if err := api.Stop(ctx); err != nil {
 		return fmt.Errorf("stop the API server: %w", err)

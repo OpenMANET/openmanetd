@@ -3,6 +3,7 @@ package openmanet
 import (
 	"bytes"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,8 +11,10 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/openmanet/openmanetd/internal/bluetooth"
 	"github.com/openmanet/openmanetd/internal/comms"
+	"github.com/openmanet/openmanetd/internal/config"
 	"github.com/openmanet/openmanetd/internal/testutil/dbustest"
 	"github.com/rs/zerolog"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 )
 
@@ -98,4 +101,26 @@ func TestStartBluetooth_Unmanaged(t *testing.T) {
 	unmanaged := start(false)
 	require.NotContains(t, unmanaged, "system bus")
 	require.Contains(t, unmanaged, "bluetooth.managed")
+}
+
+func TestStartConfiguredBluetooth(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path="+filepath.Join(dir, "missing"))
+
+	for name, tt := range map[string]struct{ settings, log string }{
+		"managed":   {"bluetooth: {managed: true}", "system bus"},
+		"unmanaged": {"bluetooth: {managed: false}", "bluetooth.managed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := viper.New()
+			v.SetConfigType("yaml")
+			require.NoError(t, v.ReadConfig(strings.NewReader(tt.settings)))
+
+			var log bytes.Buffer
+
+			_, stop := startConfiguredBluetooth(t.Context(), &comms.CommsManager{}, config.NewWithoutWatch(v), zerolog.New(&log))
+			stop()
+			require.Contains(t, log.String(), tt.log)
+		})
+	}
 }
