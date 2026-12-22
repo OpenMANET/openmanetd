@@ -130,6 +130,56 @@ func TestBluetoothRuntimeRestoresPreviousComms(t *testing.T) {
 	require.Equal(t, 3, cfg.RoapiTalkgroup, "what comms saved while it stopped")
 }
 
+// Bluetooth can start again while it runs, and somebody may have saved other settings by
+// then. What comes back afterwards is what ran before the first start, or nothing.
+func TestBluetoothRuntimeStartedTwiceRestoresWhatRanBefore(t *testing.T) {
+	for name, tt := range map[string]struct {
+		running bool
+		want    []string // the control source of each run
+	}{
+		"comms was on":  {true, []string{defaultCtrlSrc, controlSourceBS22, controlSourceBS22, defaultCtrlSrc}},
+		"comms was off": {false, []string{controlSourceBS22, controlSourceBS22}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var started []string
+
+			saved := defaultCtrlSrc
+			m := &CommsManager{
+				logger:  zerolog.Nop(),
+				buildFn: func() *CommsConfig { return NewComms(CommsConfig{ControlSource: saved}) },
+				startFn: func(cc *CommsConfig) startFunc {
+					started = append(started, cc.ControlSource)
+
+					return func(ctx context.Context) error {
+						<-ctx.Done()
+
+						return nil
+					}
+				},
+			}
+			t.Cleanup(m.Disable)
+
+			if tt.running {
+				require.NoError(t, m.Enable())
+			}
+
+			session := bluetooth.NewSession(true, false)
+			_, err := session.Begin()
+			require.NoError(t, err)
+
+			accessory := bluetooth.Accessory{Path: "/org/bluez/hci0/dev_41_42_86_99_1D_61"}
+			require.NoError(t, m.StartBluetooth(t.Context(), accessory, session.Lease()))
+
+			saved = controlSourceWeb
+
+			require.NoError(t, m.StartBluetooth(t.Context(), accessory, session.Lease()))
+			require.NoError(t, m.StopBluetooth())
+			require.Equal(t, tt.want, started)
+			require.Equal(t, tt.running, m.IsRunning())
+		})
+	}
+}
+
 func TestBluetoothSetupToneDoesNotOpenTX(t *testing.T) {
 	cfg := newSilentComms()
 	cfg.ControlSource = controlSourceBS22
