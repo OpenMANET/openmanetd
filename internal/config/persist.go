@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -107,7 +108,8 @@ func setBLOSEnable(doc *yaml.Node, enable bool) error {
 // findOrCreateMapping finds a key in a mapping node and returns its value node,
 // which is always a mapping. A missing key is created. A key with no value
 // becomes an empty mapping in place, keeping its comments: children appended to
-// a null node are dropped on marshal. A key that holds a value or a list is an
+// a null node are dropped on marshal. A comment beside the empty value moves to
+// the key, because yaml.v3 would write it after the mapping's last entry. A key that holds a value or a list is an
 // error, because that is somebody's data.
 func findOrCreateMapping(mapping *yaml.Node, key string) (*yaml.Node, error) {
 	for i := 0; i < len(mapping.Content)-1; i += 2 {
@@ -121,6 +123,13 @@ func findOrCreateMapping(mapping *yaml.Node, key string) (*yaml.Node, error) {
 			value.Tag = "!!map"
 			value.Value = ""
 			value.Style = 0
+
+			// Not in braces: a comment after the key would hide what follows it.
+			if mapping.Style&yaml.FlowStyle == 0 {
+				key := mapping.Content[i]
+				key.LineComment = strings.TrimSpace(key.LineComment + " " + value.LineComment)
+				value.LineComment = ""
+			}
 		}
 
 		if value.Kind != yaml.MappingNode {
