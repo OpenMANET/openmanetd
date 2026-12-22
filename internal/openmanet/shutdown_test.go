@@ -72,6 +72,8 @@ func TestStopAPI(t *testing.T) {
 				require.ErrorIs(t, stopAPI(parts, parts), parts.stopErr)
 				assert.Equal(t, tt.want, parts.calls)
 				assert.Equal(t, 10*time.Second, parts.stopTime, "no matter how long comms takes")
+
+				require.NoError(t, stopAPI(&fakeParts{}, &fakeParts{}))
 			})
 		})
 	}
