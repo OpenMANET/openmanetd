@@ -555,12 +555,23 @@ func audioMixerStateToProto(st alsa.State) *commsv1.AudioMixerState {
 	return out
 }
 
+// mixerOff reports whether the saved control source is none. Such a node has no
+// headset, so the mixer RPCs answer as they do without a sound card and never
+// reach the mixer, which would detect, open and change one.
+func (c *CommsService) mixerOff() bool {
+	return controlSourceToProto(c.Cfg.GetCommsControlSource()) == commsv1.ControlSource_CONTROL_SOURCE_NONE
+}
+
 // GetAudioMixer reads the device's hardware mixer state. A missing sound
-// card is reported as available=false, not as an error, so the UI can
-// render a disabled panel.
+// card, or the none control source, is reported as available=false, not as an
+// error, so the UI can render a disabled panel.
 func (c *CommsService) GetAudioMixer(ctx context.Context, _ *emptypb.Empty) (*commsv1.GetAudioMixerResponse, error) {
 	if c.Mixer == nil {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("audio mixer not available"))
+	}
+
+	if c.mixerOff() {
+		return &commsv1.GetAudioMixerResponse{State: &commsv1.AudioMixerState{}}, nil
 	}
 
 	st, err := c.Mixer.State(ctx)
@@ -580,10 +591,15 @@ func (c *CommsService) GetAudioMixer(ctx context.Context, _ *emptypb.Empty) (*co
 // UpdateAudioMixer applies the provided fields to hardware first, then
 // persists volumes and AGC to the config file. Hardware-before-persist
 // ordering means a failed persist can never leave config claiming a level
-// the hardware rejected.
+// the hardware rejected. With the none control source the update is refused as
+// it is without a sound card.
 func (c *CommsService) UpdateAudioMixer(ctx context.Context, req *commsv1.UpdateAudioMixerRequest) (*commsv1.UpdateAudioMixerResponse, error) {
 	if c.Mixer == nil {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("audio mixer not available"))
+	}
+
+	if c.mixerOff() {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, alsa.ErrNoCard)
 	}
 
 	c.mu.Lock()

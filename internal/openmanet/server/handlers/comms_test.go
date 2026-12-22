@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -1059,4 +1060,68 @@ func TestSendPTTEvent_ToggleStartRefusedWhenIsolated(t *testing.T) {
 
 	w.Snapshot(&snap)
 	assert.Equal(t, int64(1), snap.PTTBlocked)
+}
+
+// untouchableMixer fails the test if a handler reaches the sound card.
+type untouchableMixer struct{ t *testing.T }
+
+func (m untouchableMixer) State(context.Context) (alsa.State, error) {
+	m.t.Error("the mixer must not be read with the none source")
+
+	return fullMixerState(), nil
+}
+
+func (m untouchableMixer) Apply(context.Context, alsa.Update) (alsa.State, error) {
+	m.t.Error("the mixer must not be written with the none source")
+
+	return fullMixerState(), nil
+}
+
+// A node without a headset gets the answers of a node without a sound card, and
+// no sound card is detected, opened or changed to give them.
+func TestAudioMixer_NoneSourceLeavesTheSoundCardAlone(t *testing.T) {
+	for _, src := range []string{"none", " NONE "} {
+		t.Run(src, func(t *testing.T) {
+			cfg := setupCommsTestConfig(t, "comms:\n  enable: true\n  controlSource: \""+src+"\"\n")
+			svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop(), Mixer: untouchableMixer{t}}
+
+			got, err := svc.GetAudioMixer(context.Background(), &emptypb.Empty{})
+			require.NoError(t, err)
+			assert.True(t, proto.Equal(&commsv1.GetAudioMixerResponse{State: &commsv1.AudioMixerState{}}, got),
+				"got %v", got)
+
+			level := int32(45)
+			_, err = svc.UpdateAudioMixer(context.Background(), &commsv1.UpdateAudioMixerRequest{
+				SpeakerVolume: &level,
+				MicVolume:     &level,
+			})
+
+			var connectErr *connect.Error
+
+			require.ErrorAs(t, err, &connectErr)
+			assert.Equal(t, connect.CodeFailedPrecondition, connectErr.Code())
+			require.ErrorIs(t, err, alsa.ErrNoCard)
+			assert.Equal(t, config.DefaultCommsAudioMicVolume, cfg.GetCommsAudioMicVolume(), "a refused update is not saved")
+		})
+	}
+}
+
+// Every other source still reaches the mixer, web included.
+func TestAudioMixer_OtherSourcesReachTheMixer(t *testing.T) {
+	for _, src := range []string{"openvlm", "web"} {
+		t.Run(src, func(t *testing.T) {
+			cfg := setupCommsTestConfig(t, "comms:\n  enable: true\n  controlSource: "+src+"\n")
+			fake := &fakeAudioMixer{state: fullMixerState()}
+			svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop(), Mixer: fake}
+
+			got, err := svc.GetAudioMixer(context.Background(), &emptypb.Empty{})
+			require.NoError(t, err)
+			assert.True(t, got.GetState().GetAvailable())
+
+			level := int32(45)
+			_, err = svc.UpdateAudioMixer(context.Background(), &commsv1.UpdateAudioMixerRequest{SpeakerVolume: &level})
+			require.NoError(t, err)
+			assert.Len(t, fake.getApplyCalls(), 1)
+		})
+	}
 }

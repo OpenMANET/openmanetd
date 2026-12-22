@@ -354,7 +354,7 @@ func (cfg *CommsConfig) detectALSACard() {
 // detectCardAtStart detects the OpenVLM's ALSA card for the sources that open
 // that device.
 func (cfg *CommsConfig) detectCardAtStart() {
-	if cfg.hasLocalAudio() && (cfg.ControlSource == defaultCtrlSrc || cfg.ControlSource == controlSourceROIP) {
+	if cfg.ControlSource == defaultCtrlSrc || cfg.ControlSource == controlSourceROIP {
 		cfg.detectALSACard()
 	}
 }

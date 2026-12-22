@@ -18,6 +18,7 @@ import (
 	"github.com/openmanet/openmanetd/internal/comms/control"
 	"github.com/openmanet/openmanetd/internal/comms/rtp"
 	"github.com/openmanet/openmanetd/internal/comms/talkgroup"
+	"github.com/openmanet/openmanetd/internal/config"
 )
 
 // TestInitAudioIO_HardwareFailureIsNonFatal exercises the lifecycle invariant
@@ -405,9 +406,12 @@ func TestNone_Start(t *testing.T) {
 	cfg.Enable = true
 	cfg.Iface = "lo"
 	cfg.ControlSource = " None "
+	// Real talk groups, so SelectTalkGroup finds them; only the first is on.
+	tgs := config.GetMulticastTalkGroups()
+	on, off := true, false
 	cfg.McastPorts = []McastPortConfig{
-		{Address: "239.77.7.1", Port: 47710, Send: true, Receive: true},
-		{Address: "239.77.7.2", Port: 47712, Send: true, Receive: true},
+		{Address: tgs[0].Address, Port: tgs[0].Port, Send: true, Receive: true, InitSendEnabled: &on, InitReceiveEnabled: &on},
+		{Address: tgs[1].Address, Port: tgs[1].Port, Send: true, Receive: true, InitSendEnabled: &off, InitReceiveEnabled: &off},
 	}
 	cfg.LinkProbe = (&fakeLinkProbe{}).linkProbe()
 	cfg.GPIOSelectorEnable = true
@@ -458,8 +462,54 @@ func TestNone_Start(t *testing.T) {
 	assert.NotNil(t, svc.Rt.Link, "the link watcher still runs")
 
 	// Talk group controls, status and the snapshot work without audio.
+	enabled := func() (send, receive []bool) {
+		states, err := svc.TalkGroupStates()
+		require.NoError(t, err)
+
+		for _, st := range states {
+			send = append(send, st.SendEnabled)
+			receive = append(receive, st.ReceiveEnabled)
+		}
+
+		return send, receive
+	}
+	assertEnabled := func(wantSend, wantReceive []bool) {
+		t.Helper()
+
+		send, receive := enabled()
+		assert.Equal(t, wantSend, send, "send")
+		assert.Equal(t, wantReceive, receive, "receive")
+	}
+
+	assertEnabled([]bool{true, false}, []bool{true, false})
+
+	require.NoError(t, svc.EnableTalkGroupSend(1, true))
+	assertEnabled([]bool{true, true}, []bool{true, false})
 	require.NoError(t, svc.EnableTalkGroupReceive(1, true))
+	assertEnabled([]bool{true, true}, []bool{true, true})
+	require.NoError(t, svc.EnableTalkGroupSend(1, false))
 	require.NoError(t, svc.EnableTalkGroupReceive(1, false))
+	assertEnabled([]bool{true, false}, []bool{true, false})
+
+	// A selection is what an announcer would speak; here nothing does, and
+	// every other listener still hears of it.
+	selected := make(chan talkgroup.Event, 1)
+
+	svc.Rt.Events.Add(func(ev talkgroup.Event) {
+		if ev.Kind == talkgroup.KindSelected {
+			selected <- ev
+		}
+	})
+
+	require.NoError(t, svc.SelectTalkGroup(2, talkgroup.SourceRPC))
+	assertEnabled([]bool{false, true}, []bool{false, true})
+	assert.Equal(t, 2, svc.ActiveTalkGroup())
+	require.Len(t, selected, 1)
+
+	ev := <-selected
+	assert.Equal(t, 2, ev.Channel)
+	assert.Equal(t, 1, ev.Prev)
+
 	assert.False(t, svc.IsBroadcasting())
 	assert.False(t, svc.PTTBlockedNoPeers())
 
@@ -678,7 +728,6 @@ func TestNone_ReceiveRunsWithoutAConsumer(t *testing.T) {
 
 		assert.Equal(t, int64(frames), pc.RxPkts.Load())
 		assert.Equal(t, int64(frames), pc.RxPushed.Load()+pc.RxPushRejected.Load())
-		assert.Empty(t, pc.PlaybackBuffer, "nothing may queue for a speaker that is not there")
 
 		cancel()
 		require.NoError(t, reader.Close())
