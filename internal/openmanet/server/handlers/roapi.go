@@ -80,7 +80,7 @@ func WithResponseController(next http.Handler) http.Handler {
 		r.Body = streamBody{r.Body}
 
 		next.ServeHTTP(w, r)
-		control.limitWrites() // for what connect refuses before it calls StreamAudio
+		control.limitWrites() // for what is refused before StreamAudio is called
 	})
 }
 

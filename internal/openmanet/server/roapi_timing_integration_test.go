@@ -335,16 +335,19 @@ func TestRoapi_DeafSocket(t *testing.T) {
 		contentType string
 		first       *roapiv1.StreamAudioRequest
 		after       time.Duration // when the node wants to end the stream or cannot open it
+		token       string        // empty on a node that asks for none
 	}{
-		"not a stream":            {"text/plain", nil, 0},
-		"refused":                 {protocol, audio(1, 0, nil), 0},
-		"no hello":                {protocol, nil, 5 * time.Second},
-		"Ready that cannot leave": {protocol, hello("gateway"), 0},
+		"not a stream":            {"text/plain", nil, 0, ""},
+		"refused":                 {protocol, audio(1, 0, nil), 0, ""},
+		"no hello":                {protocol, nil, 5 * time.Second, ""},
+		"Ready that cannot leave": {protocol, hello("gateway"), 0, ""},
+		"wrong token":             {protocol, nil, 0, "wrong"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			inBubble(t, serverOptions{}, func(t *testing.T, srv *testServer) {
+			inBubble(t, serverOptions{auth: tt.token != ""}, func(t *testing.T, srv *testServer) {
 				d := srv.dialRaw(t)
+				d.token = tt.token
 				d.request(t, tt.contentType)
 
 				if tt.first != nil {
@@ -446,6 +449,7 @@ func TestRoapi_KeepsTheConnection(t *testing.T) {
 type rawDevice struct {
 	conn   net.Conn
 	framer *http2.Framer
+	token  string
 }
 
 func (s *testServer) dialRaw(t *testing.T) *rawDevice {
@@ -490,6 +494,7 @@ func (d *rawDevice) request(t *testing.T, contentType string, settings ...http2.
 	for _, field := range [][2]string{
 		{":method", http.MethodPost}, {":scheme", "http"}, {":authority", "node"},
 		{":path", roapiv1connect.RoapiServiceStreamAudioProcedure}, {"content-type", contentType},
+		{"authorization", "Bearer " + d.token},
 	} {
 		require.NoError(t, fields.WriteField(hpack.HeaderField{Name: field[0], Value: field[1]}))
 	}

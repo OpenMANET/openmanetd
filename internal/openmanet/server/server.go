@@ -329,7 +329,8 @@ func NewAPIServer(cfg APIServer) *APIServer {
 
 	authMW := auth.NewAPIAuthMiddleware(cfg.SessionStore, cfg.AuthEnabled)
 	bearerMW := auth.NewBearerMiddleware(cfg.RoapiToken, cfg.AuthEnabled)
-	root := withStreamRoute(bearerMW(handlers.WithResponseController(roapiHandler)), authMW(api))
+	// The controller goes outside, because a device may not take even the refusal of its token.
+	root := withStreamRoute(handlers.WithResponseController(bearerMW(roapiHandler)), authMW(api))
 
 	p := new(http.Protocols)
 	p.SetHTTP1(true)
