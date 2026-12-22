@@ -1057,11 +1057,9 @@ func TestLastFrameAt(t *testing.T) {
 		// Other devices are opened between the open and the start.
 		time.Sleep(3 * time.Second)
 
-		started := time.Now()
-
 		require.NoError(t, be.Start())
 		time.Sleep(time.Second)
-		assert.True(t, be.LastFrameAt().Equal(started), "the start time until the first frame")
+		assert.True(t, be.LastFrameAt().IsZero(), "no frame yet")
 
 		// The transmit gate is closed here.
 		be.captureCallback(silentFrame())
@@ -1069,6 +1067,14 @@ func TestLastFrameAt(t *testing.T) {
 
 		time.Sleep(time.Second)
 		assert.Equal(t, time.Second, time.Since(be.LastFrameAt()))
+	})
+
+	t.Run("frame at the moment of the open", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			be := newOpenedEncoder(t)
+			be.captureCallback(silentFrame())
+			assert.True(t, be.LastFrameAt().Equal(time.Now()))
+		})
 	})
 }
 
@@ -1096,9 +1102,6 @@ func TestLastFrameAt_SurvivesTxToggle(t *testing.T) {
 // Not in a bubble of synctest, whose times have no monotonic reading.
 func TestLastFrameAt_IsMonotonic(t *testing.T) {
 	be := newOpenedEncoder(t)
-	require.NoError(t, be.Start())
-	assert.Contains(t, be.LastFrameAt().String(), " m=")
-
 	be.captureCallback(silentFrame())
 	assert.Contains(t, be.LastFrameAt().String(), " m=")
 }

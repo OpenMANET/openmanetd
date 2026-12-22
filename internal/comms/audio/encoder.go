@@ -233,7 +233,7 @@ type BroadcastEncoder struct {
 	encodeDurCount   atomic.Int64
 	captureLateCount atomic.Int64
 	lastCaptureNs    atomic.Int64
-	lastFrame        atomic.Int64 // when the last frame came, in ns after created
+	lastFrame        atomic.Int64 // when the last frame came, in ns after created; -1 before the first
 	txEnabled        atomic.Bool
 	overBudgetWarned atomic.Bool
 }
@@ -254,6 +254,7 @@ func NewBroadcastEncoder(deps Deps, open captureOpener) (*BroadcastEncoder, erro
 		encCh:   make(chan *[]int16, broadcastEncoderChanDepth),
 		done:    make(chan struct{}),
 	}
+	be.lastFrame.Store(-1)
 
 	s, err := open(be.captureCallback)
 	if err != nil {
@@ -508,12 +509,17 @@ func (be *BroadcastEncoder) recordCaptureArrival(now time.Time) {
 	}
 }
 
-// LastFrameAt returns when the last frame came from the sound card, and the time of Start
-// until the first one. Frames come whether the TX gate is open or not, so a time that
+// LastFrameAt returns when the last frame came from the sound card, and the zero time until
+// the first one. Frames come whether the TX gate is open or not, so a time that
 // stands still means that the card is gone. Unlike the statistics of a TX cycle, it is not
 // reset by SetTxEnabled.
 func (be *BroadcastEncoder) LastFrameAt() time.Time {
-	return be.created.Add(time.Duration(be.lastFrame.Load()))
+	sinceCreated := be.lastFrame.Load()
+	if sinceCreated < 0 {
+		return time.Time{}
+	}
+
+	return be.created.Add(time.Duration(sinceCreated))
 }
 
 // recordLastFrame keeps the distance to created instead of the time itself. That way
@@ -559,8 +565,6 @@ func (be *BroadcastEncoder) recordEncodeDuration(d time.Duration) {
 // to Stop; SetTxEnabled gates whether captured frames are forwarded to
 // the Opus encoder.
 func (be *BroadcastEncoder) Start() error {
-	be.recordLastFrame(time.Now()) // before the first frame can come
-
 	if err := be.s.Start(); err != nil {
 		return fmt.Errorf("broadcast stream start: %w", err)
 	}

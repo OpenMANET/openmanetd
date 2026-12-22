@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -43,6 +44,7 @@ type fakeHeadset struct {
 	mu      sync.Mutex // protects the fields below
 	button  fakeButton // copied for every source that is built
 	sound   func() error
+	silent  bool // the microphone of the following attempts delivers no frame
 	steps   []headsetStep
 	buttons []*fakeButton
 	mics    []*fakeHeadsetMic
@@ -136,6 +138,14 @@ func (h *fakeHeadset) nextSound(open func() error) {
 	h.sound = open
 }
 
+// nextSilent says whether the microphone of the following attempts delivers no frame.
+func (h *fakeHeadset) nextSilent(silent bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.silent = silent
+}
+
 func (h *fakeHeadset) newSource(log zerolog.Logger) (control.EventSource, error) {
 	h.step("source built")
 
@@ -178,6 +188,7 @@ func (h *fakeHeadset) openSound(rt *CommsRuntime) (func(), error) {
 	mic := &fakeHeadsetMic{step: h.step}
 
 	h.mu.Lock()
+	mic.silent = h.silent
 	h.mics = append(h.mics, mic)
 	h.mu.Unlock()
 
@@ -370,20 +381,37 @@ type fakeHeadsetMic struct {
 
 	step func(string)
 
-	micMu sync.Mutex // protects the fields below
-	last  time.Time  // the last frame; zero while they keep coming
-	txOn  bool
+	micMu  sync.Mutex // protects the fields below
+	last   time.Time  // the last frame; zero while they keep coming
+	silent bool       // there was no frame yet
+	txOn   bool
+	stall  time.Duration // how long the next LastFrameAt stands still
 }
 
 func (m *fakeHeadsetMic) LastFrameAt() time.Time {
 	m.micMu.Lock()
+	stall := m.stall
+	m.stall = 0
+	m.micMu.Unlock()
+
+	time.Sleep(stall)
+
+	m.micMu.Lock()
 	defer m.micMu.Unlock()
 
-	if m.last.IsZero() {
+	if m.last.IsZero() && !m.silent {
 		return time.Now()
 	}
 
 	return m.last
+}
+
+// deliver has the frames come, from now on.
+func (m *fakeHeadsetMic) deliver() {
+	m.micMu.Lock()
+	defer m.micMu.Unlock()
+
+	m.silent, m.last = false, time.Time{}
 }
 
 // die makes now the time of the last frame.
@@ -807,6 +835,103 @@ func TestHeadset_CardOpensOnTheLastTry(t *testing.T) {
 	})
 }
 
+// A card can open and still deliver nothing. Then the headset is not there.
+func TestHeadset_SilentCard(t *testing.T) {
+	t.Run("silent for good", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var logs headsetLog
+
+			h := newFakeHeadset(t)
+			h.cfg.Log = zerolog.New(&logs)
+			h.nextSilent(true)
+			h.run()
+			h.press(control.PTTDown)
+
+			time.Sleep(2*time.Second - 1)
+			assert.Equal(t, []string{"source built", "button open", "card detected", "sound opens", "mixer set"}, h.takeNames())
+			assert.Empty(t, aboveDebug(logs.take(t)))
+			assert.False(t, h.rt.radio.headsetOn.Load())
+
+			time.Sleep(1)
+			assert.Equal(t, []string{"button closed", "sound closed"}, h.takeNames())
+			assert.Equal(t, []string{"warn: " + headsetMissingMsg}, aboveDebug(logs.take(t)))
+			h.assertGone()
+
+			time.Sleep(time.Hour)
+			assert.Empty(t, aboveDebug(logs.take(t)), "one failure is enough")
+
+			for _, s := range h.takeSteps() {
+				assert.False(t, s.headsetOn, s.name)
+			}
+
+			h.nextSilent(false)
+			time.Sleep(12 * time.Second)
+			h.requirePresent()
+			assert.Equal(t, []string{"info: " + headsetReadyMsg}, aboveDebug(logs.take(t)))
+		})
+	})
+
+	for name, tc := range map[string]struct {
+		after   time.Duration
+		present bool
+	}{
+		"first frame just in time": {2*time.Second - 1, true},
+		"first frame too late":     {2*time.Second + 1, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newFakeHeadset(t)
+				h.nextSilent(true)
+				h.run()
+				h.press(control.PTTToggle)
+
+				mic := h.lastMic()
+
+				time.Sleep(tc.after)
+				mic.deliver()
+				time.Sleep(1)
+				synctest.Wait()
+				assert.Equal(t, tc.present, h.rt.radio.headsetOn.Load())
+				assert.Equal(t, talkerNobody, h.rt.transmitting(), "pressed before it was ready")
+			})
+		})
+	}
+}
+
+// The sound card is listed only when the mixer looks for it. By then the sound is open on
+// another card.
+func TestHeadset_CardListedAtTheMixer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		detect := func() { control.DetectAndSetALSACardFromRoot(root, zerolog.Nop()) }
+
+		h := newFakeHeadset(t)
+		h.cfg.ControlSource = defaultCtrlSrc
+		h.cfg.detectALSACardFn = detect
+		h.cfg.AudioMixerStartup = func() {
+			plugInCard(t, root, "1")
+			detect()
+			h.step("mixer set")
+		}
+		h.run()
+		time.Sleep(defaultAudioInitRetryDelay)
+
+		assert.Equal(t, []headsetStep{
+			{name: "source built"},
+			{name: "button open"},
+			{name: "sound opens"},
+			{name: "mixer set", card: "1", broadcast: true},
+			{name: "button closed", card: "1", broadcast: true},
+			{name: "sound closed", card: "1", broadcast: true},
+		}, h.takeSteps())
+		h.assertGone()
+
+		time.Sleep(defaultAudioRecoveryInterval)
+		h.requirePresent()
+		assert.Contains(t, h.takeSteps(), headsetStep{name: "sound opens", card: "1"})
+	})
+}
+
 // A press from before the headset is ready is lost, whether it is still held or not.
 func TestHeadset_PressWhileOpening(t *testing.T) {
 	tests := map[string][]control.PTTEvent{
@@ -979,7 +1104,9 @@ func TestHeadset_ButtonLostWhileOpening(t *testing.T) {
 		var logs headsetLog
 
 		h := newFakeHeadset(t)
-		h.cfg.Log = zerolog.New(&logs)
+		h.cfg.Log = zerolog.New(&logs).Hook(zerolog.HookFunc(func(_ *zerolog.Event, _ zerolog.Level, msg string) {
+			h.step(msg)
+		}))
 		h.nextSound(func() error {
 			time.Sleep(time.Second)
 
@@ -991,17 +1118,38 @@ func TestHeadset_ButtonLostWhileOpening(t *testing.T) {
 
 		time.Sleep(time.Second)
 
-		for _, s := range h.takeSteps() {
-			assert.False(t, s.headsetOn, s.name)
-		}
-
 		// It was never there. Otherwise a button that keeps failing would be reported as
 		// ready and lost every 10 s.
 		assert.Equal(t, []string{"warn: " + headsetMissingMsg}, aboveDebug(logs.take(t)))
+
+		steps := h.takeSteps()
+		assert.Contains(t, steps, headsetStep{name: headsetMissingMsg, broadcast: true})
+
+		for _, s := range steps {
+			assert.False(t, s.headsetOn, s.name)
+		}
+
 		h.assertGone()
 
 		time.Sleep(defaultAudioRecoveryInterval + time.Second)
 		h.requirePresent()
+	})
+}
+
+// Once the discarding has ended, nothing takes a press from the headset any more.
+func TestHeadset_DiscardingEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for range 100 { // the select of the goroutine that discards is random
+			events := make(chan control.PTTEvent, 1)
+			h := &headset{events: events}
+
+			require.True(t, h.discardPresses()())
+
+			events <- control.PTTDown
+
+			synctest.Wait()
+			require.Len(t, events, 1, "the first press was discarded")
+		}
 	})
 }
 
@@ -1055,6 +1203,106 @@ func TestHeadset_CardLost(t *testing.T) {
 		assert.False(t, h.rt.Broadcasting.Load())
 		assert.True(t, h.rt.claimTx(talkerDevice))
 	})
+}
+
+// While the whole process stands still, no frame can come either. The first check after
+// that says nothing about the card.
+func TestHeadset_Standstill(t *testing.T) {
+	// start returns a headset with a talk going on and a loop that stands still for d from
+	// its next check on, which comes in 250 ms.
+	start := func(t *testing.T) (h *fakeHeadset, standStill func(d time.Duration)) {
+		t.Helper()
+
+		var next atomic.Int64
+
+		h = newFakeHeadset(t)
+		h.rt.deviceConnected = func() bool { // runs in the loop, after each check
+			time.Sleep(time.Duration(next.Swap(0)))
+
+			return true
+		}
+		h.run()
+		h.press(control.PTTDown)
+
+		return h, func(d time.Duration) { next.Store(int64(d)) }
+	}
+
+	t.Run("card still there", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h, standStill := start(t)
+			standStill(3100 * time.Millisecond)
+			time.Sleep(headsetCheckInterval)
+			h.lastMic().die()
+
+			// The process goes on, and the card needs most of a check interval to deliver.
+			time.Sleep(3100*time.Millisecond + headsetCheckInterval - 1)
+			h.requirePresent()
+			h.lastMic().deliver()
+			time.Sleep(30 * time.Second)
+			h.requirePresent()
+			assert.Equal(t, talkerHeadset, h.rt.transmitting())
+		})
+	})
+
+	t.Run("before the first frame", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := newFakeHeadset(t)
+			h.nextSilent(true)
+			h.run()
+
+			mic := h.lastMic()
+
+			mic.micMu.Lock()
+			mic.stall = 3 * time.Second
+			mic.micMu.Unlock()
+
+			// It stands still from its next look at 20 ms on. Then the card needs 0.5 s.
+			time.Sleep(3500 * time.Millisecond)
+			assert.False(t, h.rt.radio.headsetOn.Load())
+			mic.deliver()
+			time.Sleep(frameDuration)
+			h.requirePresent()
+			assert.NotContains(t, h.takeNames(), "sound closed")
+		})
+	})
+
+	t.Run("card gone", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h, standStill := start(t)
+			standStill(3100 * time.Millisecond)
+			time.Sleep(headsetCheckInterval)
+			h.lastMic().die()
+
+			time.Sleep(3100*time.Millisecond + headsetCheckInterval - 1)
+			h.requirePresent()
+			time.Sleep(1)
+			h.assertGone()
+		})
+	})
+
+	for name, tc := range map[string]struct{ still, noticed time.Duration }{
+		// The card is silent for 2 s at the check after the standstill.
+		"short": {2*headsetCheckInterval - 1, 2*time.Second + headsetCheckInterval - 1},
+		"long":  {2 * headsetCheckInterval, 2*time.Second + 2*headsetCheckInterval},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h, standStill := start(t)
+
+				time.Sleep(headsetCheckInterval)
+				h.lastMic().die()
+
+				time.Sleep(2*time.Second - 2*headsetCheckInterval)
+				synctest.Wait()
+				standStill(tc.still) // from 1.75 s after the last frame
+
+				time.Sleep(tc.noticed - 1 - (2*time.Second - 2*headsetCheckInterval))
+				h.requirePresent()
+				time.Sleep(1)
+				h.assertGone()
+			})
+		})
+	}
 }
 
 // A capture stream that cannot say when its last frame came is never taken for lost.
@@ -1393,6 +1641,24 @@ func TestHeadset_TalkLimit(t *testing.T) {
 	}
 }
 
+func TestHeadset_TalkLimitIsLogged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs headsetLog
+
+		h := newFakeHeadset(t)
+		h.device.Store(true)
+		h.cfg.Log = zerolog.New(&logs)
+		h.run()
+		h.press(control.PTTToggle)
+		time.Sleep(time.Minute - 1)
+		logs.take(t)
+		time.Sleep(1)
+		assert.Contains(t, logs.take(t), map[string]any{
+			"level": "info", "message": "comms: talk of the headset has reached its limit", "limit": json.Number("60000"),
+		})
+	})
+}
+
 // ─── Stopping ────────────────────────────────────────────────────────────────
 
 // The bubble of synctest fails when a goroutine is left behind, and stop when runHeadset
@@ -1412,6 +1678,11 @@ func TestHeadset_StopsCleanly(t *testing.T) {
 		"between two tries of the card": {
 			prepare: func(h *fakeHeadset) { h.nextSound(noCard) },
 			want:    []string{"button closed"},
+		},
+		"while the card is silent": {
+			prepare: func(h *fakeHeadset) { h.nextSilent(true) },
+			meet:    func(*fakeHeadset) { time.Sleep(time.Second + time.Millisecond) },
+			want:    []string{"button closed", "sound closed"},
 		},
 		"while it waits for the next attempt": {
 			prepare: func(h *fakeHeadset) { h.next(fakeButton{absent: true}) },
@@ -1589,6 +1860,139 @@ func TestHeadset_LogsTheFirstFailureOnly(t *testing.T) {
 
 		time.Sleep(defaultAudioRecoveryInterval)
 		assert.Empty(t, aboveDebug(logs.take(t)))
+	})
+}
+
+func TestHeadset_LogsTheReason(t *testing.T) {
+	present := func(lose func(h *fakeHeadset)) func(h *fakeHeadset) {
+		return func(h *fakeHeadset) {
+			h.run()
+			h.requirePresent()
+			lose(h)
+		}
+	}
+
+	tests := map[string]struct {
+		fail func(h *fakeHeadset)
+		want string
+	}{
+		"button cannot be built": {
+			func(h *fakeHeadset) { h.next(fakeButton{buildErr: errors.New("no such device")}); h.run() },
+			"find the button: no such device",
+		},
+		"button does not open": {
+			func(h *fakeHeadset) { h.next(fakeButton{absent: true}); h.run() },
+			"the button's device is gone",
+		},
+		"button opens too late": {
+			func(h *fakeHeadset) { h.next(fakeButton{neverOpen: true}); h.run(); time.Sleep(5 * time.Second) },
+			"the button's device did not open in time",
+		},
+		"card does not open": {
+			func(h *fakeHeadset) {
+				h.nextSound(func() error { return errors.New("no card") })
+				h.run()
+				time.Sleep(2 * defaultAudioInitRetryDelay)
+			},
+			"open the sound card: no card",
+		},
+		"card is silent": {
+			func(h *fakeHeadset) { h.nextSilent(true); h.run(); time.Sleep(2 * time.Second) },
+			"the sound card delivers no frames",
+		},
+		"card listed late": {
+			func(h *fakeHeadset) {
+				h.cfg.AudioMixerStartup = func() { h.t.Setenv("ALSA_CARD", "1") }
+				h.run()
+			},
+			"the sound card was listed only after another one had been opened",
+		},
+		"button lost": {
+			present(func(h *fakeHeadset) { h.lastButton().unplug() }),
+			"the button's device is gone",
+		},
+		"card lost": {
+			present(func(h *fakeHeadset) { h.lastMic().die(); time.Sleep(2 * time.Second) }),
+			"the sound card delivers no more frames",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logs headsetLog
+
+				h := newFakeHeadset(t)
+				h.cfg.Log = zerolog.New(&logs)
+				tc.fail(h)
+
+				lines := logs.take(t)
+				require.NotEmpty(t, lines)
+
+				last := lines[len(lines)-1]
+				assert.Equal(t, headsetMissingMsg, last["message"])
+				assert.Equal(t, tc.want, last["error"])
+			})
+		})
+	}
+}
+
+// The same rule without the seams: the source comes from the registry, and the detection
+// looks at this machine. The roip source reports an error at once when neither of its two
+// ways to detect a talk is set up.
+func TestHeadset_LogsTheFirstFailureOnly_NoSeams(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs headsetLog
+
+		h := newFakeHeadset(t)
+		h.cfg.Log = zerolog.New(&logs)
+		h.cfg.ControlSource = controlSourceROIP
+		h.cfg.eventSourceFn = nil
+		h.cfg.detectALSACardFn = nil
+
+		// The roip source cannot say that it is open. That it has failed shows while the
+		// sound card opens, which takes a moment.
+		h.nextSound(func() error {
+			time.Sleep(time.Second)
+
+			return nil
+		})
+
+		// reports returns how many lines the source and the detection wrote.
+		reports := func(lines []string) (source, detection int) {
+			for _, line := range lines {
+				switch {
+				case strings.Contains(line, "ROIP: no detection method available"):
+					source++
+				case strings.Contains(line, "OpenVLM: "):
+					detection++
+				}
+			}
+
+			return source, detection
+		}
+
+		h.run()
+		time.Sleep(time.Second)
+
+		first := aboveDebug(logs.take(t))
+		source, detection := reports(first)
+		assert.Equal(t, 1, source)
+		assert.NotZero(t, detection)
+		assert.NotContains(t, first, "info: "+headsetReadyMsg)
+
+		time.Sleep(defaultAudioRecoveryInterval + time.Second)
+
+		lines := logs.take(t)
+		assert.Empty(t, aboveDebug(lines))
+
+		var all []string
+		for _, line := range lines {
+			all = append(all, line["message"].(string)) //nolint:forcetypeassert // every line has one
+		}
+
+		source, detection = reports(all)
+		assert.Equal(t, 1, source)
+		assert.NotZero(t, detection)
 	})
 }
 

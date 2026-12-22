@@ -13,6 +13,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/openmanet/openmanetd/internal/comms/audio"
 	"github.com/openmanet/openmanetd/internal/comms/control"
 )
 
@@ -25,8 +26,12 @@ const (
 	headsetOpenTimeout = 5 * time.Second
 	// headsetCheckInterval is how often the microphone and the talk limit are checked.
 	headsetCheckInterval = 250 * time.Millisecond
+	// headsetCheckLate is the time after the check before from which on a check says nothing
+	// about the sound card: the process stood still, and no frame could come either.
+	headsetCheckLate = 2 * headsetCheckInterval
 	// micSilenceLimit is how long the sound card may deliver no frame before it counts as
-	// lost. Frames come every 20 ms, also while nobody talks.
+	// lost, or as absent after it was opened. Frames come every 20 ms, also while nobody
+	// talks.
 	micSilenceLimit = 2 * time.Second
 
 	headsetReadyMsg   = "comms: headset ready"
@@ -36,7 +41,9 @@ const (
 var (
 	errButtonGone      = errors.New("the button's device is gone")
 	errButtonNotOpened = errors.New("the button's device did not open in time")
+	errSoundSilent     = errors.New("the sound card delivers no frames")
 	errSoundGone       = errors.New("the sound card delivers no more frames")
+	errOtherCard       = errors.New("the sound card was listed only after another one had been opened")
 )
 
 // runHeadset is the PTT loop while ROAPI is active. It opens the button, then the sound
@@ -117,7 +124,7 @@ func newHeadset(cfg *CommsConfig, rt *CommsRuntime, quiet bool) *headset {
 }
 
 // open opens the button, then the sound card, which it tries that many times. Only when
-// both are there does the headset take part.
+// both are there and the microphone delivers does the headset take part.
 func (h *headset) open(ctx context.Context, tries int) error {
 	if err := h.openButton(ctx); err != nil {
 		return err
@@ -261,19 +268,26 @@ func (h *headset) findCard(ctx context.Context) error {
 	return nil
 }
 
-// openSound finds the sound card, opens it and sets its levels.
+// openSound finds the sound card, opens it, sets its levels and waits until it delivers.
 func (h *headset) openSound(ctx context.Context, tries int) error {
 	if err := h.findCard(ctx); err != nil {
 		return err
 	}
 
 	for {
+		card := os.Getenv("ALSA_CARD")
+
 		cleanup, err := h.cfg.openHardwareAudio(h.rt)
 		if err == nil {
 			h.closeSound = cleanup
 			h.cfg.applyMixerStartup()
 
-			return nil
+			// The mixer looks for the card as well, and may be the first to find it.
+			if os.Getenv("ALSA_CARD") != card {
+				return errOtherCard
+			}
+
+			return h.awaitFrame(ctx)
 		}
 
 		if tries--; tries == 0 || !sleepCtx(ctx, h.cfg.audioInitRetryDelay) {
@@ -282,11 +296,34 @@ func (h *headset) openSound(ctx context.Context, tries int) error {
 	}
 }
 
+// awaitFrame waits for the first frame of the microphone. It counts waits instead of time, so
+// that a process that stands still meanwhile does not use up the limit.
+func (h *headset) awaitFrame(ctx context.Context) error {
+	mic, ok := h.rt.Broadcast().(frameClock)
+	if !ok {
+		return nil
+	}
+
+	for waited := time.Duration(0); mic.LastFrameAt().IsZero(); waited += frameDuration {
+		if waited >= micSilenceLimit {
+			return errSoundSilent
+		}
+
+		if !sleepCtx(ctx, frameDuration) {
+			return fmt.Errorf("wait for the sound card: %w", ctx.Err())
+		}
+	}
+
+	return nil
+}
+
 // use handles the button's events until the headset is lost, and returns how. It returns
 // nil when ctx ends.
 func (h *headset) use(ctx context.Context) error {
 	check := time.NewTicker(headsetCheckInterval)
 	defer check.Stop()
+
+	lastCheck := time.Now()
 
 	for {
 		select {
@@ -299,7 +336,12 @@ func (h *headset) use(ctx context.Context) error {
 
 			h.cfg.handlePTTEvent(h.rt, ev)
 		case <-check.C:
-			if h.micSilent() {
+			late := time.Since(lastCheck) >= headsetCheckLate
+			lastCheck = time.Now()
+
+			if late {
+				check.Reset(headsetCheckInterval) // or the next one could follow at once
+			} else if h.micSilent() {
 				return errSoundGone
 			}
 		}
@@ -308,11 +350,17 @@ func (h *headset) use(ctx context.Context) error {
 	}
 }
 
+// frameClock is a capture stream that knows when its last frame came: never, if that is the
+// zero time. It is not part of BroadcastCapture, and a stream that cannot tell is never
+// silent.
+type frameClock interface{ LastFrameAt() time.Time }
+
+var _ frameClock = (*audio.BroadcastEncoder)(nil)
+
 // micSilent reports whether the sound card has stopped delivering frames, which is how
 // it shows that it was unplugged.
 func (h *headset) micSilent() bool {
-	// Not part of BroadcastCapture: a stream that cannot tell is never silent.
-	mic, ok := h.rt.Broadcast().(interface{ LastFrameAt() time.Time })
+	mic, ok := h.rt.Broadcast().(frameClock)
 
 	return ok && time.Since(mic.LastFrameAt()) >= micSilenceLimit
 }
