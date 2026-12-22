@@ -327,7 +327,7 @@ func (cfg *CommsConfig) tryAudioRecovery(rt *CommsRuntime, attempt int) bool {
 
 	rt.audioCleanup = cleanup
 
-	cfg.applyMixerStartup()
+	cfg.applyMixerStartup(nil)
 
 	cfg.Log.Info().Msg("comms: hardware audio recovered")
 
@@ -336,10 +336,11 @@ func (cfg *CommsConfig) tryAudioRecovery(rt *CommsRuntime, attempt int) bool {
 
 // applyMixerStartup invokes the wired startup mixer re-apply, if any. Not with
 // the none source: the re-apply detects a sound card and sets its levels. The
-// web source keeps it, although it opens no streams.
-func (cfg *CommsConfig) applyMixerStartup() {
+// web source keeps it, although it opens no streams. It reports to log, or to the
+// mixer's own logger when that is nil.
+func (cfg *CommsConfig) applyMixerStartup(log *zerolog.Logger) {
 	if cfg.AudioMixerStartup != nil && normalizeControlSource(cfg.ControlSource) != controlSourceNone {
-		cfg.AudioMixerStartup()
+		cfg.AudioMixerStartup(log)
 	}
 }
 
@@ -373,7 +374,7 @@ func (cfg *CommsConfig) prepareSoundCard() {
 	}
 
 	cfg.detectCardAtStart()
-	cfg.applyMixerStartup()
+	cfg.applyMixerStartup(nil)
 }
 
 // prepareRoapi gets the access token ready, or says why ROAPI does not run although it is

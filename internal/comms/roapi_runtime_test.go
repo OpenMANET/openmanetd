@@ -616,7 +616,7 @@ func TestRoapi_StartsWithoutHeadset(t *testing.T) {
 				return nil, errors.New("no sound card")
 			},
 			detectALSACardFn:  func() { t.Error("a card was looked for before there was a button") },
-			AudioMixerStartup: func() { t.Error("levels were set without a sound card") },
+			AudioMixerStartup: func(*zerolog.Logger) { t.Error("levels were set without a sound card") },
 		}
 	}
 

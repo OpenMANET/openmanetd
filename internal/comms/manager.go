@@ -178,7 +178,7 @@ func mixerStartupUpdate(cfg *config.Config) alsa.Update {
 // (not captured here) so API-persisted values written after Enable() —
 // including values set after the daemon started with no comms.audio key
 // at all — are still picked up by later recoveries such as a USB replug.
-func (m *CommsManager) mixerStartup() func() {
+func (m *CommsManager) mixerStartup() func(log *zerolog.Logger) {
 	if m.mixer == nil {
 		return nil
 	}
@@ -186,8 +186,8 @@ func (m *CommsManager) mixerStartup() func() {
 	cfg := m.cfg
 	mixer := m.mixer
 
-	return func() {
-		mixer.ApplyStartup(context.Background(), mixerStartupUpdate(cfg))
+	return func(log *zerolog.Logger) {
+		mixer.ApplyStartup(context.Background(), log, mixerStartupUpdate(cfg))
 	}
 }
 

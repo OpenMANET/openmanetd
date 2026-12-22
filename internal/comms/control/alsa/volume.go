@@ -125,7 +125,7 @@ func (v *Volume) names() Names {
 
 // openMixer resolves the card — running detection once if ALSA_CARD is
 // unset — and opens its kernel mixer.
-func (v *Volume) openMixer() (Mixer, error) {
+func (v *Volume) openMixer(log zerolog.Logger) (Mixer, error) {
 	card, err := CardFromEnv()
 	if err != nil {
 		detect := v.DetectCard
@@ -133,7 +133,7 @@ func (v *Volume) openMixer() (Mixer, error) {
 			detect = control.DetectAndSetALSACard
 		}
 
-		detect(v.Log)
+		detect(log)
 
 		card, err = CardFromEnv()
 		if err != nil {
@@ -149,9 +149,9 @@ func (v *Volume) openMixer() (Mixer, error) {
 	return m, nil
 }
 
-func (v *Volume) closeMixer(m Mixer) {
+func closeMixer(m Mixer, log zerolog.Logger) {
 	if err := m.Close(); err != nil {
-		v.Log.Debug().Err(err).Msg("alsa-vol: error closing mixer")
+		log.Debug().Err(err).Msg("alsa-vol: error closing mixer")
 	}
 }
 
@@ -159,14 +159,18 @@ func (v *Volume) closeMixer(m Mixer) {
 // ErrNoCard when no ALSA card is available; controls that are merely
 // absent on the card report -1 / AGCPresent=false without an error.
 func (v *Volume) State(_ context.Context) (State, error) {
+	return v.state(v.Log)
+}
+
+func (v *Volume) state(log zerolog.Logger) (State, error) {
 	st := State{SpeakerPct: -1, MicPct: -1}
 
-	m, err := v.openMixer()
+	m, err := v.openMixer(log)
 	if err != nil {
 		return st, err
 	}
 
-	defer v.closeMixer(m)
+	defer closeMixer(m, log)
 
 	st.Available = true
 	n := v.names()
@@ -176,7 +180,7 @@ func (v *Volume) State(_ context.Context) (State, error) {
 			st.SpeakerPct = pct
 			st.SpeakerControl = name
 		} else {
-			v.Log.Warn().Err(pErr).Str("control", name).Msg("alsa-vol: speaker read failed")
+			log.Warn().Err(pErr).Str("control", name).Msg("alsa-vol: speaker read failed")
 		}
 	}
 
@@ -185,7 +189,7 @@ func (v *Volume) State(_ context.Context) (State, error) {
 			st.MicPct = pct
 			st.MicControl = name
 		} else {
-			v.Log.Warn().Err(pErr).Str("control", name).Msg("alsa-vol: mic read failed")
+			log.Warn().Err(pErr).Str("control", name).Msg("alsa-vol: mic read failed")
 		}
 	}
 
@@ -195,7 +199,7 @@ func (v *Volume) State(_ context.Context) (State, error) {
 			st.AGCEnabled = val != 0
 			st.AGCControl = name
 		} else {
-			v.Log.Warn().Err(vErr).Str("control", name).Msg("alsa-vol: agc read failed")
+			log.Warn().Err(vErr).Str("control", name).Msg("alsa-vol: agc read failed")
 		}
 	}
 
@@ -227,25 +231,29 @@ func (v *Volume) cacheState(st State) {
 // returns the resulting state. A missing target control is an error
 // (wrapping ErrControlNotFound) — unlike State, a write to a control that
 // does not exist must not be silently dropped.
-func (v *Volume) Apply(ctx context.Context, u Update) (State, error) {
-	if err := v.applyWrites(u); err != nil {
+func (v *Volume) Apply(_ context.Context, u Update) (State, error) {
+	return v.apply(v.Log, u)
+}
+
+func (v *Volume) apply(log zerolog.Logger, u Update) (State, error) {
+	if err := v.applyWrites(log, u); err != nil {
 		return State{SpeakerPct: -1, MicPct: -1}, err
 	}
 
-	return v.State(ctx)
+	return v.state(log)
 }
 
-func (v *Volume) applyWrites(u Update) error {
+func (v *Volume) applyWrites(log zerolog.Logger, u Update) error {
 	if u.SpeakerPct == nil && u.MicPct == nil && u.AGC == nil {
 		return nil
 	}
 
-	m, err := v.openMixer()
+	m, err := v.openMixer(log)
 	if err != nil {
 		return err
 	}
 
-	defer v.closeMixer(m)
+	defer closeMixer(m, log)
 
 	n := v.names()
 
@@ -373,8 +381,13 @@ func writeBool(ctl Ctl, b bool) error {
 // this is the only recovery from an out-of-band alsamixer mute — and logs
 // the card's control list at Debug for name-variance diagnosis. All
 // errors are logged and swallowed: a mixer failure must never block
-// audio startup.
-func (v *Volume) ApplyStartup(ctx context.Context, u Update) {
+// audio startup. They go to report instead of v.Log if it is not nil.
+func (v *Volume) ApplyStartup(_ context.Context, report *zerolog.Logger, u Update) {
+	log := v.Log
+	if report != nil {
+		log = *report
+	}
+
 	parts := []Update{
 		{SpeakerPct: u.SpeakerPct},
 		{MicPct: u.MicPct},
@@ -386,32 +399,32 @@ func (v *Volume) ApplyStartup(ctx context.Context, u Update) {
 			continue
 		}
 
-		if _, err := v.Apply(ctx, part); err != nil {
-			ev := v.Log.Warn()
+		if _, err := v.apply(log, part); err != nil {
+			ev := log.Warn()
 			if errors.Is(err, ErrControlNotFound) {
 				// A card simply lacking this control is expected hardware
 				// variance; with AGC applied on every startup, warning here
 				// would recur on each boot and recovery of AGC-less cards.
-				ev = v.Log.Debug()
+				ev = log.Debug()
 			}
 
 			ev.Err(err).Msg("alsa-vol: startup mixer apply failed")
 		}
 	}
 
-	v.unmuteSwitches()
-	v.logControlNames()
+	v.unmuteSwitches(log)
+	v.logControlNames(log)
 }
 
 // unmuteSwitches sets every resolvable playback/capture switch control to
 // on. Failures are logged and swallowed.
-func (v *Volume) unmuteSwitches() {
-	m, err := v.openMixer()
+func (v *Volume) unmuteSwitches(log zerolog.Logger) {
+	m, err := v.openMixer(log)
 	if err != nil {
 		return
 	}
 
-	defer v.closeMixer(m)
+	defer closeMixer(m, log)
 
 	n := v.names()
 
@@ -422,24 +435,24 @@ func (v *Volume) unmuteSwitches() {
 		}
 
 		if wErr := writeBool(ctl, true); wErr != nil {
-			v.Log.Warn().Err(wErr).Str("control", name).Msg("alsa-vol: startup unmute failed")
+			log.Warn().Err(wErr).Str("control", name).Msg("alsa-vol: startup unmute failed")
 
 			continue
 		}
 
-		v.Log.Debug().Str("control", name).Msg("alsa-vol: startup unmute applied")
+		log.Debug().Str("control", name).Msg("alsa-vol: startup unmute applied")
 	}
 }
 
 // logControlNames logs the card's full mixer control enumeration once at
 // Debug — the field diagnostic for control-name variance.
-func (v *Volume) logControlNames() {
-	m, err := v.openMixer()
+func (v *Volume) logControlNames(log zerolog.Logger) {
+	m, err := v.openMixer(log)
 	if err != nil {
 		return
 	}
 
-	defer v.closeMixer(m)
+	defer closeMixer(m, log)
 
-	v.Log.Debug().Strs("controls", m.ControlNames()).Msg("alsa-vol: card mixer controls")
+	log.Debug().Strs("controls", m.ControlNames()).Msg("alsa-vol: card mixer controls")
 }

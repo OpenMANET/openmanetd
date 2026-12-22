@@ -278,7 +278,7 @@ func (h *headset) openSound(ctx context.Context, tries int) error {
 		cleanup, err := h.cfg.openHardwareAudio(h.rt)
 		if err == nil {
 			h.closeSound = cleanup
-			h.cfg.applyMixerStartup()
+			h.cfg.applyMixerStartup(&h.cfg.Log)
 
 			// The mixer looks for the card as well, and may be the first to find it.
 			if os.Getenv("ALSA_CARD") != card {

@@ -232,7 +232,7 @@ func TestTryAudioRecovery_InvokesMixerStartupOnSuccess(t *testing.T) {
 		startHardwareAudioFn: func(*CommsRuntime) (func(), error) {
 			return func() {}, nil
 		},
-		AudioMixerStartup: func() { calls++ },
+		AudioMixerStartup: func(*zerolog.Logger) { calls++ },
 	}
 
 	rt := &CommsRuntime{}
@@ -250,7 +250,7 @@ func TestTryAudioRecovery_SkipsMixerStartupOnFailure(t *testing.T) {
 			return nil, errors.New("no device")
 		},
 		detectALSACardFn:  func() {},
-		AudioMixerStartup: func() { calls++ },
+		AudioMixerStartup: func(*zerolog.Logger) { calls++ },
 	}
 
 	rt := &CommsRuntime{}
@@ -262,7 +262,7 @@ func TestTryAudioRecovery_SkipsMixerStartupOnFailure(t *testing.T) {
 
 func TestApplyMixerStartup_NilSafe(t *testing.T) {
 	cfg := &CommsConfig{Log: zerolog.Nop()}
-	cfg.applyMixerStartup() // must not panic
+	cfg.applyMixerStartup(nil) // must not panic
 }
 
 func TestStartGPIOSelector_SkipsWhenUnsupported(t *testing.T) {
@@ -580,7 +580,7 @@ func noneConfig(t *testing.T, log zerolog.Logger) *CommsConfig {
 			return func() {}, nil
 		},
 		detectALSACardFn:  func() { t.Error("none must not detect a sound card") },
-		AudioMixerStartup: func() { t.Error("none must not touch the mixer") },
+		AudioMixerStartup: func(*zerolog.Logger) { t.Error("none must not touch the mixer") },
 	}
 }
 
@@ -598,7 +598,7 @@ func TestNone_NoLocalAudio(t *testing.T) {
 	})
 
 	t.Run("mixer startup", func(*testing.T) {
-		noneConfig(t, zerolog.Nop()).applyMixerStartup()
+		noneConfig(t, zerolog.Nop()).applyMixerStartup(nil)
 	})
 
 	// The web source opens no streams but has always re-applied the mixer
@@ -606,9 +606,9 @@ func TestNone_NoLocalAudio(t *testing.T) {
 	t.Run("mixer startup elsewhere", func(t *testing.T) {
 		for _, src := range []string{defaultCtrlSrc, controlSourceWeb} {
 			calls := 0
-			cfg := &CommsConfig{ControlSource: src, AudioMixerStartup: func() { calls++ }}
+			cfg := &CommsConfig{ControlSource: src, AudioMixerStartup: func(*zerolog.Logger) { calls++ }}
 
-			cfg.applyMixerStartup()
+			cfg.applyMixerStartup(nil)
 
 			assert.Equal(t, 1, calls, "source %q", src)
 		}

@@ -210,9 +210,10 @@ type CommsConfig struct {
 	// runHeadset invokes it each time it has opened the sound card.
 	// The manager wires it whenever a hardware mixer accessor exists; the
 	// closure re-reads config at every invocation, so levels first
-	// persisted mid-run still reach later recoveries. Nil only when no
-	// mixer is wired (tests, frontend-only mode).
-	AudioMixerStartup func()
+	// persisted mid-run still reach later recoveries. It reports to log, or
+	// to the mixer's own logger when that is nil. The field is nil only when
+	// no mixer is wired (tests, frontend-only mode).
+	AudioMixerStartup func(log *zerolog.Logger)
 	// RoapiPrepare gets the access token for ROAPI ready. Start calls it once, only while
 	// ROAPI is active. Its error is logged, so it must not contain the token.
 	RoapiPrepare func() error

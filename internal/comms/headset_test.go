@@ -15,11 +15,14 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/openmanet/openmanetd/internal/comms/audio"
 	"github.com/openmanet/openmanetd/internal/comms/control"
+	"github.com/openmanet/openmanetd/internal/comms/control/alsa"
+	"github.com/openmanet/openmanetd/internal/config"
 )
 
 // ─── fakes ───────────────────────────────────────────────────────────────────
@@ -71,7 +74,7 @@ func newFakeHeadset(t *testing.T) *fakeHeadset {
 	cfg.eventSourceFn = h.newSource
 	cfg.startHardwareAudioFn = h.openSound
 	cfg.detectALSACardFn = func() { h.step("card detected") }
-	cfg.AudioMixerStartup = func() { h.step("mixer set") }
+	cfg.AudioMixerStartup = func(*zerolog.Logger) { h.step("mixer set") }
 
 	return h
 }
@@ -843,13 +846,28 @@ func TestHeadset_SilentCard(t *testing.T) {
 
 			h := newFakeHeadset(t)
 			h.cfg.Log = zerolog.New(&logs)
+
+			// The real mixer, which has a logger of its own, on a card that it does not find.
+			mixer := &alsa.Volume{
+				Log:        zerolog.New(&logs).With().Bool("own", true).Logger(),
+				DetectCard: func(log zerolog.Logger) { log.Warn().Msg("fake mixer: no card") },
+			}
+			setLevels := NewCommsManager(config.NewWithoutWatch(viper.New()), zerolog.Nop(), mixer).mixerStartup()
+			h.cfg.AudioMixerStartup = func(log *zerolog.Logger) {
+				setLevels(log)
+				h.step("mixer set")
+			}
+
 			h.nextSilent(true)
 			h.run()
 			h.press(control.PTTDown)
 
 			time.Sleep(2*time.Second - 1)
 			assert.Equal(t, []string{"source built", "button open", "card detected", "sound opens", "mixer set"}, h.takeNames())
-			assert.Empty(t, aboveDebug(logs.take(t)))
+
+			mixerSays := aboveDebug(logs.take(t))
+			assert.Contains(t, mixerSays, "warn: fake mixer: no card")
+			assert.Contains(t, mixerSays, "warn: alsa-vol: startup mixer apply failed")
 			assert.False(t, h.rt.radio.headsetOn.Load())
 
 			time.Sleep(1)
@@ -858,7 +876,10 @@ func TestHeadset_SilentCard(t *testing.T) {
 			h.assertGone()
 
 			time.Sleep(time.Hour)
-			assert.Empty(t, aboveDebug(logs.take(t)), "one failure is enough")
+
+			lines := logs.take(t)
+			assert.Empty(t, aboveDebug(lines), "one failure is enough")
+			assert.Contains(t, lines, map[string]any{"level": "debug", "message": "fake mixer: no card"})
 
 			for _, s := range h.takeSteps() {
 				assert.False(t, s.headsetOn, s.name)
@@ -908,7 +929,7 @@ func TestHeadset_CardListedAtTheMixer(t *testing.T) {
 		h := newFakeHeadset(t)
 		h.cfg.ControlSource = defaultCtrlSrc
 		h.cfg.detectALSACardFn = detect
-		h.cfg.AudioMixerStartup = func() {
+		h.cfg.AudioMixerStartup = func(*zerolog.Logger) {
 			plugInCard(t, root, "1")
 			detect()
 			h.step("mixer set")
@@ -1996,7 +2017,7 @@ func TestHeadset_LogsTheReason(t *testing.T) {
 		},
 		"card listed late": {
 			func(h *fakeHeadset) {
-				h.cfg.AudioMixerStartup = func() { h.t.Setenv("ALSA_CARD", "1") }
+				h.cfg.AudioMixerStartup = func(*zerolog.Logger) { h.t.Setenv("ALSA_CARD", "1") }
 				h.run()
 			},
 			"the sound card was listed only after another one had been opened",

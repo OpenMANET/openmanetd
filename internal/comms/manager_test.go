@@ -333,7 +333,7 @@ func TestBuildCommsConfig_MixerStartupWiring(t *testing.T) {
 	closure := m.buildCommsConfig().AudioMixerStartup
 	require.NotNil(t, closure, "closure must always be wired when a mixer is present")
 
-	closure()
+	closure(nil)
 	assert.True(t, openerCalled,
 		"unconfigured daemon must still touch the mixer: AGC defaults to disabled")
 }
