@@ -187,6 +187,39 @@ func TestRoapi_StalledDevice(t *testing.T) {
 	})
 }
 
+// TestRoapi_DeviceThatStopsReading has a device that goes on sending heartbeats but reads
+// nothing while the mesh talks. Only the time for which a message has waited can end that
+// session: the device is not silent, and one talk queues far fewer than 64 messages.
+func TestRoapi_DeviceThatStopsReading(t *testing.T) {
+	small := &http.HTTP2Config{MaxReceiveBufferPerStream: 64 << 10}
+
+	inBubble(t, serverOptions{clientHTTP2: small}, func(t *testing.T, srv *testServer) {
+		d := srv.connect(t, "gateway")
+		began := time.Now()
+
+		srv.node.mesh.say(2000) // 40 s
+
+		for step := 1; srv.comms.status().Connected; step++ {
+			require.Less(t, time.Since(began), 20*time.Second, "the session is still there")
+
+			if step%40 == 0 { // every 4 s
+				d.send(t, &roapiv1.StreamAudioRequest{Message: &roapiv1.StreamAudioRequest_Heartbeat{Heartbeat: &roapiv1.Heartbeat{}}})
+			}
+
+			time.Sleep(100 * time.Millisecond)
+			synctest.Wait()
+		}
+
+		assert.GreaterOrEqual(t, time.Since(began), 15*time.Second)
+
+		// At once, because the node waits only 1 s for the device to take the reason.
+		_, err := d.receiveEnd(t)
+		assertRefused(t, connect.CodeDeadlineExceeded, "does not read", err)
+
+		srv.connect(t, "next")
+	})
+}
+
 // TestRoapi_Reasons checks why talks are refused or stopped, in both directions.
 func TestRoapi_Reasons(t *testing.T) {
 	inBubble(t, serverOptions{}, func(t *testing.T, srv *testServer) {
