@@ -161,17 +161,28 @@ func (w *hidDeviceWrapper) Close() error {
 	}
 
 	w.closed = true
+
+	hidMu.Lock()
+	defer hidMu.Unlock()
+
 	err := w.inner.Close()
 	_ = w.exit()
 
 	return err
 }
 
+// hidMu keeps the open of one device apart from the close of another. HIDAPI has one error text
+// for the whole process, which hid_init, hid_open and hid_exit free and replace.
+var hidMu sync.Mutex //nolint:gochecknoglobals // it guards a variable of the C library
+
 // DefaultHIDOpener is the production HIDOpener. It initializes HIDAPI,
 // opens the device (optionally filtering by USB serial number), and wraps
 // it so that Close() performs cleanup. Pass serial=="" for "any matching
 // device"; pass a non-empty serial to pin the open to a specific unit.
 func DefaultHIDOpener(vendorID, productID uint16, serial string) (HIDDevice, error) {
+	hidMu.Lock()
+	defer hidMu.Unlock()
+
 	if err := hid.Init(); err != nil {
 		return nil, fmt.Errorf("hid.Init: %w", err)
 	}

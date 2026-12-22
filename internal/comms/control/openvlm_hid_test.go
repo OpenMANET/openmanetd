@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -46,6 +48,7 @@ func (f *fakeHIDHandle) ReadWithTimeout(p []byte, timeout time.Duration) (int, e
 	defer f.mu.Unlock()
 
 	f.reading = false
+	f.requireHIDMu(false, "a read")
 
 	if f.closed {
 		f.calls = append(f.calls, "the handle was freed under a read")
@@ -113,6 +116,7 @@ func (f *fakeHIDHandle) Close() error {
 
 	f.calls = append(f.calls, call)
 	f.closed = true
+	f.requireHIDMu(true, call)
 
 	return f.closeErr
 }
@@ -122,8 +126,22 @@ func (f *fakeHIDHandle) exit() error {
 	defer f.mu.Unlock()
 
 	f.calls = append(f.calls, "hid_exit")
+	f.requireHIDMu(true, "hid_exit")
 
 	return errors.New("hid_exit failed") // which nobody hears about
+}
+
+// requireHIDMu notes when call runs without hidMu, or with it although it must not. The
+// caller holds f.mu.
+func (f *fakeHIDHandle) requireHIDMu(held bool, call string) {
+	free := hidMu.TryLock()
+	if free {
+		hidMu.Unlock()
+	}
+
+	if free == held {
+		f.calls = append(f.calls, fmt.Sprintf("%s with hidMu held: %t", call, !free))
+	}
 }
 
 func (f *fakeHIDHandle) takeCalls() []string {
@@ -295,6 +313,46 @@ func TestHIDDevice_InputReport(t *testing.T) {
 			assert.Empty(t, handle.asked)
 		})
 	})
+}
+
+// requireGuarded fails unless f waits until mu is free.
+func requireGuarded(t *testing.T, mu *sync.Mutex, f func()) {
+	t.Helper()
+
+	done := make(chan struct{})
+
+	mu.Lock()
+
+	go func() {
+		defer close(done)
+
+		f()
+	}()
+
+	select {
+	case <-done:
+		t.Error("it did not wait for the mutex")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	mu.Unlock()
+	<-done
+}
+
+func TestDefaultHIDOpener_Guarded(t *testing.T) {
+	requireGuarded(t, &hidMu, func() {
+		// No machine has a device with this ID.
+		_, err := DefaultHIDOpener(0xFFFF, 0xFFFF, "")
+		assert.Error(t, err)
+	})
+}
+
+func TestDetectedALSACard_Guarded(t *testing.T) {
+	t.Setenv("ALSA_CARD", "") // puts the old value back after the test
+
+	requireGuarded(t, &detectedALSACard.mu, func() { assert.NoError(t, setDetectedALSACard("3")) })
+	requireGuarded(t, &detectedALSACard.mu, ForgetDetectedALSACard)
+	assert.Empty(t, os.Getenv("ALSA_CARD"))
 }
 
 func TestHIDDevice_Close(t *testing.T) {
