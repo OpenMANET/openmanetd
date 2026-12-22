@@ -301,6 +301,49 @@ func TestUpdateCommsConfig_DisableCallsManager(t *testing.T) {
 	assert.False(t, mgr.IsRunning())
 }
 
+// Two pages save the settings at once. Comms has to end up as the file says, so the second
+// call has to wait until the first one has started comms again.
+func TestUpdateCommsConfig_OneAfterTheOther(t *testing.T) {
+	cfg := setupCommsTestConfig(t, "comms:\n  enable: false\n  controlSource: openvlm\n")
+	mgr := &fakeCommsManager{running: true}
+	svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop(), CommsManager: mgr}
+
+	update := func(enable bool) error {
+		_, err := svc.UpdateCommsConfig(context.Background(), &commsv1.UpdateCommsConfigRequest{
+			EnableComms:   enable,
+			ControlSource: commsv1.ControlSource_CONTROL_SOURCE_WEB,
+		})
+
+		return err
+	}
+	second := make(chan error, 1)
+
+	// Comms takes its time to stop, and meanwhile the second call comes.
+	mgr.onDisable = func() {
+		overtook := make(chan struct{})
+
+		go func() {
+			second <- update(false)
+
+			close(overtook)
+		}()
+
+		select {
+		case <-overtook:
+			t.Error("the second call did not wait")
+		case <-time.After(100 * time.Millisecond): // ample for a call that does not wait
+		}
+	}
+
+	require.NoError(t, update(true))
+	require.NoError(t, <-second)
+
+	assert.False(t, mgr.IsRunning())
+	assert.False(t, cfg.GetCommsEnable())
+	assert.Equal(t, 1, mgr.getEnableCalls())
+	assert.Equal(t, 2, mgr.getDisableCalls())
+}
+
 func TestUpdateCommsConfig_NilManagerOK(t *testing.T) {
 	cfg := setupCommsTestConfig(t, "comms:\n  enable: false\n  controlSource: openvlm\n")
 	svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop()}

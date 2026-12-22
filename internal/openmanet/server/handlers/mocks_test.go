@@ -200,6 +200,7 @@ type fakeCommsManager struct {
 	mu           sync.Mutex
 	running      bool
 	enableErr    error
+	onDisable    func() // runs once, during the next Disable
 	enableCalls  int
 	disableCalls int
 }
@@ -220,11 +221,25 @@ func (f *fakeCommsManager) Enable() error {
 }
 
 func (f *fakeCommsManager) Disable() {
+	if stop := f.takeOnDisable(); stop != nil {
+		stop()
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	f.disableCalls++
 	f.running = false
+}
+
+func (f *fakeCommsManager) takeOnDisable() func() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	stop := f.onDisable
+	f.onDisable = nil
+
+	return stop
 }
 
 func (f *fakeCommsManager) IsRunning() bool {

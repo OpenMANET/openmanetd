@@ -51,6 +51,11 @@ type CommsService struct {
 	// mu serializes UpdateAudioMixer: the hardware write and the config
 	// persist must not interleave between concurrent requests.
 	mu sync.Mutex
+
+	// updateMu serializes UpdateCommsConfig. Otherwise the call that wrote the file last
+	// might not be the one that started or stopped comms last. Not mu, because comms can
+	// take seconds to stop.
+	updateMu sync.Mutex
 }
 
 // commsService returns the live *comms.Service via the injected accessor,
@@ -124,6 +129,9 @@ func (c *CommsService) GetCommsConfig(_ context.Context, _ *emptypb.Empty) (*com
 // RoapiEnabled settings, persisting them to the config file and applying changes at runtime.
 func (c *CommsService) UpdateCommsConfig(_ context.Context, req *commsv1.UpdateCommsConfigRequest) (*commsv1.UpdateCommsConfigResponse, error) {
 	ctrlSrc := protoToControlSource(req.GetControlSource())
+
+	c.updateMu.Lock()
+	defer c.updateMu.Unlock()
 
 	if err := c.Cfg.PersistCommsConfig(req.GetEnableComms(), ctrlSrc, req.RoapiEnabled); err != nil {
 		c.Log.Error().Err(err).Msg("Failed to persist comms config")
