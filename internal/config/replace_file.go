@@ -9,13 +9,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/openmanet/openmanetd/internal/util/atomicfile"
 	"github.com/rs/zerolog"
 	"golang.org/x/sys/unix"
 )
-
-// tmpInfix stands between the name of a file and the random end of the name of
-// its temporary files.
-const tmpInfix = ".tmp-"
 
 // leftoverAge is the age from which a temporary file counts as left over. A
 // save takes far less, also one that another process makes at the same time.
@@ -55,7 +52,7 @@ func replaceFile(path string, data []byte, rename func(from, to string) error) e
 
 	if err = rename(tmp, target); err == nil {
 		// Best effort: after an error a power cut could bring the old file back.
-		_ = syncDir(filepath.Dir(target))
+		_ = atomicfile.SyncDir(filepath.Dir(target))
 
 		return nil
 	}
@@ -74,45 +71,8 @@ func replaceFile(path string, data []byte, rename func(from, to string) error) e
 		return fmt.Errorf("write in place: %w", err)
 	}
 
-	if err = writeAndClose(file, data); err != nil {
+	if err = atomicfile.WriteAndClose(file, data); err != nil {
 		return fmt.Errorf("write in place: %w", err)
-	}
-
-	return nil
-}
-
-// syncDir makes a rename in dir survive a power cut.
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return fmt.Errorf("open directory: %w", err)
-	}
-
-	// Nothing was written through d, so closing it cannot lose anything.
-	defer func() { _ = d.Close() }()
-
-	if err = d.Sync(); err != nil {
-		return fmt.Errorf("sync directory: %w", err)
-	}
-
-	return nil
-}
-
-// writeAndClose writes data to file, waits until it is on the disk, and closes
-// the file in any case.
-func writeAndClose(file *os.File, data []byte) (err error) {
-	defer func() {
-		if closeErr := file.Close(); err == nil && closeErr != nil {
-			err = fmt.Errorf("close: %w", closeErr)
-		}
-	}()
-
-	if _, err = file.Write(data); err != nil {
-		return fmt.Errorf("write: %w", err)
-	}
-
-	if err = file.Sync(); err != nil {
-		return fmt.Errorf("sync: %w", err)
 	}
 
 	return nil
@@ -121,41 +81,33 @@ func writeAndClose(file *os.File, data []byte) (err error) {
 // writeBeside writes data to a new temporary file in the directory of target,
 // with the mode and the owner of target, and returns its name. After an error
 // it leaves no file behind.
-func writeBeside(target string, data []byte) (name string, err error) {
+func writeBeside(target string, data []byte) (string, error) {
 	info, err := os.Stat(target)
 	if err != nil {
 		return "", fmt.Errorf("inspect: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(target), filepath.Base(target)+tmpInfix+"*")
+	name, err := atomicfile.WriteBeside(target, data, func(tmp *os.File) error { return takeOver(tmp, info) })
 	if err != nil {
-		return "", fmt.Errorf("create temporary file: %w", err)
+		return "", fmt.Errorf("write beside: %w", err)
 	}
 
-	defer func() {
-		if err != nil {
-			// Best effort: the file may already be closed, and the first
-			// error is the one worth reporting.
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}
-	}()
+	return name, nil
+}
 
+// takeOver gives file the owner and the mode in info.
+func takeOver(file *os.File, info os.FileInfo) error {
 	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
 		// Only root may give a file away. For anybody else the new file is
 		// their own.
-		_ = tmp.Chown(int(stat.Uid), int(stat.Gid))
+		_ = file.Chown(int(stat.Uid), int(stat.Gid))
 	}
 
-	if err = tmp.Chmod(info.Mode()); err != nil {
-		return "", fmt.Errorf("set mode: %w", err)
+	if err := file.Chmod(info.Mode()); err != nil {
+		return fmt.Errorf("set mode: %w", err)
 	}
 
-	if err = writeAndClose(tmp, data); err != nil {
-		return "", err
-	}
-
-	return tmp.Name(), nil
+	return nil
 }
 
 // removeLeftovers removes the temporary files of the file at path that stayed
@@ -183,7 +135,7 @@ func removeLeftovers(path string, log zerolog.Logger) {
 	}
 
 	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), filepath.Base(target)+tmpInfix) || !entry.Type().IsRegular() {
+		if !strings.HasPrefix(entry.Name(), filepath.Base(target)+atomicfile.Infix) || !entry.Type().IsRegular() {
 			continue
 		}
 

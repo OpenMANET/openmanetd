@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openmanet/openmanetd/internal/util/atomicfile"
 	"github.com/rs/zerolog"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -256,7 +257,7 @@ func TestReplaceFile_DirectoryCannotBeSynced(t *testing.T) {
 	dir := filepath.Dir(path)
 	require.NoError(t, os.Chmod(dir, 0o300))
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	require.ErrorIs(t, syncDir(dir), os.ErrPermission)
+	require.ErrorIs(t, atomicfile.SyncDir(dir), os.ErrPermission)
 
 	require.NoError(t, replaceFile(path, []byte("new\n"), os.Rename))
 
@@ -436,4 +437,29 @@ func TestNew_NoConfigFileStartsNothing(t *testing.T) {
 
 	assert.Empty(t, c.GetConfigFilePath())
 	assert.Equal(t, DefaultMeshNetInterface, c.GetMeshNetInterface())
+}
+
+func TestWriteBeside_NoFile(t *testing.T) {
+	dir := t.TempDir()
+
+	_, err := writeBeside(filepath.Join(dir, "config.yml"), []byte("new\n"))
+
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorContains(t, err, "inspect: ")
+	assert.Empty(t, names(t, dir))
+}
+
+func TestTakeOver_ModeCannotBeSet(t *testing.T) {
+	path := writeYAML(t, "old\n")
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+
+	file, err := os.Open(path)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+
+	err = takeOver(file, info)
+
+	require.ErrorIs(t, err, os.ErrClosed)
+	require.ErrorContains(t, err, "set mode: ")
 }
