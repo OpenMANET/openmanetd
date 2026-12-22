@@ -2,6 +2,7 @@ package comms
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/openmanet/openmanetd/internal/comms/announce"
@@ -258,11 +259,12 @@ func drainFrames(buf chan []int16) {
 }
 
 // blockedNoPeers reports whether a PTT press must be refused because the
-// node hears no mesh peer. The setting is checked first, so with the block
+// node hears no mesh peer. A connected radio device hears the press as well, so
+// with one nothing is refused. The setting is checked first, so with the block
 // off the probe is never consulted. Fails open: a nil watcher, a probe
 // error, or recent peer RTP all mean "not blocked".
 func (cfg *CommsConfig) blockedNoPeers(rt *CommsRuntime) bool {
-	return cfg.linkSettings().NoPeersBlock && rt.Link.IsolatedNow()
+	return cfg.linkSettings().NoPeersBlock && !rt.hasDevice() && rt.Link.IsolatedNow()
 }
 
 // webAudioBlocked reports whether the no-peers block applies to browser audio:
@@ -451,7 +453,9 @@ func (cfg *CommsConfig) endTransmission(rt *CommsRuntime) {
 // Run is the main event loop. It starts a receiveLoop goroutine for every
 // Receive-capable port plus a single halfDuplexDecayLoop that clears the
 // cached RemoteRxActive flag when every gate has gone quiet, then blocks
-// dispatching PTT events until ctx is canceled.
+// dispatching PTT events until ctx is canceled. With ROAPI it runs the engine
+// as well, and returns only when that has stopped. A headset that may be missing
+// is left to runHeadset, and src is not used then.
 func (cfg *CommsConfig) Run(parentCtx context.Context, rt *CommsRuntime, src control.EventSource) {
 	// Run owns the loops it spawns: derive a context canceled when Run
 	// returns for any reason — parent cancellation or the event source
@@ -489,6 +493,17 @@ func (cfg *CommsConfig) Run(parentCtx context.Context, rt *CommsRuntime, src con
 		go rt.Link.Run(ctx)
 	}
 
+	if rt.Roapi != nil {
+		stopEngine := cfg.startEngine(ctx, cancel, rt)
+		defer stopEngine()
+	}
+
+	if cfg.headsetOptional() {
+		cfg.runHeadset(ctx, rt)
+
+		return
+	}
+
 	events := src.Events(ctx)
 
 	if cfg.usesBluetooth() {
@@ -517,6 +532,32 @@ func (cfg *CommsConfig) Run(parentCtx context.Context, rt *CommsRuntime, src con
 	}
 
 	cfg.runEventLoop(ctx, rt, src, events, consentC)
+}
+
+// startEngine runs the ROAPI engine until ctx ends or stop is called. cancel must end
+// ctx. stop returns once the engine has: a talk is over by then, the transmission given
+// back, and the device told why its session ended.
+func (cfg *CommsConfig) startEngine(ctx context.Context, cancel context.CancelFunc, rt *CommsRuntime) (stop func()) {
+	var running sync.WaitGroup
+
+	running.Go(func() {
+		// The engine ends only with ctx. Should that ever change, comms has to end too:
+		// the node would look healthy and refuse every device.
+		defer func() {
+			if ctx.Err() == nil {
+				cfg.Log.Error().Msg("comms: Radio over API ended by itself; comms stops")
+			}
+
+			cancel()
+		}()
+
+		rt.Roapi.Run(ctx)
+	})
+
+	return func() {
+		cancel()
+		running.Wait()
+	}
 }
 
 func (cfg *CommsConfig) runEventLoop(ctx context.Context, rt *CommsRuntime, src control.EventSource, events <-chan control.PTTEvent, consentC <-chan time.Time) {

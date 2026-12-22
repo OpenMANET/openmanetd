@@ -33,9 +33,11 @@ type CommsManager struct { //nolint:govet // fieldalignment: mu must sit directl
 	startFn func(*CommsConfig) startFunc
 
 	// mu serializes Enable/Disable and protects the fields below.
-	// buildCommsConfig reads linkProbe and runs under mu (Enable holds it).
+	// buildCommsConfig reads linkProbe and roapiPrepare and runs under mu (Enable
+	// holds it).
 	mu               sync.Mutex
 	linkProbe        LinkProbe
+	roapiPrepare     func() error
 	cancel           context.CancelFunc
 	done             chan struct{}
 	running          bool
@@ -63,8 +65,8 @@ func NewCommsManager(cfg *config.Config, logger zerolog.Logger, mixer *alsa.Volu
 }
 
 // buildCommsConfig reads the current configuration and builds a CommsConfig.
-// Enable calls it with m.mu held, which is what makes the linkProbe read
-// safe; it must not take m.mu itself.
+// Enable calls it with m.mu held, which is what makes the reads of linkProbe
+// and roapiPrepare safe; it must not take m.mu itself.
 func (m *CommsManager) buildCommsConfig() *CommsConfig {
 	return NewComms(CommsConfig{
 		Log:                      m.logger,
@@ -95,6 +97,13 @@ func (m *CommsManager) buildCommsConfig() *CommsConfig {
 		AudioMixerStartup: m.mixerStartup(),
 		LinkProbe:         m.linkProbe,
 		LinkAlerts:        m.linkAlertsSettings(),
+		RoapiEnable:       m.cfg.GetCommsRoapiEnable(),
+		RoapiTalkgroup:    m.cfg.GetCommsRoapiTalkgroup(),
+		RoapiMaxTalk:      m.cfg.GetCommsRoapiMaxTalk(),
+		// Writes the config file. The daemon watches it, but that only reloads the
+		// values: nothing restarts comms, which has its own copy of them.
+		SaveRoapiTalkgroup: m.cfg.PersistCommsRoapiTalkgroup,
+		RoapiPrepare:       m.roapiPrepare,
 	})
 }
 
@@ -107,6 +116,16 @@ func (m *CommsManager) SetLinkProbe(p LinkProbe) {
 	defer m.mu.Unlock()
 
 	m.linkProbe = p
+}
+
+// SetRoapiPrepare installs what gets the access token for ROAPI ready each time
+// comms starts with ROAPI. It applies from the next Enable; call it before the
+// first one.
+func (m *CommsManager) SetRoapiPrepare(fn func() error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.roapiPrepare = fn
 }
 
 // linkAlertsSettings returns the live comms.linkAlerts.* settings closure.

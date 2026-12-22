@@ -12,6 +12,7 @@ import (
 
 	"github.com/openmanet/openmanetd/internal/comms/control/alsa"
 	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
+	"github.com/openmanet/openmanetd/internal/comms/talkgroup"
 	"github.com/openmanet/openmanetd/internal/config"
 	"github.com/rs/zerolog"
 	"github.com/spf13/viper"
@@ -424,4 +425,87 @@ func TestCommsManager_BuildConfigCarriesLinkProbeAndLiveSettings(t *testing.T) {
 
 	assert.True(t, cc.LinkAlerts().NoPeersBlock,
 		"the closure re-reads config at every call, so a persisted change applies without rebuilding")
+}
+
+func TestCommsManager_BuildConfigCarriesRoapi(t *testing.T) {
+	m := newFileManager(t, "comms:\n  enable: true\n  roapi:\n    enable: true\n    talkgroup: 3\n    maxTalkSeconds: 120\n")
+	cc := m.buildFn()
+
+	assert.True(t, cc.RoapiEnable)
+	assert.Equal(t, 3, cc.RoapiTalkgroup)
+	assert.Equal(t, 2*time.Minute, cc.RoapiMaxTalk)
+	assert.Nil(t, cc.RoapiPrepare, "nothing to prepare until SetRoapiPrepare")
+
+	require.NoError(t, cc.SaveRoapiTalkgroup(4))
+	assert.Equal(t, 4, m.buildFn().RoapiTalkgroup)
+
+	errPrepare := errors.New("prepare")
+
+	m.SetRoapiPrepare(func() error { return errPrepare })
+	assert.Equal(t, errPrepare, m.buildFn().RoapiPrepare())
+}
+
+// newFileManager returns a manager whose config is a real file. Nothing watches it.
+func newFileManager(t *testing.T, yml string) *CommsManager {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "config.yml")
+	require.NoError(t, os.WriteFile(path, []byte(yml), 0o600))
+
+	v := viper.New()
+	v.SetConfigFile(path)
+	require.NoError(t, v.ReadInConfig())
+
+	return NewCommsManager(config.NewWithoutWatch(v), zerolog.Nop(), nil)
+}
+
+// The talk group is saved in the file that the daemon watches. That neither restarts comms
+// nor selects anything again, and the next start finds it.
+func TestCommsManager_SavingTheTalkgroupChangesNothingElse(t *testing.T) {
+	m := newFileManager(t, "meshNetInterface: lo\ncomms:\n  enable: true\n  controlSource: none\n  roapi:\n    enable: true\n")
+
+	var starts, reloads atomic.Int32
+
+	m.cfg.OnConfigChange(func(*config.Config) { reloads.Add(1) })
+
+	running := make(chan struct{}, 2) // one for each start, and nobody has to wait for it
+	m.startFn = func(cc *CommsConfig) startFunc {
+		starts.Add(1)
+
+		cc.McastPorts = receivingGroups()
+		cc.gpioSelectorSupportedFn = func() bool {
+			running <- struct{}{}
+
+			return false
+		}
+
+		return cc.Start
+	}
+
+	require.NoError(t, m.Enable())
+	t.Cleanup(m.Disable)
+	<-running
+
+	svc := Default()
+	selections := make(chan talkgroup.Event, 8) // more than there can be
+
+	svc.Rt.Events.Add(func(ev talkgroup.Event) { selections <- ev })
+
+	require.NoError(t, svc.SelectTalkGroup(3, talkgroup.SourceRPC))
+	require.Eventually(t, func() bool { return m.cfg.GetCommsRoapiTalkgroup() == 3 }, 5*time.Second, time.Millisecond)
+
+	assert.Same(t, svc, Default(), "comms was restarted")
+	assert.Equal(t, int32(1), starts.Load())
+	assert.Zero(t, reloads.Load())
+
+	m.Disable()
+	assert.Len(t, selections, 1, "one selection, one event")
+
+	data, err := os.ReadFile(m.cfg.GetConfigFilePath())
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "talkgroup: 3")
+
+	require.NoError(t, m.Enable())
+	<-running
+	assert.Equal(t, 3, Default().ActiveTalkGroup())
 }

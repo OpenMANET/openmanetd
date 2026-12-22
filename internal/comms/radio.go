@@ -1,6 +1,7 @@
 package comms
 
 import (
+	"fmt"
 	"sync/atomic"
 
 	"github.com/openmanet/openmanetd/internal/comms/roapi"
@@ -54,6 +55,43 @@ func (*CommsConfig) newRadioPath(rt *CommsRuntime) (*radioPath, error) {
 		mic:     roapi.NewFrameQueue(micStartFrames),
 		speaker: roapi.NewFrameQueue(speakerStartFrames),
 	}, nil
+}
+
+// setUpRoapi builds what ROAPI needs in rt, if it is active: the audio paths and the
+// engine. It also restores the saved talk group. Run starts the engine.
+//
+// It must run before SetDefault: from then on handlers read rt.radio and rt.Roapi without
+// a lock, and a device can connect. Until Run it waits for the engine, so once SetDefault
+// was called Start has to reach Run, which ends the device's session at a stop.
+func (cfg *CommsConfig) setUpRoapi(rt *CommsRuntime) error {
+	if !cfg.roapiActive() {
+		return nil
+	}
+
+	radio, err := cfg.newRadioPath(rt)
+	if err != nil {
+		return fmt.Errorf("comms: failed to set up Radio over API: %w", err)
+	}
+
+	rt.radio = radio
+	rt.Roapi = roapi.New(roapi.Deps{
+		Log:       cfg.Log,
+		Headset:   cfg.headsetSource(rt),
+		Speaker:   cfg.headsetSpeaker(rt),
+		Mesh:      cfg.meshSources(rt),
+		MeshBusy:  func() bool { return cfg.isReceivingRemote(rt) },
+		CanSend:   func() bool { return cfg.canSend(rt) },
+		Claim:     func() bool { return rt.claimTx(talkerDevice) },
+		Release:   func() { rt.releaseTx(talkerDevice) },
+		Send:      func(pcm []int16) error { return cfg.sendDeviceFrame(rt, pcm) },
+		Connected: rt.setDeviceOn,
+		MaxTalk:   cfg.RoapiMaxTalk,
+	})
+	rt.deviceConnected = func() bool { return rt.Roapi.Status().Connected }
+
+	cfg.restoreTalkgroup(rt)
+
+	return nil
 }
 
 // setDeviceOn says whether a device listens. It first drops what waits for one, so that

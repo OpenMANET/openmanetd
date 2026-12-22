@@ -15,6 +15,7 @@ import (
 	"github.com/openmanet/openmanetd/internal/comms/device"
 	"github.com/openmanet/openmanetd/internal/comms/gpio"
 	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
+	"github.com/openmanet/openmanetd/internal/comms/roapi"
 	"github.com/openmanet/openmanetd/internal/comms/talkgroup"
 	"github.com/openmanet/openmanetd/internal/comms/webaudio"
 	"github.com/openmanet/openmanetd/internal/config"
@@ -85,6 +86,10 @@ type CommsRuntime struct { //nolint:govet // fieldalignment: mu must sit directl
 	// LinkProbe is wired (frontend-only mode, minimal test runtimes).
 	// Every *linkwatch.Watcher method is nil-receiver safe.
 	Link *linkwatch.Watcher
+	// Roapi is the engine behind Radio over API, which connects a radio device. Nil
+	// unless ROAPI is active. Set before Start publishes the Service and never written
+	// again. Run runs it.
+	Roapi *roapi.Engine
 
 	// selectMu serializes SelectTalkGroup's multi-port flip so two
 	// concurrent selections cannot interleave partial port states. Never
@@ -118,8 +123,10 @@ type CommsRuntime struct { //nolint:govet // fieldalignment: mu must sit directl
 	// never written again.
 	radio *radioPath
 
-	// deviceConnected reports whether a radio device is connected through ROAPI. Read by
-	// runHeadset only, set before Run and never written again. Nil means that none is.
+	// deviceConnected reports whether a radio device is connected through ROAPI. Read
+	// through hasDevice, by the PTT loop and by RPC handlers, so any goroutine may call it
+	// and it does not wait. Set before Start publishes the Service and never written again.
+	// Nil means that none is.
 	deviceConnected func() bool
 
 	// mu protects broadcastStream. It is written at startup by
@@ -136,6 +143,11 @@ type CommsRuntime struct { //nolint:govet // fieldalignment: mu must sit directl
 	// Run executes synchronously on the Start goroutine, so all accesses
 	// are sequential and no lock is needed.
 	audioCleanup func()
+}
+
+// hasDevice reports whether a radio device is connected.
+func (rt *CommsRuntime) hasDevice() bool {
+	return rt.deviceConnected != nil && rt.deviceConnected()
 }
 
 // Broadcast returns the live capture stream, or nil when hardware audio is
@@ -199,7 +211,13 @@ type CommsConfig struct {
 	// closure re-reads config at every invocation, so levels first
 	// persisted mid-run still reach later recoveries. Nil only when no
 	// mixer is wired (tests, frontend-only mode).
-	AudioMixerStartup    func()
+	AudioMixerStartup func()
+	// RoapiPrepare gets the access token for ROAPI ready. Start calls it once, only while
+	// ROAPI is active. Its error is logged, so it must not contain the token.
+	RoapiPrepare func() error
+	// SaveRoapiTalkgroup saves the talk group that was selected last, while ROAPI is
+	// active. It is called from one goroutine at a time and may take a while.
+	SaveRoapiTalkgroup   func(talkgroup int) error
 	startHardwareAudioFn func(rt *CommsRuntime) (func(), error)
 	// startStreamsFn overrides the malgo device open inside
 	// startHardwareAudio for tests. Nil means audio.Init.StartHardware.
@@ -246,9 +264,14 @@ type CommsConfig struct {
 	CaptureFramesPerBuffer   int
 	CaptureLatencyMs         int
 	PacketLossPerc           int
-	// RoapiMaxTalk ends a talk of the headset that has gone on for this long while a
-	// radio device is connected, which cannot transmit meanwhile. Zero means no limit.
+	// RoapiMaxTalk is the longest talk of the radio device, or of anyone it hears. It also
+	// ends a talk of the headset that has gone on for this long while a device is
+	// connected, which cannot transmit meanwhile. applyDefaults sets it while ROAPI is
+	// active, because zero means no limit for the headset.
 	RoapiMaxTalk time.Duration
+	// RoapiTalkgroup is the talk group to start with while ROAPI is active, 0 for the
+	// usual one.
+	RoapiTalkgroup int
 	// DSCP is applied to both sender sockets of every Send-enabled port
 	// at build time (IP_TOS = DSCP<<2, SO_PRIORITY = 256 + DSCP>>3). The
 	// config layer resolves absent-vs-zero before this struct is built:
@@ -274,7 +297,9 @@ type CommsConfig struct {
 	Loopback           bool
 	Debug              bool
 	GPIOSelectorEnable bool
-	ROIPCOSGPIOMask    byte
+	// RoapiEnable is the setting only. roapiActive says whether ROAPI runs.
+	RoapiEnable     bool
+	ROIPCOSGPIOMask byte
 }
 
 const bs22SCODeviceSpec = "bt_sco"
@@ -311,7 +336,11 @@ func NewComms(cfg CommsConfig) *CommsConfig {
 		ROIPVOXThreshold:         cfg.ROIPVOXThreshold,
 		ROIPVOXHoldTime:          cfg.ROIPVOXHoldTime,
 		ROIPMaxTXDuration:        cfg.ROIPMaxTXDuration,
+		RoapiEnable:              cfg.RoapiEnable,
+		RoapiTalkgroup:           cfg.RoapiTalkgroup,
 		RoapiMaxTalk:             cfg.RoapiMaxTalk,
+		SaveRoapiTalkgroup:       cfg.SaveRoapiTalkgroup,
+		RoapiPrepare:             cfg.RoapiPrepare,
 		HalfDuplexThreshold:      cfg.HalfDuplexThreshold,
 		EncoderComplexity:        cfg.EncoderComplexity,
 		PacketLossPerc:           cfg.PacketLossPerc,
@@ -369,6 +398,7 @@ func (cfg *CommsConfig) applyDefaults() {
 	cfg.ControlSource = normalizeControlSource(cfg.ControlSource)
 
 	cfg.applyBluetoothAudioDefaults()
+	cfg.applyRoapiDefaults()
 
 	// Apply ROIP-specific defaults after ControlSource is normalised.
 	if cfg.ControlSource == controlSourceROIP {
@@ -400,6 +430,32 @@ func (cfg *CommsConfig) applyDefaults() {
 	if cfg.audioRecoveryInterval == 0 {
 		cfg.audioRecoveryInterval = defaultAudioRecoveryInterval
 	}
+}
+
+// applyRoapiDefaults changes the settings that ROAPI cannot work with.
+func (cfg *CommsConfig) applyRoapiDefaults() {
+	if !cfg.roapiActive() {
+		return
+	}
+
+	// The node's own packets would play the radio device its own voice.
+	cfg.Loopback = false
+
+	if cfg.RoapiMaxTalk <= 0 {
+		cfg.RoapiMaxTalk = config.DefaultCommsRoapiMaxTalk
+	}
+}
+
+// roapiActive reports whether ROAPI runs: it is turned on, and it works with the control
+// source.
+func (cfg *CommsConfig) roapiActive() bool {
+	return cfg.RoapiEnable && RoapiAvailable(cfg.ControlSource, cfg.EnableBluetoothPtt)
+}
+
+// headsetOptional reports whether the node goes on without its headset. runHeadset then
+// opens the button and the sound card whenever they are there, and nothing else does.
+func (cfg *CommsConfig) headsetOptional() bool {
+	return cfg.roapiActive() && cfg.hasLocalAudio()
 }
 
 // hasLocalAudio reports whether the node plays and captures audio on a sound

@@ -369,7 +369,7 @@ func (h *headset) micSilent() bool {
 // device was connected. It runs after every event, so that a talk that ends and starts
 // again between two checks counts from its own start.
 func (h *headset) limitTalk() {
-	if h.rt.transmitting() != talkerHeadset || h.rt.deviceConnected == nil || !h.rt.deviceConnected() {
+	if h.rt.transmitting() != talkerHeadset || !h.rt.hasDevice() {
 		h.talkSince = time.Time{}
 
 		return

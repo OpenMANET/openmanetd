@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -364,6 +365,123 @@ func (cfg *CommsConfig) detectCardAtStart() {
 	}
 }
 
+// prepareSoundCard detects the sound card and sets its levels. runHeadset does both
+// itself, each time that it opens the card.
+func (cfg *CommsConfig) prepareSoundCard() {
+	if cfg.headsetOptional() {
+		return
+	}
+
+	cfg.detectCardAtStart()
+	cfg.applyMixerStartup()
+}
+
+// prepareRoapi gets the access token ready, or says why ROAPI does not run although it is
+// turned on. Without a token comms runs all the same, and the RPC refuses every device.
+func (cfg *CommsConfig) prepareRoapi() {
+	if !cfg.roapiActive() {
+		if cfg.RoapiEnable {
+			cfg.Log.Warn().Str("control_source", cfg.ControlSource).Bool("bluetooth_ptt", cfg.EnableBluetoothPtt).
+				Msg("comms: Radio over API is on, but it does not work with this control source")
+		}
+
+		return
+	}
+
+	if cfg.RoapiPrepare == nil {
+		return
+	}
+
+	if err := cfg.RoapiPrepare(); err != nil {
+		cfg.Log.Error().Err(err).
+			Msg("comms: Radio over API has no access token, so it will refuse every device")
+	}
+}
+
+// restoreTalkgroup turns on the talk group that was saved for ROAPI, and no other. It is
+// not a selection: it sends no event, so it is neither announced nor saved. Without a saved
+// one, or when this node does not have it, everything stays as the ports were built.
+func (cfg *CommsConfig) restoreTalkgroup(rt *CommsRuntime) {
+	if cfg.RoapiTalkgroup == 0 {
+		return
+	}
+
+	saved, err := rt.talkGroupIndex(cfg.RoapiTalkgroup)
+	if err != nil {
+		cfg.Log.Warn().Err(err).Msg("comms: the talk group saved for Radio over API does not exist on this node")
+
+		return
+	}
+
+	for i, pc := range rt.Ports {
+		pc.SendEnabled.Store(i == saved)
+		pc.ReceiveEnabled.Store(i == saved)
+	}
+}
+
+// saveSelections saves every talk group that is selected from now on, if ROAPI is active,
+// so that the node comes back with it. Called after seedActiveChannel, whose event is no
+// selection. The returned function ends that, once the last selection is saved.
+func (cfg *CommsConfig) saveSelections(rt *CommsRuntime) (stop func()) {
+	if !cfg.roapiActive() || cfg.SaveRoapiTalkgroup == nil {
+		return func() {}
+	}
+
+	// One slot for the newest selection. The ones before it need not be saved.
+	selected := make(chan int, 1)
+
+	// Whoever selects holds selectMu during the call, so this must not wait for the file.
+	// It also means one call at a time, so the slot that was emptied is still empty.
+	listener := rt.Events.Add(func(ev talkgroup.Event) {
+		if ev.Kind != talkgroup.KindSelected {
+			return
+		}
+
+		select {
+		case <-selected:
+		default:
+		}
+
+		selected <- ev.Channel
+	})
+
+	var saving sync.WaitGroup
+
+	saving.Go(func() { cfg.saveTalkgroups(selected) })
+
+	return func() {
+		// With selectMu held no selection is under way, and the next one no longer finds
+		// the listener.
+		rt.selectMu.Lock()
+		rt.Events.Remove(listener)
+		close(selected)
+		rt.selectMu.Unlock()
+
+		saving.Wait()
+	}
+}
+
+// saveTalkgroups writes each talk group from selected, unless the file holds it already,
+// until selected is closed.
+func (cfg *CommsConfig) saveTalkgroups(selected <-chan int) {
+	saved := cfg.RoapiTalkgroup
+
+	for group := range selected {
+		if group == saved {
+			continue
+		}
+
+		if err := cfg.SaveRoapiTalkgroup(group); err != nil {
+			cfg.Log.Warn().Err(err).Int("talkgroup", group).
+				Msg("comms: the talk group for Radio over API was not saved")
+
+			continue
+		}
+
+		saved = group
+	}
+}
+
 // seedActiveChannel derives the boot-time active talk group from the
 // seeded per-port toggles (first port with both directions enabled),
 // records it, and emits a SourceInit event. The announcer deliberately
@@ -533,6 +651,27 @@ func (s *Service) forwardSelections(events <-chan int, log zerolog.Logger) {
 	log.Debug().Msg("comms: GPIO selection forwarder stopped")
 }
 
+// buildSourceAndAudio builds the PTT source and opens the sound card or, in web mode,
+// the bridge to the browser. runHeadset does this itself, again and again; there is no
+// source then.
+//
+// With ROAPI only the none source gets past the first check, and it cannot fail: a radio
+// device may be connected by now, see setUpRoapi.
+func (cfg *CommsConfig) buildSourceAndAudio(ctx context.Context, rt *CommsRuntime) (control.EventSource, error) {
+	if cfg.headsetOptional() {
+		return nil, nil
+	}
+
+	src, err := cfg.buildEventSource(rt)
+	if err != nil {
+		return nil, fmt.Errorf("comms: failed to build event source: %w", err)
+	}
+
+	rt.audioCleanup = cfg.initAudioIO(ctx, rt)
+
+	return src, nil
+}
+
 // Start initializes all comms subsystems and blocks until ctx is canceled.
 // Returns nil on clean shutdown, or an error if initialization fails.
 // The caller is responsible for canceling ctx to stop the subsystem.
@@ -553,9 +692,8 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 		return err
 	}
 
-	cfg.detectCardAtStart()
-
-	cfg.applyMixerStartup()
+	cfg.prepareRoapi()
+	cfg.prepareSoundCard()
 
 	switch {
 	case cfg.Trace:
@@ -653,18 +791,24 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 	// rt.Link being written. Run starts the watcher goroutine.
 	cfg.startLinkWatch(rt)
 
+	// ── ROAPI ─────────────────────────────────────────────────────────────
+	// Before SetDefault for the same reason. Run runs the engine.
+	if roapiErr := cfg.setUpRoapi(rt); roapiErr != nil {
+		return roapiErr
+	}
+
 	SetDefault(svc)
 
 	cfg.seedActiveChannel(rt)
 
-	// ── event source ───────────────────────────────────────────────────────
-	src, srcErr := cfg.buildEventSource(rt)
-	if srcErr != nil {
-		return fmt.Errorf("comms: failed to build event source: %w", srcErr)
-	}
+	stopSaving := cfg.saveSelections(rt)
+	defer stopSaving()
 
-	// ── audio I/O ─────────────────────────────────────────────────────────
-	rt.audioCleanup = cfg.initAudioIO(ctx, rt)
+	// ── event source and audio I/O ────────────────────────────────────────
+	src, srcErr := cfg.buildSourceAndAudio(ctx, rt)
+	if srcErr != nil {
+		return srcErr
+	}
 
 	defer func() {
 		if rt.audioCleanup != nil {
