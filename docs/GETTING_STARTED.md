@@ -121,3 +121,7 @@ comms:
 The device needs an access token, which the node writes to `roapi.token` next to
 its config file. The protocol, the rules that a device must follow, and the
 settings are in [roapi.md](roapi.md).
+
+A gateway whose device program uses the node's own Bluetooth adapter also needs
+`bluetooth.managed: false`, or openmanetd powers the adapter off. See
+[A device that uses the node's Bluetooth adapter](roapi.md#a-device-that-uses-the-nodes-bluetooth-adapter).

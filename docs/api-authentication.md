@@ -65,6 +65,8 @@ as `Authorization: Bearer <token>`. The protocol is in [roapi.md](roapi.md).
   `/etc/openmanetd/roapi.token` on a node. Only root can read it.
 - The daemon creates the file when comms starts with ROAPI on and there is none.
   To replace the token, delete the file and restart openmanetd.
+- A power cut while the daemon makes the token can leave a file
+  `roapi.token.tmp-…` beside it. It can hold the token; delete it.
 - A file that holds no usable token is an error in the log. It stays as it is,
   and devices are refused until it is deleted or put right, and comms restarted.
 - The token does not expire, and a login or logout does not change it.

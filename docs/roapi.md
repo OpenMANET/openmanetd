@@ -37,8 +37,9 @@ call is `/openmanet.roapi.v1.RoapiService/StreamAudio`.
 
 **Transport.** HTTP/2 without TLS (h2c). Two-way streams do not work over
 HTTP/1.1, so your client must speak HTTP/2 from the first byte ("prior
-knowledge"). To a call over HTTP/1.1 the node answers HTTP 505 and closes the
-connection. It accepts the Connect and gRPC protocols, so a ConnectRPC or gRPC
+knowledge"). To a call over HTTP/1.1 the node answers HTTP 505, which connect-go
+reports as `Unknown`, and closes the connection. With a wrong token it answers
+401 first. It accepts the Connect and gRPC protocols, so a ConnectRPC or gRPC
 library generated from the proto files works.
 
 - **Set no time limit on the call**, neither a deadline nor a timeout of the HTTP
@@ -71,6 +72,8 @@ Authorization: Bearer <token>
 - If authentication is turned off on the node (`auth.enable: false`), no token
   is needed.
 - To replace the token, delete the file and restart openmanetd.
+- A power cut while the node makes the token can leave a file
+  `roapi.token.tmp-…` beside it. It can hold the token; delete it.
 
 **First message.** Send `hello` at once. The node waits 5 s for it. It answers
 with `ready`.
@@ -122,7 +125,8 @@ is not provisioned on the node is refused with `InvalidArgument`.
 | `talk_end` | `NodeTalkEnd` | `talk_id`, `reason` | That voice ended: unkey |
 | `heartbeat` | `Heartbeat` | none | The node has sent nothing else for 5 s |
 
-`max_talk` is the longest one talk may last, in either direction.
+`max_talk` is the longest one talk may last, in either direction. The node
+enforces it, so your device does not have to.
 
 Voice from the node is either a mesh talker or the headset at the node. Both look
 the same to you. For a headset talk, `talkgroup` is the node's active group.
@@ -131,7 +135,8 @@ the same to you. For a headset talk, `talkgroup` is the node's active group.
 
 - `talk_id` is chosen by the side that talks. It counts up from 1 in each
   session. Your numbers and the node's numbers are separate.
-- `sequence` counts the frames of one talk, starting at 0.
+- `sequence` counts the frames of one talk, starting at 0. The node does not check
+  yours: it takes your frames in the order they arrive.
 
 ### Reasons (`TalkReason`)
 
@@ -141,7 +146,7 @@ the same to you. For a headset talk, `talkgroup` is the node's active group.
 | `TALK_REASON_CHANNEL_BUSY` | Someone else holds the channel |
 | `TALK_REASON_TIME_LIMIT` | The talk reached the time limit |
 | `TALK_REASON_AUDIO_STOPPED` | No audio arrived from you for 500 ms |
-| `TALK_REASON_NOT_PERMITTED` | No talk group on the node has sending turned on |
+| `TALK_REASON_NOT_PERMITTED` | No talk group on the node has sending turned on. Also stops your talk if sending is turned off during it |
 
 ## Audio format
 
@@ -197,6 +202,9 @@ device                                     node
 The node ends its talk when the talker has had no voice for 200 ms, or at the
 time limit. At the time limit, `talk_end` has the reason `TALK_REASON_TIME_LIMIT`.
 
+When `talk_end` arrives, you may still hold a few frames that you have not
+played. You may play them before you unkey. Do not wait for more.
+
 In a pause shorter than 200 ms the node may send no audio. `sequence` does not
 skip then. Stay keyed: the talk goes on until `talk_end`.
 
@@ -205,8 +213,9 @@ at once. Keep a short queue, and play them at the normal speed.
 
 If your connection is slow, the node keeps at most 10 audio frames (200 ms) for
 you and drops the oldest, so `sequence` may skip. All other messages are never
-dropped. If more than 64 of them would have to wait, the node takes it that you
-have stopped reading and ends the session.
+dropped. If more than 64 of them would have to wait, or the node could not pass
+you a message for 15 s, it takes it that you have stopped reading and ends the
+session.
 
 ## Refused and ended sessions
 
@@ -214,24 +223,28 @@ The node refuses a session with:
 
 | Situation | Result |
 |---|---|
-| Wrong or missing token | HTTP 401 |
+| Wrong or missing token | HTTP 401, which a Connect or gRPC library reports as `Unauthenticated` |
 | Comms is off, ROAPI is off, or ROAPI is not available with the control source | `FailedPrecondition`, saying which |
 | Another device is connected | `ResourceExhausted`, `"in use by <name>"` |
-| First message is not `hello`, or `hello` is invalid | `InvalidArgument` |
+| First message is not `hello`, is larger than 16 KiB, or `hello` is invalid | `InvalidArgument` |
 | No `hello` within 5 s | `DeadlineExceeded` |
-| Comms is stopping or restarting | `Unavailable` |
+| Comms is starting | `Unavailable`, `"comms is starting"` |
+| Comms is stopping | `Unavailable` |
 
 It ends an open session with:
 
 | Situation | Result |
 |---|---|
 | Comms stops or restarts | `Unavailable` |
-| You sent nothing for 15 s, or stopped reading | `DeadlineExceeded` |
+| You sent nothing for 15 s, or the node could not pass you a message for 15 s | `DeadlineExceeded` |
 | A message is larger than 16 KiB | `ResourceExhausted` |
 | A message breaks a rule of the proto files, or is cut off | `InvalidArgument` |
 | You closed your side of the stream | No error |
 
 Comms restarts when its settings are saved on the node, so expect to reconnect.
+While it stops and starts again, a new call gets `Unavailable`. A call that
+arrives between the two can get `FailedPrecondition`, `"comms is off"`. The node
+also says that when comms is turned on but failed to start.
 
 The node waits only 1 s for you to take its last messages and the reason. After
 that it resets the stream, and you get an error of your library, such as
@@ -243,7 +256,8 @@ A radio left keyed blocks its channel for everyone. These rules prevent that.
 
 ### Keying your radio
 
-1. **Unkey when `talk_end` arrives.**
+1. **Unkey when `talk_end` arrives**, or as soon as you have then played the few
+   frames that you still hold.
 2. **Unkey when the stream ends**, for any reason.
 3. **Unkey when no audio has arrived for 500 ms** during a talk from the node. If
    the same talk then goes on, you may key again, but not while your radio is
@@ -264,7 +278,8 @@ A radio left keyed blocks its channel for everyone. These rules prevent that.
   Its `talk_id` replaces the earlier one, and audio must carry it from then on. The
   time limit goes on from the first `talk_start` that was granted.
 - **`TALK_REASON_NOT_PERMITTED`** means the node cannot send at all. The operator
-  has to turn sending on for a talk group.
+  has to turn sending on for a talk group. It refuses a `talk_start`, or comes in
+  `talk_stopped` when sending is turned off while you talk.
 - **After `talk_stopped`**, the node no longer uses the audio of that talk.
 - **After `TALK_REASON_AUDIO_STOPPED`**, you may send `talk_start` again at once,
   with a new `talk_id`, if your radio still hears someone. The stopped talk needs
@@ -291,6 +306,10 @@ A radio left keyed blocks its channel for everyone. These rules prevent that.
 - Your `talk_start` is refused as busy while the mesh is talking on a talk group
   that has sending on, while the headset is transmitting, or while a talk from the
   node is on: from its `talk_start` until its `talk_end`, pauses included.
+- After a mesh talk, the channel stays busy for about 0.4 to 0.5 s from the last
+  packet, but your `talk_end` comes about 200 ms after the last voice. A
+  `talk_start` straight after `talk_end` can therefore be refused as busy although
+  nobody talks. Send it again as described above.
 - While you talk, the node sends you no voice. Mesh audio that arrives in that
   time is thrown away, not saved for later.
 - Among voices on the node's side, the first to speak keeps your radio until it
@@ -316,7 +335,7 @@ The node's tones, announcements and link alerts are never sent to you.
 | Your talk ends without audio for | 500 ms |
 | The node's talk ends without voice for | 200 ms |
 | Heartbeat | after 5 s of sending nothing |
-| Session dropped | after 15 s of receiving nothing |
+| Session dropped | after 15 s of receiving nothing, or of not being able to pass you a message |
 | Audio frames queued for a slow device | 10 (200 ms), the oldest dropped |
 | Other messages queued for a slow device | 64, then the session ends |
 | Size of one message from the device | 16 KiB, then the session ends |
@@ -326,7 +345,9 @@ The node's tones, announcements and link alerts are never sent to you.
 
 `RoapiService.GetRoapiStatus` returns whether a device is connected, its name,
 version and address, how long it has been connected, and who is talking now. It
-is for the node's web page and takes the normal login, not the device token.
+names the talker only while a device is connected; otherwise it says
+`TALKER_NOBODY`, whoever talks. The call is for the node's web page and takes the
+normal login, not the device token.
 
 ## Node settings
 
@@ -336,8 +357,8 @@ These are in the node's `config.yml`.
 |---|---|---|
 | `comms.roapi.enable` | `false` | Turns ROAPI on. Also on the Settings page. Saving it restarts comms |
 | `comms.roapi.maxTalkSeconds` | `60` | Longest talk, kept within 10 to 600 |
-| `comms.roapi.talkgroup` | none | Written by the node: the last selected talk group, restored when comms starts |
-| `bluetooth.managed` | `true` | Whether openmanetd controls the node's Bluetooth adapters |
+| `comms.roapi.talkgroup` | none | Written by the node: the last selected talk group, restored when comms starts. It is written once a selection has stood for 3 s, and when comms stops |
+| `bluetooth.managed` | `true` | Whether openmanetd controls the node's Bluetooth adapters. `false`, `no`, `off` or `0` turns this off, `true`, `yes`, `on` or `1` on, in any case. Any other value counts as `true`, and the log warns about it |
 
 Comms itself must be on.
 
