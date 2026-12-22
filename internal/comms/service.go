@@ -275,6 +275,12 @@ func (s *Service) SelectTalkGroup(channel int, src talkgroup.Source) error {
 	// port's own playbackMu.
 	rt.selectMu.Lock()
 
+	if rt.selectionsEnded { // the caller found the service just before comms stopped
+		rt.selectMu.Unlock()
+
+		return ErrNotRunning
+	}
+
 	var (
 		changed   bool
 		rxChanged = make([]int, 0, len(rt.Ports))

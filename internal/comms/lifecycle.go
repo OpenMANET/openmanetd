@@ -421,9 +421,14 @@ func (cfg *CommsConfig) restoreTalkgroup(rt *CommsRuntime) {
 	}
 }
 
-// saveSelections saves every talk group that is selected from now on, if ROAPI is active,
-// so that the node comes back with it. Called after seedActiveChannel, whose event is no
-// selection. The returned function ends that, once the last selection is saved.
+// talkgroupSettleTime is how long a talk group stays selected before it is saved. It spares
+// the flash while a rotary switch is turned.
+const talkgroupSettleTime = 3 * time.Second
+
+// saveSelections saves the talk groups that are selected from now on, if ROAPI is active,
+// so that the node comes back with the last one. Called after seedActiveChannel, whose event
+// is no selection. The returned function ends that: it saves the last selection and has
+// SelectTalkGroup refuse every later one.
 func (cfg *CommsConfig) saveSelections(rt *CommsRuntime) (stop func()) {
 	if !cfg.roapiActive() || cfg.SaveRoapiTalkgroup == nil {
 		return func() {}
@@ -452,9 +457,9 @@ func (cfg *CommsConfig) saveSelections(rt *CommsRuntime) (stop func()) {
 	saving.Go(func() { cfg.saveTalkgroups(selected) })
 
 	return func() {
-		// With selectMu held no selection is under way, and the next one no longer finds
-		// the listener.
+		// With selectMu held no selection is under way.
 		rt.selectMu.Lock()
+		rt.selectionsEnded = true
 		rt.Events.Remove(listener)
 		close(selected)
 		rt.selectMu.Unlock()
@@ -463,24 +468,44 @@ func (cfg *CommsConfig) saveSelections(rt *CommsRuntime) (stop func()) {
 	}
 }
 
-// saveTalkgroups writes each talk group from selected, unless the file holds it already,
-// until selected is closed.
+// saveTalkgroups writes the latest talk group from selected once no other has come for
+// talkgroupSettleTime, and when selected is closed. It writes none that the file holds
+// already.
 func (cfg *CommsConfig) saveTalkgroups(selected <-chan int) {
 	saved := cfg.RoapiTalkgroup
+	latest := saved
 
-	for group := range selected {
-		if group == saved {
-			continue
+	save := func() {
+		if latest == saved {
+			return
 		}
 
-		if err := cfg.SaveRoapiTalkgroup(group); err != nil {
-			cfg.Log.Warn().Err(err).Int("talkgroup", group).
+		if err := cfg.SaveRoapiTalkgroup(latest); err != nil {
+			cfg.Log.Warn().Err(err).Int("talkgroup", latest).
 				Msg("comms: the talk group for Radio over API was not saved")
 
-			continue
+			return
 		}
 
-		saved = group
+		saved = latest
+	}
+
+	var settled <-chan time.Time
+
+	for {
+		select {
+		case group, ok := <-selected:
+			if !ok {
+				save()
+
+				return
+			}
+
+			latest = group
+			settled = time.After(talkgroupSettleTime)
+		case <-settled:
+			save()
+		}
 	}
 }
 
@@ -768,6 +793,7 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 	// source is built so anything that depends on the live runtime can
 	// observe it as soon as Run starts.
 	svc := &Service{Cfg: cfg, Rt: rt}
+	stopSaving := func() {} // the talk group for ROAPI
 
 	defer func() {
 		rt.stopRoapi()
@@ -785,6 +811,7 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 		}
 
 		SetDefault(nil)
+		stopSaving() // last, because a talk group can be selected until now
 	}()
 
 	// ── link watch ────────────────────────────────────────────────────────
@@ -798,12 +825,11 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 		return roapiErr
 	}
 
-	SetDefault(svc)
-
+	// Before SetDefault as well, because a talk group can be selected from then on.
 	cfg.seedActiveChannel(rt)
+	stopSaving = cfg.saveSelections(rt)
 
-	stopSaving := cfg.saveSelections(rt)
-	defer stopSaving()
+	cfg.publish(svc)
 
 	// ── event source and audio I/O ────────────────────────────────────────
 	src, srcErr := cfg.buildSourceAndAudio(ctx, rt)
@@ -835,6 +861,18 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 	cfg.Log.Info().Msg("comms: subsystem stopped")
 
 	return nil
+}
+
+// publish makes svc available through publishFn when set (test seam), falling back to
+// SetDefault.
+func (cfg *CommsConfig) publish(svc *Service) {
+	if cfg.publishFn != nil {
+		cfg.publishFn(svc)
+
+		return
+	}
+
+	SetDefault(svc)
 }
 
 func (cfg *CommsConfig) validateBluetoothStartup() error {

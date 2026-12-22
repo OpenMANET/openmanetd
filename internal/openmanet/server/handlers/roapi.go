@@ -179,7 +179,7 @@ func (s *RoapiService) StreamAudio(ctx context.Context, stream *audioStream) err
 	// Only now, so that a device that is refused does not change the talk group.
 	if group := int(hello.GetTalkgroup()); group != 0 {
 		if err := service.SelectTalkGroup(group, talkgroup.SourceRPC); err != nil {
-			return s.refuse(stream, connect.NewError(connect.CodeInvalidArgument, err))
+			return s.refuse(stream, selectError(err))
 		}
 	}
 
@@ -428,6 +428,16 @@ func streamError(reason error) error {
 	default:
 		return reason
 	}
+}
+
+// selectError turns the reason why the talk group of a Hello was not selected into the error
+// for the device.
+func selectError(err error) error {
+	if errors.Is(err, comms.ErrNotRunning) { // comms stopped just after the session began
+		return streamError(roapi.ErrStopped)
+	}
+
+	return connect.NewError(connect.CodeInvalidArgument, err)
 }
 
 func reasonToProto(r roapi.Reason) roapiv1.TalkReason {

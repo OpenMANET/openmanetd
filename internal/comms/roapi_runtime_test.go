@@ -395,8 +395,10 @@ func TestRoapi_Off(t *testing.T) {
 				}
 
 				require.NoError(t, svc.SelectTalkGroup(2, talkgroup.SourceRPC))
+				time.Sleep(time.Minute)
 				stopSaving()
 				assert.Empty(t, saver.take())
+				require.NoError(t, svc.SelectTalkGroup(1, talkgroup.SourceRPC))
 
 				// Without ROAPI, Run ends when the button is lost.
 				events := make(chan control.PTTEvent)
@@ -1141,6 +1143,10 @@ func TestRoapi_TalkgroupSaved(t *testing.T) {
 
 	each("a selection, once", 0, func(t *testing.T, n *runningNode, saver *fakeSaver) {
 		choose(t, n, 3)
+		time.Sleep(3*time.Second - 1)
+		synctest.Wait()
+		assert.Empty(t, saver.take(), "too early")
+		time.Sleep(1)
 		synctest.Wait()
 		assert.Equal(t, []int{3}, saver.take())
 
@@ -1149,12 +1155,38 @@ func TestRoapi_TalkgroupSaved(t *testing.T) {
 		// This one does have an effect: it turns the other group off again.
 		require.NoError(t, n.svc.EnableTalkGroupSend(1, true))
 		choose(t, n, 3)
-		synctest.Wait()
+		time.Sleep(time.Minute)
 		assert.Empty(t, saver.take())
 
 		choose(t, n, 1)
-		synctest.Wait()
+		time.Sleep(3 * time.Second)
+		n.stop()
 		assert.Equal(t, []int{1}, saver.take())
+	})
+
+	// A switch that is turned passes groups that nobody wants.
+	each("while it is turned", 0, func(t *testing.T, n *runningNode, saver *fakeSaver) {
+		for _, group := range []int{2, 3, 4, 5} {
+			time.Sleep(3*time.Second - 1)
+			choose(t, n, group)
+		}
+
+		time.Sleep(3*time.Second - 1)
+		synctest.Wait()
+		assert.Empty(t, saver.take())
+		time.Sleep(1)
+		synctest.Wait()
+		assert.Equal(t, []int{5}, saver.take())
+	})
+
+	each("turned back in time", 2, func(t *testing.T, n *runningNode, saver *fakeSaver) {
+		choose(t, n, 3)
+		choose(t, n, 2)
+		time.Sleep(time.Minute)
+		choose(t, n, 3)
+		choose(t, n, 2)
+		n.stop()
+		assert.Empty(t, saver.take())
 	})
 
 	each("a talk group turned on or off", 0, func(t *testing.T, n *runningNode, saver *fakeSaver) {
@@ -1180,6 +1212,8 @@ func TestRoapi_TalkgroupSaved(t *testing.T) {
 				n.svc.forwardSelections(positions, zerolog.Nop())
 			})
 
+			time.Sleep(3 * time.Second)
+			synctest.Wait()
 			assert.Equal(t, []int{3}, saver.take())
 		})
 	})
@@ -1196,27 +1230,79 @@ func TestRoapi_TalkgroupSaved(t *testing.T) {
 		assert.Empty(t, saver.take())
 	})
 
+	// The stop waits for the file, and not for the 3 s.
 	each("just before the stop", 0, func(t *testing.T, n *runningNode, saver *fakeSaver) {
 		saver.set(time.Second, nil)
 		choose(t, n, 3)
+
+		start := time.Now()
+
+		n.stop()
+		assert.Equal(t, time.Second, time.Since(start))
+		assert.Equal(t, []int{3}, saver.take())
+	})
+
+	// The network is the first thing that closes after Run.
+	each("during the stop", 0, func(t *testing.T, n *runningNode, saver *fakeSaver) {
+		n.atClose = func() { choose(t, n, 3) }
 		n.stop()
 		assert.Equal(t, []int{3}, saver.take())
 	})
 
-	// A slow write holds up neither the selections nor the talks, and only the newest
-	// selection follows it.
+	// A slow write holds up the stop, but nobody can find comms any more.
+	t.Run("nobody selects during the last write", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			saved := 0
+			h := newRoapiHeadset(t)
+			h.cfg.SaveRoapiTalkgroup = func(group int) error {
+				assert.Nil(t, Default())
+
+				saved = group
+
+				return nil
+			}
+			n := startNode(t, h, nil)
+
+			choose(t, n, 3)
+			n.stop()
+			assert.Equal(t, 3, saved)
+		})
+	})
+
+	// A slow write holds up neither the selections nor the talks. The 3 s of the newest
+	// selection begin when it is over.
 	each("faster than the file", 0, func(t *testing.T, n *runningNode, saver *fakeSaver) {
 		saver.set(time.Second, nil)
+		choose(t, n, 2)
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
 
 		start := time.Now()
 
-		for _, group := range []int{2, 3, 4, 5} {
+		for _, group := range []int{3, 4, 5} {
 			choose(t, n, group)
 			synctest.Wait()
 		}
 
 		assert.True(t, n.connect().ask(t, 1).Granted)
 		assert.Zero(t, time.Since(start))
+
+		time.Sleep(time.Second + 3*time.Second + time.Second - 1)
+		synctest.Wait()
+		assert.Equal(t, []int{2}, saver.take())
+		time.Sleep(1)
+		synctest.Wait()
+		assert.Equal(t, []int{5}, saver.take())
+	})
+
+	each("the stop comes during a write", 0, func(t *testing.T, n *runningNode, saver *fakeSaver) {
+		saver.set(time.Second, nil)
+		choose(t, n, 2)
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		choose(t, n, 5)
+
+		start := time.Now()
 
 		n.stop()
 		assert.Equal(t, 2*time.Second, time.Since(start))
@@ -1233,6 +1319,7 @@ func TestRoapi_TalkgroupSaved(t *testing.T) {
 			n := startNode(t, h, nil)
 
 			choose(t, n, 3)
+			time.Sleep(3 * time.Second)
 
 			lines := slices.DeleteFunc(logs.take(t), func(line map[string]any) bool { return line["talkgroup"] == nil })
 			assert.Equal(t, []string{"warn: comms: the talk group for Radio over API was not saved"}, aboutRoapi(lines))
@@ -1244,22 +1331,58 @@ func TestRoapi_TalkgroupSaved(t *testing.T) {
 			saver.set(0, nil)
 			require.NoError(t, n.svc.EnableTalkGroupSend(0, true)) // or it would not be a change
 			choose(t, n, 3)
+			time.Sleep(3 * time.Second)
 			assert.True(t, n.running())
 			assert.Equal(t, []int{3}, saver.take())
 		})
+	})
+
+	// The stop is the last chance.
+	each("a write fails, and the stop tries again", 0, func(t *testing.T, n *runningNode, saver *fakeSaver) {
+		saver.set(0, errors.New("no space left on device"))
+		choose(t, n, 3)
+		time.Sleep(time.Minute)
+		assert.Equal(t, []int{3}, saver.take())
+
+		saver.set(0, nil)
+		n.stop()
+		assert.Equal(t, []int{3}, saver.take())
 	})
 
 	t.Run("nothing to save it with", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			n := startNode(t, newRoapiHeadset(t), nil)
 			choose(t, n, 3)
+			time.Sleep(3 * time.Second)
 			assert.True(t, n.running())
+			n.stop()
 		})
 	})
 }
 
-// A selection that is under way when comms stops is saved as well, and a later one finds
-// nobody who would save it.
+// From the moment when comms can be found, a selection is saved.
+func TestRoapi_TalkgroupSavedFromTheStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		saver := &fakeSaver{}
+		h := newRoapiHeadset(t)
+		h.cfg.RoapiTalkgroup = 2
+		h.cfg.SaveRoapiTalkgroup = saver.save
+		h.cfg.publishFn = func(svc *Service) {
+			assert.Equal(t, 2, svc.ActiveTalkGroup())
+			SetDefault(svc)
+			assert.NoError(t, svc.SelectTalkGroup(3, talkgroup.SourceRPC))
+		}
+
+		n := startNode(t, h, nil)
+		assert.Equal(t, 3, n.svc.ActiveTalkGroup())
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, []int{3}, saver.take())
+	})
+}
+
+// A selection that is under way when comms stops is saved as well. A later one, by a caller
+// that still holds the old service, fails: nobody would save it.
 func TestSaveSelections_SelectionUnderWay(t *testing.T) {
 	for range 20 { // because the registry calls its listeners in any order
 		logs, saver := &headsetLog{}, &fakeSaver{}
@@ -1300,7 +1423,8 @@ func TestSaveSelections_SelectionUnderWay(t *testing.T) {
 		assert.Equal(t, []int{3}, saver.take())
 
 		svc.Rt.Events.Remove(slow)
-		require.NoError(t, svc.SelectTalkGroup(2, talkgroup.SourceRPC))
+		require.ErrorIs(t, svc.SelectTalkGroup(2, talkgroup.SourceRPC), ErrNotRunning)
+		assert.Equal(t, 3, svc.ActiveTalkGroup())
 		assert.Empty(t, saver.take())
 		assert.Empty(t, logs.takeNow(t))
 	}

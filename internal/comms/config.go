@@ -95,7 +95,11 @@ type CommsRuntime struct { //nolint:govet // fieldalignment: mu must sit directl
 	// concurrent selections cannot interleave partial port states. Never
 	// taken on the audio or packet hot paths, except by the engine of ROAPI, once
 	// per 20 ms of the device's talk: see deviceMaySend.
-	selectMu sync.Mutex
+	//
+	// It also protects selectionsEnded, which is true once a selection would no longer be
+	// saved. That is only while ROAPI is active.
+	selectMu        sync.Mutex
+	selectionsEnded bool
 
 	// txMu protects txHolder, the talker that holds the transmission, and is held for
 	// every write to Broadcasting, so under the lock the two agree.
@@ -219,7 +223,9 @@ type CommsConfig struct {
 	RoapiPrepare func() error
 	// SaveRoapiTalkgroup saves the talk group that was selected last, while ROAPI is
 	// active. It is called from one goroutine at a time and may take a while.
-	SaveRoapiTalkgroup   func(talkgroup int) error
+	SaveRoapiTalkgroup func(talkgroup int) error
+	// publishFn makes the service available in place of SetDefault for tests.
+	publishFn            func(svc *Service)
 	startHardwareAudioFn func(rt *CommsRuntime) (func(), error)
 	// startStreamsFn overrides the malgo device open inside
 	// startHardwareAudio for tests. Nil means audio.Init.StartHardware.
