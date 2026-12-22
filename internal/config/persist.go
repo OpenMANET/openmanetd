@@ -12,19 +12,26 @@ import (
 
 // GetConfigFilePath returns the path of the config file currently in use.
 func (c *Config) GetConfigFilePath() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	return c.v.ConfigFileUsed()
 }
 
-// PersistBLOSConfig updates the blos.enable value in the YAML config file
-// and refreshes the in-memory config state. It preserves comments and key
-// ordering in the YAML file by operating on the yaml.Node tree.
-func (c *Config) PersistBLOSConfig(enable bool) error {
+// persist makes one change in the config file and in memory. edit changes the
+// parsed file, so comments and key order stay, what names the change in an
+// error, and values holds the same change by viper key.
+//
+// Changes follow one another under persistMu. mu is taken only once the file is
+// written, so no getter waits for the disk, and it is held for all of values,
+// so no getter sees half a change.
+func (c *Config) persist(what string, edit func(doc *yaml.Node) error, values map[string]any) error {
 	c.persistMu.Lock()
 	defer c.persistMu.Unlock()
 
-	filePath := c.v.ConfigFileUsed()
+	filePath := c.GetConfigFilePath()
 	if filePath == "" {
-		return fmt.Errorf("no config file path configured")
+		return errors.New("no config file path configured")
 	}
 
 	data, err := os.ReadFile(filePath)
@@ -34,14 +41,12 @@ func (c *Config) PersistBLOSConfig(enable bool) error {
 
 	var doc yaml.Node
 
-	err = yaml.Unmarshal(data, &doc)
-	if err != nil {
+	if err = yaml.Unmarshal(data, &doc); err != nil {
 		return fmt.Errorf("parsing config file: %w", err)
 	}
 
-	err = setBLOSEnable(&doc, enable)
-	if err != nil {
-		return fmt.Errorf("updating blos.enable: %w", err)
+	if err = edit(&doc); err != nil {
+		return fmt.Errorf("updating %s: %w", what, err)
 	}
 
 	out, err := yaml.Marshal(&doc)
@@ -49,17 +54,30 @@ func (c *Config) PersistBLOSConfig(enable bool) error {
 		return fmt.Errorf("marshaling config: %w", err)
 	}
 
-	//nolint:gosec // config file permissions match the original file
-	err = os.WriteFile(filePath, out, 0644)
-	if err != nil {
+	if err = replaceFile(filePath, out, os.Rename); err != nil {
 		return fmt.Errorf("writing config file: %w", err)
 	}
 
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	// Update in-memory state immediately without waiting for fsnotify.
-	c.v.Set("blos.enable", enable)
+	for key, value := range values {
+		c.v.Set(key, value)
+	}
+
 	c.reload()
 
 	return nil
+}
+
+// PersistBLOSConfig updates the blos.enable value in the YAML config file
+// and refreshes the in-memory config state. It preserves comments and key
+// ordering in the YAML file by operating on the yaml.Node tree.
+func (c *Config) PersistBLOSConfig(enable bool) error {
+	return c.persist("blos.enable",
+		func(doc *yaml.Node) error { return setBLOSEnable(doc, enable) },
+		map[string]any{"blos.enable": enable})
 }
 
 // setBLOSEnable finds or creates the blos.enable key in the YAML document
@@ -164,52 +182,14 @@ func setScalarWithTag(mapping *yaml.Node, key string, value string, tag string) 
 // in-memory config state. A nil roapi leaves comms.roapi.enable alone. It
 // preserves comments and key ordering by operating on the yaml.Node tree.
 func (c *Config) PersistCommsConfig(enable bool, controlSource string, roapi *bool) error {
-	c.persistMu.Lock()
-	defer c.persistMu.Unlock()
-
-	filePath := c.v.ConfigFileUsed()
-	if filePath == "" {
-		return fmt.Errorf("no config file path configured")
-	}
-
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return fmt.Errorf("reading config file: %w", err)
-	}
-
-	var doc yaml.Node
-
-	err = yaml.Unmarshal(data, &doc)
-	if err != nil {
-		return fmt.Errorf("parsing config file: %w", err)
-	}
-
-	if err = setCommsConfig(&doc, enable, controlSource, roapi); err != nil {
-		return fmt.Errorf("updating comms config: %w", err)
-	}
-
-	out, err := yaml.Marshal(&doc)
-	if err != nil {
-		return fmt.Errorf("marshaling config: %w", err)
-	}
-
-	//nolint:gosec // config file permissions match the original file
-	err = os.WriteFile(filePath, out, 0644)
-	if err != nil {
-		return fmt.Errorf("writing config file: %w", err)
-	}
-
-	// Update in-memory state immediately without waiting for fsnotify.
-	c.v.Set("comms.enable", enable)
-	c.v.Set("comms.controlSource", controlSource)
-
+	values := map[string]any{"comms.enable": enable, "comms.controlSource": controlSource}
 	if roapi != nil {
-		c.v.Set("comms.roapi.enable", *roapi)
+		values["comms.roapi.enable"] = *roapi
 	}
 
-	c.reload()
-
-	return nil
+	return c.persist("comms config",
+		func(doc *yaml.Node) error { return setCommsConfig(doc, enable, controlSource, roapi) },
+		values)
 }
 
 // setCommsConfig finds or creates the comms section in the YAML document and
@@ -248,46 +228,9 @@ func setCommsConfig(doc *yaml.Node, enable bool, controlSource string, roapi *bo
 // file and refreshes the in-memory config state. It preserves comments and key
 // ordering by operating on the yaml.Node tree.
 func (c *Config) PersistCommsRoapiTalkgroup(talkgroup int) error {
-	c.persistMu.Lock()
-	defer c.persistMu.Unlock()
-
-	filePath := c.v.ConfigFileUsed()
-	if filePath == "" {
-		return errors.New("no config file path configured")
-	}
-
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return fmt.Errorf("reading config file: %w", err)
-	}
-
-	var doc yaml.Node
-
-	err = yaml.Unmarshal(data, &doc)
-	if err != nil {
-		return fmt.Errorf("parsing config file: %w", err)
-	}
-
-	if err = setCommsRoapiTalkgroup(&doc, talkgroup); err != nil {
-		return fmt.Errorf("updating comms.roapi config: %w", err)
-	}
-
-	out, err := yaml.Marshal(&doc)
-	if err != nil {
-		return fmt.Errorf("marshaling config: %w", err)
-	}
-
-	//nolint:gosec // config file permissions match the original file
-	err = os.WriteFile(filePath, out, 0644)
-	if err != nil {
-		return fmt.Errorf("writing config file: %w", err)
-	}
-
-	// Update in-memory state immediately without waiting for fsnotify.
-	c.v.Set("comms.roapi.talkgroup", talkgroup)
-	c.reload()
-
-	return nil
+	return c.persist("comms.roapi config",
+		func(doc *yaml.Node) error { return setCommsRoapiTalkgroup(doc, talkgroup) },
+		map[string]any{"comms.roapi.talkgroup": talkgroup})
 }
 
 // setCommsRoapiTalkgroup finds or creates the comms.roapi mapping in the YAML
@@ -322,57 +265,23 @@ func setCommsRoapiTalkgroup(doc *yaml.Node, talkgroup int) error {
 // not written. It preserves comments and key ordering by operating on the
 // yaml.Node tree.
 func (c *Config) PersistCommsAudio(speakerVolume, micVolume *int, agc *bool) error {
-	c.persistMu.Lock()
-	defer c.persistMu.Unlock()
+	values := make(map[string]any, 3)
 
-	filePath := c.v.ConfigFileUsed()
-	if filePath == "" {
-		return fmt.Errorf("no config file path configured")
-	}
-
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return fmt.Errorf("reading config file: %w", err)
-	}
-
-	var doc yaml.Node
-
-	err = yaml.Unmarshal(data, &doc)
-	if err != nil {
-		return fmt.Errorf("parsing config file: %w", err)
-	}
-
-	if err = setCommsAudio(&doc, speakerVolume, micVolume, agc); err != nil {
-		return fmt.Errorf("updating comms.audio config: %w", err)
-	}
-
-	out, err := yaml.Marshal(&doc)
-	if err != nil {
-		return fmt.Errorf("marshaling config: %w", err)
-	}
-
-	//nolint:gosec // config file permissions match the original file
-	err = os.WriteFile(filePath, out, 0644)
-	if err != nil {
-		return fmt.Errorf("writing config file: %w", err)
-	}
-
-	// Update in-memory state immediately without waiting for fsnotify.
 	if speakerVolume != nil {
-		c.v.Set("comms.audio.speakerVolume", *speakerVolume)
+		values["comms.audio.speakerVolume"] = *speakerVolume
 	}
 
 	if micVolume != nil {
-		c.v.Set("comms.audio.micVolume", *micVolume)
+		values["comms.audio.micVolume"] = *micVolume
 	}
 
 	if agc != nil {
-		c.v.Set("comms.audio.agc", *agc)
+		values["comms.audio.agc"] = *agc
 	}
 
-	c.reload()
-
-	return nil
+	return c.persist("comms.audio config",
+		func(doc *yaml.Node) error { return setCommsAudio(doc, speakerVolume, micVolume, agc) },
+		values)
 }
 
 // setCommsAudio finds or creates the comms.audio mapping in the YAML
@@ -417,65 +326,28 @@ func setCommsAudio(doc *yaml.Node, speakerVolume, micVolume *int, agc *bool) err
 // are not written. restoredAfter is stored as whole seconds. It preserves
 // comments and key ordering by operating on the yaml.Node tree.
 func (c *Config) PersistCommsLinkAlerts(noPeersBlock, restoredTone *bool, restoredAfter *time.Duration) error {
-	c.persistMu.Lock()
-	defer c.persistMu.Unlock()
+	values := make(map[string]any, 3)
 
-	// Normalize once so the file always equals the effective value: round to
-	// whole seconds, then clamp to the supported range.
-	if restoredAfter != nil {
-		norm := clampDuration(restoredAfter.Round(time.Second),
-			CommsLinkAlertsRestoredAfterMin, CommsLinkAlertsRestoredAfterMax)
-		restoredAfter = &norm
-	}
-
-	filePath := c.v.ConfigFileUsed()
-	if filePath == "" {
-		return errors.New("no config file path configured")
-	}
-
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return fmt.Errorf("reading config file: %w", err)
-	}
-
-	var doc yaml.Node
-
-	err = yaml.Unmarshal(data, &doc)
-	if err != nil {
-		return fmt.Errorf("parsing config file: %w", err)
-	}
-
-	if err = setCommsLinkAlerts(&doc, noPeersBlock, restoredTone, restoredAfter); err != nil {
-		return fmt.Errorf("updating comms.linkAlerts config: %w", err)
-	}
-
-	out, err := yaml.Marshal(&doc)
-	if err != nil {
-		return fmt.Errorf("marshaling config: %w", err)
-	}
-
-	//nolint:gosec // config file permissions match the original file
-	err = os.WriteFile(filePath, out, 0644)
-	if err != nil {
-		return fmt.Errorf("writing config file: %w", err)
-	}
-
-	// Update in-memory state immediately without waiting for fsnotify.
 	if noPeersBlock != nil {
-		c.v.Set("comms.linkAlerts.noPeersBlock", *noPeersBlock)
+		values["comms.linkAlerts.noPeersBlock"] = *noPeersBlock
 	}
 
 	if restoredTone != nil {
-		c.v.Set("comms.linkAlerts.restoredTone", *restoredTone)
+		values["comms.linkAlerts.restoredTone"] = *restoredTone
 	}
 
 	if restoredAfter != nil {
-		c.v.Set("comms.linkAlerts.restoredAfterSeconds", int(restoredAfter.Seconds()))
+		// Normalize once so the file always equals the effective value: round to
+		// whole seconds, then clamp to the supported range.
+		norm := clampDuration(restoredAfter.Round(time.Second),
+			CommsLinkAlertsRestoredAfterMin, CommsLinkAlertsRestoredAfterMax)
+		restoredAfter = &norm
+		values["comms.linkAlerts.restoredAfterSeconds"] = int(norm.Seconds())
 	}
 
-	c.reload()
-
-	return nil
+	return c.persist("comms.linkAlerts config",
+		func(doc *yaml.Node) error { return setCommsLinkAlerts(doc, noPeersBlock, restoredTone, restoredAfter) },
+		values)
 }
 
 // setCommsLinkAlerts finds or creates the comms.linkAlerts mapping in the
@@ -519,50 +391,15 @@ func setCommsLinkAlerts(doc *yaml.Node, noPeersBlock, restoredTone *bool, restor
 // and refreshes the in-memory config state. It preserves comments and key
 // ordering in the YAML file by operating on the yaml.Node tree.
 func (c *Config) PersistGNSSConfig(enable, sendAsNMEA, sendAsCoT bool, cotUID, source string) error {
-	c.persistMu.Lock()
-	defer c.persistMu.Unlock()
-
-	filePath := c.v.ConfigFileUsed()
-	if filePath == "" {
-		return fmt.Errorf("no config file path configured")
-	}
-
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return fmt.Errorf("reading config file: %w", err)
-	}
-
-	var doc yaml.Node
-
-	err = yaml.Unmarshal(data, &doc)
-	if err != nil {
-		return fmt.Errorf("parsing config file: %w", err)
-	}
-
-	if err = setGNSSConfig(&doc, enable, sendAsNMEA, sendAsCoT, cotUID, source); err != nil {
-		return fmt.Errorf("updating gnss config: %w", err)
-	}
-
-	out, err := yaml.Marshal(&doc)
-	if err != nil {
-		return fmt.Errorf("marshaling config: %w", err)
-	}
-
-	//nolint:gosec // config file permissions match the original file
-	err = os.WriteFile(filePath, out, 0644)
-	if err != nil {
-		return fmt.Errorf("writing config file: %w", err)
-	}
-
-	// Update in-memory state immediately without waiting for fsnotify.
-	c.v.Set("gnss.enable", enable)
-	c.v.Set("gnss.sendAsExternalGNSSSource.sendAsNMEA", sendAsNMEA)
-	c.v.Set("gnss.sendAsExternalGNSSSource.sendAsCoT", sendAsCoT)
-	c.v.Set("gnss.sendAsExternalGNSSSource.cotUID", cotUID)
-	c.v.Set("gnss.source", source)
-	c.reload()
-
-	return nil
+	return c.persist("gnss config",
+		func(doc *yaml.Node) error { return setGNSSConfig(doc, enable, sendAsNMEA, sendAsCoT, cotUID, source) },
+		map[string]any{
+			"gnss.enable": enable,
+			"gnss.sendAsExternalGNSSSource.sendAsNMEA": sendAsNMEA,
+			"gnss.sendAsExternalGNSSSource.sendAsCoT":  sendAsCoT,
+			"gnss.sendAsExternalGNSSSource.cotUID":     cotUID,
+			"gnss.source":                              source,
+		})
 }
 
 // PersistSetupAndAuth atomically flips setup.complete and auth.enable in a
@@ -573,46 +410,9 @@ func (c *Config) PersistGNSSConfig(enable, sendAsNMEA, sendAsCoT bool, cotUID, s
 // auth on without the user ever finishing setup, locking them out — which is
 // why this is a single combined helper rather than two independent setters.
 func (c *Config) PersistSetupAndAuth(setupComplete, authEnable bool) error {
-	c.persistMu.Lock()
-	defer c.persistMu.Unlock()
-
-	filePath := c.v.ConfigFileUsed()
-	if filePath == "" {
-		return fmt.Errorf("no config file path configured")
-	}
-
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return fmt.Errorf("reading config file: %w", err)
-	}
-
-	var doc yaml.Node
-
-	err = yaml.Unmarshal(data, &doc)
-	if err != nil {
-		return fmt.Errorf("parsing config file: %w", err)
-	}
-
-	if err = setSetupAndAuth(&doc, setupComplete, authEnable); err != nil {
-		return fmt.Errorf("updating setup/auth config: %w", err)
-	}
-
-	out, err := yaml.Marshal(&doc)
-	if err != nil {
-		return fmt.Errorf("marshaling config: %w", err)
-	}
-
-	//nolint:gosec // config file permissions match the original file
-	err = os.WriteFile(filePath, out, 0644)
-	if err != nil {
-		return fmt.Errorf("writing config file: %w", err)
-	}
-
-	c.v.Set("setup.complete", setupComplete)
-	c.v.Set("auth.enable", authEnable)
-	c.reload()
-
-	return nil
+	return c.persist("setup/auth config",
+		func(doc *yaml.Node) error { return setSetupAndAuth(doc, setupComplete, authEnable) },
+		map[string]any{"setup.complete": setupComplete, "auth.enable": authEnable})
 }
 
 // setSetupAndAuth finds or creates the setup and auth sections in the YAML

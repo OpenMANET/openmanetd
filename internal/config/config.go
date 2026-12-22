@@ -1,13 +1,18 @@
 package config
 
 import (
+	"bytes"
+	"fmt"
 	"math"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/openmanet/openmanetd/internal/util/logger"
+	"github.com/rs/zerolog"
 	"github.com/spf13/cast"
 	"github.com/spf13/viper"
 )
@@ -281,7 +286,7 @@ type Config struct {
 	AuthSessionMaxAgeSecs                     int
 	AuthSessionMaxSize                        int
 	mu                                        sync.RWMutex
-	persistMu                                 sync.Mutex // serializes Persist*Config file I/O
+	persistMu                                 sync.Mutex // serializes reads and writes of the config file; taken before mu
 	CommsMicGain                              float32
 	AlfredDataTypeAddressReserv               bool
 	AlfredDataTypeNode                        bool
@@ -322,28 +327,63 @@ type Config struct {
 
 // New creates a new Config instance with the given viper instance.
 // If v is nil, uses the global viper instance.
-// It loads the initial configuration and sets up automatic reloading.
+// It loads the initial configuration and reloads it whenever the file that v
+// has read changes. From then on only the Config may use v.
 func New(v *viper.Viper) *Config {
-	if v == nil {
-		v = viper.GetViper()
-	}
-
-	c := &Config{
-		v:                 v,
-		onChangeCallbacks: make([]func(*Config), 0),
-	}
-
-	// Load initial configuration
-	c.reload()
-
-	// Set up automatic config reloading
-	v.WatchConfig()
-	v.OnConfigChange(func(e fsnotify.Event) {
-		c.reload()
-		c.notifyCallbacks()
-	})
+	c := NewWithoutWatch(v)
+	c.watch(logger.GetLogger("config"))
 
 	return c
+}
+
+// watch reloads the settings whenever the config file changes, then calls the
+// registered callbacks. Without a config file there is nothing to watch.
+//
+// The watcher has a viper of its own, because it reads the file into that viper
+// before it calls back, and no lock of ours can cover this. What it reads is not
+// used: reloadFile reads the file into c.v.
+func (c *Config) watch(log zerolog.Logger) {
+	path := c.GetConfigFilePath()
+	if path == "" {
+		return
+	}
+
+	watcher := viper.New()
+	watcher.SetConfigFile(path)
+	watcher.OnConfigChange(func(fsnotify.Event) {
+		if err := c.reloadFile(path); err != nil {
+			log.Error().Err(err).Msg("config file not loaded, the settings stay as they are")
+
+			return
+		}
+
+		c.notifyCallbacks()
+	})
+	watcher.WatchConfig()
+}
+
+// reloadFile loads the settings from the config file. A file that cannot be
+// read or parsed changes nothing.
+func (c *Config) reloadFile(path string) error {
+	// A save may have to write the file in place, so wait until it is done.
+	c.persistMu.Lock()
+	defer c.persistMu.Unlock()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("reading config file: %w", err)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if err = c.v.ReadConfig(bytes.NewReader(data)); err != nil {
+		return fmt.Errorf("parsing config file: %w", err)
+	}
+
+	c.reload()
+
+	return nil
 }
 
 // NewWithoutWatch creates a new Config instance without starting the file
@@ -363,11 +403,9 @@ func NewWithoutWatch(v *viper.Viper) *Config {
 	return c
 }
 
-// reload reads all configuration values from viper and updates the Config fields.
+// reload reads all configuration values from viper and updates the Config
+// fields. The caller holds c.mu.
 func (c *Config) reload() { //nolint:gocognit,gocyclo
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	// Load mesh network configuration
 	if val := c.v.GetString("meshNetInterface"); val != "" {
 		c.MeshNetInterface = val
@@ -1730,8 +1768,8 @@ func clampDuration(d, lo, hi time.Duration) time.Duration {
 }
 
 // clampedSeconds reads a whole-seconds key and clamps it to [lo, hi]. An
-// unset or non-numeric value (such as "10s" or abc) returns def, not lo. The
-// config package has no logger, so that fallback is silent.
+// unset or non-numeric value (such as "10s" or abc) returns def, not lo. That
+// fallback is silent.
 //
 // The clamp runs on the bare number, before any conversion to an integer or a
 // time.Duration, so an absurd value cannot wrap on the way (int is 32 bits on
