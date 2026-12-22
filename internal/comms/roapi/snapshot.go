@@ -32,7 +32,8 @@ type Snapshot struct {
 	DroppedQueueFull int64 `json:"dropped_queue_full"`
 	// DroppedHeadset counts the device's frames that the headset did not play.
 	DroppedHeadset int64 `json:"dropped_headset"`
-	// EncodeErrors counts the device's frames that could not be sent to the mesh.
+	// EncodeErrors counts the device's frames that could not be encoded for the mesh. A
+	// failure to send the encoded packet is not counted.
 	EncodeErrors int64 `json:"encode_errors"`
 	// TimeLimits counts talks ended at the time limit, in either direction.
 	TimeLimits int64 `json:"time_limits"`

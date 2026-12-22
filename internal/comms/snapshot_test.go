@@ -1,12 +1,14 @@
 package comms
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/openmanet/openmanetd/internal/comms/audio"
 	"github.com/openmanet/openmanetd/internal/comms/control"
 	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
+	"github.com/openmanet/openmanetd/internal/comms/roapi"
 	"github.com/openmanet/openmanetd/internal/comms/rtp"
 	"github.com/openmanet/openmanetd/internal/comms/talkgroup"
 	"github.com/openmanet/openmanetd/internal/comms/webaudio"
@@ -175,6 +177,8 @@ func TestService_Snapshot_ZeroAllocSteadyState(t *testing.T) {
 		},
 	}
 
+	rt.Roapi = newConnectedEngine(t)
+
 	svc := &Service{Cfg: &CommsConfig{ControlSource: "web"}, Rt: rt}
 
 	var dst CommsSnapshot
@@ -182,6 +186,7 @@ func TestService_Snapshot_ZeroAllocSteadyState(t *testing.T) {
 	// Warmup: establishes the Ports slice capacity.
 	svc.Snapshot(&dst)
 	require.Equal(t, "isolated", dst.LinkWatch.State)
+	require.True(t, dst.Roapi.Connected)
 
 	allocs := testing.AllocsPerRun(100, func() {
 		svc.Snapshot(&dst)
@@ -344,4 +349,68 @@ func TestService_Snapshot_LinkWatchSection(t *testing.T) {
 		(&Service{Rt: &CommsRuntime{}}).Snapshot(&d)
 		assert.Equal(t, unknown, d.LinkWatch)
 	})
+}
+
+// newConnectedEngine returns a ROAPI engine whose slot a device holds. Run is not
+// needed for that.
+func newConnectedEngine(t *testing.T) *roapi.Engine {
+	t.Helper()
+
+	engine := roapi.New(roapi.Deps{Log: zerolog.Nop()})
+
+	_, err := engine.Connect(roapi.Device{Name: "radio"})
+	require.NoError(t, err)
+
+	return engine
+}
+
+func TestService_SnapshotRoapi(t *testing.T) {
+	t.Parallel()
+
+	engine := newConnectedEngine(t)
+	_, err := engine.Connect(roapi.Device{Name: "second"})
+	require.Error(t, err)
+
+	svc := &Service{Rt: &CommsRuntime{Roapi: engine}}
+
+	var dst CommsSnapshot
+
+	svc.Snapshot(&dst)
+	assert.Equal(t, roapi.Snapshot{Enabled: true, Connected: true, Sessions: 1, SessionsRefused: 1}, dst.Roapi)
+
+	out, err := json.Marshal(&dst)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), `"roapi":{"sessions":1,"sessions_refused":1,`)
+
+	stale := dst.Roapi
+
+	for name, gone := range map[string]*Service{
+		"nil service":            nil,
+		"nil runtime":            {},
+		"runtime without engine": {Rt: &CommsRuntime{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			d := CommsSnapshot{Roapi: stale}
+			gone.Snapshot(&d)
+			assert.Zero(t, d.Roapi)
+		})
+	}
+}
+
+// The registry reuses one CommsSnapshot, so a section that is not cleared would
+// show a runtime that is gone.
+func TestService_Snapshot_ClearsFECAdapterWithoutRuntime(t *testing.T) {
+	t.Parallel()
+
+	for name, gone := range map[string]*Service{"nil service": nil, "nil runtime": {}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			d := CommsSnapshot{FECAdapter: FECAdapterSnapshot{CurrentLevel: 40, Floor: 20, Transitions: 2}}
+			gone.Snapshot(&d)
+			assert.Zero(t, d.FECAdapter)
+		})
+	}
 }

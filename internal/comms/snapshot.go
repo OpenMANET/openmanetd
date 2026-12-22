@@ -6,6 +6,7 @@ import (
 	"github.com/openmanet/openmanetd/internal/comms/control"
 	"github.com/openmanet/openmanetd/internal/comms/gpio"
 	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
+	"github.com/openmanet/openmanetd/internal/comms/roapi"
 	"github.com/openmanet/openmanetd/internal/comms/rtp"
 	"github.com/openmanet/openmanetd/internal/comms/webaudio"
 )
@@ -25,6 +26,9 @@ type CommsSnapshot struct {
 	Announcer announce.Snapshot `json:"announcer"`
 	// GPIOSelector is the hardware selector section (zeros off-Raven).
 	GPIOSelector gpio.SelectorSnapshot `json:"gpio_selector"`
+
+	// Roapi is the Radio over API section (zeros without an engine).
+	Roapi roapi.Snapshot `json:"roapi"`
 
 	BroadcastEncoder audio.AudioEncoderSnapshot `json:"broadcast_encoder"`
 	WebBridge        webaudio.BridgeSnapshot    `json:"web_bridge"`
@@ -61,8 +65,8 @@ type PortSnapshot struct {
 	// (0-6, derived by the kernel from IP_TOS) when the SO_PRIORITY
 	// setsockopt failed and the socket is running TOS-only.
 	QoSSOPriority int `json:"qos_so_priority"`
-	// PlaybackUnderruns counts playback-side decode failures that the
-	// port audio callback had to recover from via PLC.
+	// PlaybackUnderruns counts packets for the speaker that could neither be
+	// decoded nor be covered by concealment. The speaker got silence.
 	PlaybackUnderruns int64 `json:"playback_underruns"`
 	// RxPkts is the monotonic count of successful ReadFromUDP returns on
 	// this port's receive socket (packets the kernel handed us).
@@ -74,7 +78,9 @@ type PortSnapshot struct {
 	RxParseErrs int64 `json:"rx_parse_errs"`
 	// RxPushed counts packets that PushWithSSRC accepted into the jitter
 	// buffer. In a healthy stream, RxPushed ≈ RxPkts - RxLoopback -
-	// RxParseErrs.
+	// RxParseErrs. While ROAPI is active it follows Jitter only while the
+	// headset is there, else the radio device's buffer only while a device
+	// is connected, else nothing is pushed.
 	RxPushed int64 `json:"rx_pushed"`
 	// RxPushRejected counts packets that PushWithSSRC rejected as stale,
 	// duplicate, or overflow. A sustained nonzero delta while
@@ -117,12 +123,14 @@ func (s *Service) Snapshot(dst *CommsSnapshot) {
 		dst.ControlSource = ""
 		dst.BroadcastEncoder = audio.AudioEncoderSnapshot{}
 		dst.WebBridge = webaudio.BridgeSnapshot{}
+		dst.FECAdapter = FECAdapterSnapshot{}
 		dst.Ports = dst.Ports[:0]
 		dst.ActiveTalkgroup = 0
 		dst.TalkgroupEventsDropped = 0
 		dst.Announcer = announce.Snapshot{}
 		dst.GPIOSelector = gpio.SelectorSnapshot{}
 		dst.LinkWatch = linkwatch.Snapshot{State: linkwatch.StateUnknown.String()}
+		dst.Roapi = roapi.Snapshot{}
 
 		return
 	}
@@ -140,12 +148,14 @@ func (s *Service) Snapshot(dst *CommsSnapshot) {
 		dst.RemoteRxActive = false
 		dst.BroadcastEncoder = audio.AudioEncoderSnapshot{}
 		dst.WebBridge = webaudio.BridgeSnapshot{}
+		dst.FECAdapter = FECAdapterSnapshot{}
 		dst.Ports = dst.Ports[:0]
 		dst.ActiveTalkgroup = 0
 		dst.TalkgroupEventsDropped = 0
 		dst.Announcer = announce.Snapshot{}
 		dst.GPIOSelector = gpio.SelectorSnapshot{}
 		dst.LinkWatch = linkwatch.Snapshot{State: linkwatch.StateUnknown.String()}
+		dst.Roapi = roapi.Snapshot{}
 
 		return
 	}
@@ -158,6 +168,7 @@ func (s *Service) Snapshot(dst *CommsSnapshot) {
 	rt.Announcer.Snapshot(&dst.Announcer)
 	rt.GPIOSel.Snapshot(&dst.GPIOSelector)
 	rt.Link.Snapshot(&dst.LinkWatch)
+	rt.Roapi.Snapshot(&dst.Roapi)
 
 	// BroadcastStream is an interface. In production the live instance is
 	// always a *audio.BroadcastEncoder; test fakes may substitute a
