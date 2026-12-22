@@ -66,3 +66,16 @@ func TestBridge_Snapshot_ZeroAlloc(t *testing.T) {
 
 	assert.Equal(t, 0.0, allocs, "Bridge.Snapshot must not allocate")
 }
+
+// The registry reuses one snapshot, so the next comms runtime, which may have no
+// bridge, must not show the counters of the last one.
+func TestBridge_Snapshot_NilBridgeClearsDst(t *testing.T) {
+	t.Parallel()
+
+	var b *webaudio.Bridge
+
+	dst := webaudio.BridgeSnapshot{RxPushIn: 1, RxPushDrop: 2, RxGatedNoConsumer: 3, Consumers: 4}
+	b.Snapshot(&dst)
+
+	assert.Zero(t, dst)
+}

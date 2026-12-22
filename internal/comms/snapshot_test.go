@@ -414,3 +414,12 @@ func TestService_Snapshot_ClearsFECAdapterWithoutRuntime(t *testing.T) {
 		})
 	}
 }
+
+func TestService_Snapshot_ClearsWebBridgeWithoutBridge(t *testing.T) {
+	t.Parallel()
+
+	d := CommsSnapshot{WebBridge: webaudio.BridgeSnapshot{RxPushIn: 7, Consumers: 1}}
+	(&Service{Rt: &CommsRuntime{}}).Snapshot(&d)
+
+	assert.Zero(t, d.WebBridge)
+}
