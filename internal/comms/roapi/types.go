@@ -66,9 +66,10 @@ const (
 type Kind uint8
 
 // The message kinds. TalkStart, Audio, TalkEnd and Heartbeat go both ways;
-// TalkResult and TalkStopped only go to the device.
+// TalkResult and TalkStopped only go to the device. Zero is none of them, so that a
+// message whose kind was not set cannot pass for a request to transmit.
 const (
-	KindTalkStart Kind = iota
+	KindTalkStart Kind = iota + 1
 	KindAudio
 	KindTalkEnd
 	KindHeartbeat

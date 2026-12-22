@@ -73,9 +73,7 @@ func (e *Engine) Run(ctx context.Context) {
 			l.follow()
 			l.tick()
 		case <-l.silence.C:
-			// No follow here: the timer ran out for the session that the loop
-			// serves, not for one that may have replaced it since.
-			l.leave(ErrDeviceSilent)
+			l.fallSilent()
 		}
 	}
 }
@@ -258,6 +256,35 @@ func (l *loop) hear(d delivery) {
 
 	// The talk rules for KindTalkStart, KindAudio and KindTalkEnd belong here, and
 	// only while l.active. Until they exist, those messages do nothing more.
+}
+
+// hearWaiting takes the messages that wait already and reports whether any of them
+// came from s.
+//
+// After a stall of the engine, a timer and messages that arrived in good time are
+// ready together, and select picks at random. A rule about how long the device sent
+// nothing must therefore call this before it judges.
+func (l *loop) hearWaiting(s *Session) (heard bool) {
+	for range len(l.engine.inbound) {
+		d := <-l.engine.inbound
+		heard = heard || d.session == s
+
+		l.follow()
+		l.hear(d)
+	}
+
+	return heard
+}
+
+// fallSilent ends the session whose 15 s have run out, unless a message from it
+// waits. The timer belongs to the session that the loop serves. One that has
+// replaced it since, and shows up among the messages, must not pay for it.
+func (l *loop) fallSilent() {
+	silent := l.session
+
+	if !l.hearWaiting(silent) && l.session == silent {
+		l.leave(ErrDeviceSilent)
+	}
 }
 
 // tick runs every 20 ms while a device is active.

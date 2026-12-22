@@ -67,3 +67,75 @@ func TestLoop_IgnoresAnEndedSession(t *testing.T) {
 		assert.ErrorIs(t, current.Err(), ErrDeviceSilent)
 	})
 }
+
+// TestLoop_FallSilent: the 15 s have run out while messages may still wait. Only one
+// from the session itself shows that its device is alive.
+func TestLoop_FallSilent(t *testing.T) {
+	heartbeat := DeviceMessage{Kind: KindHeartbeat}
+
+	// begin returns a loop that serves a session whose 15 s are over, and the session.
+	begin := func(t *testing.T) (*loop, *Session) {
+		t.Helper()
+
+		l := newLoop(New(Deps{Connected: func(bool) {}}))
+
+		s, err := l.engine.Connect(Device{Name: "dev"})
+		require.NoError(t, err)
+		l.follow()
+		time.Sleep(silentAfter)
+		<-l.silence.C
+
+		return l, s
+	}
+
+	t.Run("nothing waits", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			l, s := begin(t)
+
+			l.fallSilent()
+			assert.ErrorIs(t, s.Err(), ErrDeviceSilent)
+		})
+	})
+
+	t.Run("a message from the session waits", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			l, s := begin(t)
+			require.NoError(t, s.Deliver(t.Context(), heartbeat))
+
+			l.fallSilent()
+			require.NoError(t, s.Err())
+			assert.Empty(t, l.engine.inbound)
+
+			time.Sleep(silentAfter)
+			<-l.silence.C // the wait began again
+			l.fallSilent()
+			assert.ErrorIs(t, s.Err(), ErrDeviceSilent)
+		})
+	})
+
+	t.Run("a message from an earlier session waits", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			l, s := begin(t)
+			l.engine.inbound <- delivery{session: &Session{engine: l.engine}, message: heartbeat}
+
+			l.fallSilent()
+			assert.ErrorIs(t, s.Err(), ErrDeviceSilent)
+		})
+	})
+
+	t.Run("a message from the next session waits", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			l, s := begin(t)
+			s.Close()
+
+			next, err := l.engine.Connect(Device{Name: "next"})
+			require.NoError(t, err)
+			require.NoError(t, next.Deliver(t.Context(), heartbeat))
+
+			l.fallSilent()
+			require.ErrorIs(t, s.Err(), errClosed)
+			require.NoError(t, next.Err(), "the 15 s were not its own")
+			assert.Same(t, next, l.session)
+		})
+	})
+}

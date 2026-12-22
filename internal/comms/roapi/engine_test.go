@@ -382,13 +382,32 @@ func TestSession_SilenceOfTheOldSession(t *testing.T) {
 	}
 }
 
+// TestSession_StallIsNotSilence: the engine is busy for more than 15 s while the
+// device keeps sending. Afterwards the timer and the messages are ready at the same
+// time and the engine may look at either first, hence the rounds.
+func TestSession_StallIsNotSilence(t *testing.T) {
+	for range 20 {
+		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+			n.slowConnected(16 * time.Second)
+
+			d := dial(t, e)
+			d.idle(17 * time.Second)
+
+			assert.False(t, ended(d.session))
+			assert.Equal(t, []bool{true}, n.connectedCalls())
+		})
+	}
+}
+
 func TestSession_AnyMessageKeepsItAlive(t *testing.T) {
 	sends := map[string]func(d *fakeDevice){
-		"heartbeat":  func(d *fakeDevice) { d.heartbeat() },
-		"talk start": func(d *fakeDevice) { d.talkStart(1) },
-		"audio":      func(d *fakeDevice) { d.audio(1, 1) },
-		"bad audio":  func(d *fakeDevice) { d.burst(1, 1, 3) },
-		"talk end":   func(d *fakeDevice) { d.talkEnd(1) },
+		"heartbeat":    func(d *fakeDevice) { d.heartbeat() },
+		"talk start":   func(d *fakeDevice) { d.talkStart(1) },
+		"audio":        func(d *fakeDevice) { d.audio(1, 1) },
+		"bad audio":    func(d *fakeDevice) { d.burst(1, 1, 3) },
+		"talk end":     func(d *fakeDevice) { d.talkEnd(1) },
+		"no kind":      func(d *fakeDevice) { d.deliver(roapi.DeviceMessage{TalkID: 1}) },
+		"unknown kind": func(d *fakeDevice) { d.deliver(roapi.DeviceMessage{Kind: 200, TalkID: 1}) },
 	}
 
 	for name, send := range sends {
@@ -450,6 +469,86 @@ func TestSession_HeartbeatWaitsForActivate(t *testing.T) {
 		assert.Equal(t, roapi.KindHeartbeat, m.Kind)
 		assert.InDelta(t, 5, time.Since(activated).Seconds(), 0.1)
 	})
+}
+
+// TestKind_ZeroIsNoMessage: a message whose kind was never set must not be taken
+// for a request to transmit.
+func TestKind_ZeroIsNoMessage(t *testing.T) {
+	assert.NotContains(t, []roapi.Kind{
+		roapi.KindTalkStart, roapi.KindAudio, roapi.KindTalkEnd,
+		roapi.KindHeartbeat, roapi.KindTalkResult, roapi.KindTalkStopped,
+	}, roapi.DeviceMessage{}.Kind)
+}
+
+// TestSession_EndedFromAllSides is for the race detector: Close, the end of the
+// engine, two Deliver callers and Next all meet at the end of a session. A caller
+// that does not return fails the test, because nothing else would wake it.
+func TestSession_EndedFromAllSides(t *testing.T) {
+	const rounds, sessions = 200, 4
+
+	for range rounds {
+		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+			var wg sync.WaitGroup
+
+			for i := range sessions {
+				s := open(t, e)
+
+				if i%2 == 0 {
+					synctest.Wait() // half of the sessions are being served when they end
+				}
+
+				for id := range uint32(2) {
+					wg.Go(func() { talkUntilTheEnd(s, id+1) })
+				}
+
+				wg.Go(func() { readUntilTheEnd(s) })
+				wg.Go(s.Close)
+
+				if i == sessions-1 {
+					wg.Go(n.stop)
+				}
+
+				<-s.Done()
+			}
+
+			wg.Wait()
+
+			calls := n.connectedCalls()
+			require.NotEmpty(t, calls)
+
+			for i, on := range calls {
+				assert.Equal(t, i%2 == 0, on, "Connected alternates, beginning with true")
+			}
+
+			assert.False(t, calls[len(calls)-1])
+		})
+	}
+}
+
+// talkUntilTheEnd sends short talks without a pause until the session has ended.
+func talkUntilTheEnd(s *roapi.Session, id uint32) {
+	for {
+		for _, m := range []roapi.DeviceMessage{
+			{Kind: roapi.KindTalkStart, TalkID: id},
+			{Kind: roapi.KindAudio, TalkID: id, PCM: make([]byte, roapi.FrameBytes)},
+			{Kind: roapi.KindTalkEnd, TalkID: id},
+		} {
+			if s.Deliver(context.Background(), m) != nil {
+				return
+			}
+		}
+	}
+}
+
+func readUntilTheEnd(s *roapi.Session) {
+	for {
+		m, err := s.Next(context.Background())
+		if err != nil {
+			return
+		}
+
+		m.Release()
+	}
 }
 
 // TestSession_StalledReader: the device is alive but its messages are not being
