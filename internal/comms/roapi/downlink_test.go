@@ -1022,6 +1022,52 @@ func TestDownlink_StallIsNotQuiet(t *testing.T) {
 	})
 }
 
+// TestDownlink_LateVoiceIsNotQuiet: one call takes 100 ms, and the ticks of that time are
+// dropped, so the next tick asks for five frames at once. The last voice is either what the
+// slow call returned or the first of the five. Its 200 ms begin only then, by the clock,
+// whether they end the talk or the mute of a group that was cut off. Either way the source
+// is told to drop what it holds.
+func TestDownlink_LateVoiceIsNotQuiet(t *testing.T) {
+	tests := map[string]struct {
+		frames int // of voice
+		cut    bool
+	}{
+		"slow call, talk": {frames: 1},
+		"slow call, mute": {frames: 1, cut: true},
+		"late tick, talk": {frames: 2},
+		"late tick, mute": {frames: 2, cut: true},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+				d := dial(t, e).between()
+				d.live(200*time.Millisecond, n.mesh[0])
+
+				if tc.cut {
+					d.live(tick, n.mesh[0], n.headset)
+				}
+
+				before := n.mesh[0].discards()
+
+				n.mesh[0].say(roapi.FrameVoice, tc.frames)
+				n.mesh[0].stall(100 * time.Millisecond)
+				time.Sleep(110 * time.Millisecond) // the next tick is in 10 ms
+				synctest.Wait()
+				require.Zero(t, n.mesh[0].waiting())
+
+				time.Sleep(199 * time.Millisecond)
+				synctest.Wait()
+				assert.Equal(t, before, n.mesh[0].discards())
+
+				time.Sleep(time.Millisecond)
+				synctest.Wait()
+				assert.Equal(t, before+1, n.mesh[0].discards())
+			})
+		})
+	}
+}
+
 // TestDownlink_AnyMixOfTalks lets everyone talk at random for a while and checks the
 // rules that hold whatever happens.
 func TestDownlink_AnyMixOfTalks(t *testing.T) {

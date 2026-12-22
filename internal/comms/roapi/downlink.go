@@ -3,8 +3,9 @@ package roapi
 import "time"
 
 const (
-	// quietAfter is how long a source must go without voice for its talk to be over.
-	// That ends the talk, or the mute if the talk was cut off before.
+	// quietAfter is how long a source must go without voice for its talk to be over, both
+	// by its frames and by the clock. That ends the talk, or the mute if the talk was cut
+	// off before.
 	quietAfter = 200 * time.Millisecond
 	// maxCatchUp is how many frames one tick takes from each source at most.
 	maxCatchUp = 5
@@ -25,10 +26,10 @@ type downlink struct {
 // voice is a source and what the engine knows about it.
 type voice struct {
 	source Source
-	// quiet adds up the frames without voice since the last one with voice. A frame
-	// that was not asked for does not count, so the time that the engine stalls is not
-	// taken for quiet. The price: a late tick asks for several frames at once, and then
-	// quietAfter can be over sooner by the clock.
+	heard  time.Time // when the last voice came out of the source
+	// quiet adds up the frames without voice since then. A frame that was not asked for
+	// does not count, so the time that the engine stalls is not taken for quiet. A late
+	// tick asks for several frames at once, so by the clock less time may have passed.
 	quiet  time.Duration
 	talker Talker
 	// muted keeps a source from opening a talk. It is set when a talk is cut off, by
@@ -40,6 +41,11 @@ type voice struct {
 	// never told to drop what it holds. After a Discard a source has no voice for a
 	// while, which would look like the end of the talk.
 	muted bool
+}
+
+// over reports whether v has been without voice for long enough that its talk has ended.
+func (v *voice) over(now time.Time) bool {
+	return v.quiet >= quietAfter && now.Sub(v.heard) >= quietAfter
 }
 
 func newDownlink(deps *Deps) downlink {
@@ -114,16 +120,16 @@ func (l *loop) listen(v *voice, now time.Time) {
 
 	v.quiet += frameInterval
 	if kind == FrameVoice {
-		v.quiet = 0
+		v.quiet, v.heard = 0, time.Now()
 	}
 
 	switch {
 	case v.muted:
-		if v.quiet >= quietAfter {
+		if v.over(now) {
 			v.muted = false
 			v.source.Discard() // as at any end of a talk, see closeNodeTalk
 		}
-	case d.talking == v && v.quiet >= quietAfter:
+	case d.talking == v && v.over(now):
 		l.closeNodeTalk(ReasonNone)
 	case d.talking == v:
 		if kind != FrameNone {
