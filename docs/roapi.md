@@ -37,8 +37,18 @@ call is `/openmanet.roapi.v1.RoapiService/StreamAudio`.
 
 **Transport.** HTTP/2 without TLS (h2c). Two-way streams do not work over
 HTTP/1.1, so your client must speak HTTP/2 from the first byte ("prior
-knowledge"). The node accepts the Connect and gRPC protocols, so a ConnectRPC or
-gRPC library generated from the proto files works.
+knowledge"). To a call over HTTP/1.1 the node answers HTTP 505 and closes the
+connection. It accepts the Connect and gRPC protocols, so a ConnectRPC or gRPC
+library generated from the proto files works.
+
+- **Set no time limit on the call**, neither a deadline nor a timeout of the HTTP
+  client. It would end the session in the middle of whatever goes on.
+- **Give the session a connection of its own.** When a session is over and your
+  end still takes no data about 1.5 s later, the node closes the whole connection,
+  with every other call on it.
+- The node does not compress what it sends on this stream, because that would cost
+  it far more CPU time than all else it does with the audio. It understands a
+  device that compresses, but turn compression off if you can.
 
 Without TLS, the token and the audio are not encrypted by the connection itself.
 
@@ -50,7 +60,8 @@ Authorization: Bearer <token>
 
 - The node creates the token when comms starts with ROAPI on. It is in the file
   `roapi.token`, next to openmanetd's `config.yml`
-  (`/etc/openmanetd/roapi.token` on a node). Only root can read it.
+  (`/etc/openmanetd/roapi.token` on a node). Only root can read it. The file
+  holds the token and a line break, which is not part of the token.
 - A program on the node reads that file. For a device elsewhere, an
   administrator copies the token over by hand.
 - **Read the token file at every connection attempt.** The token can be
@@ -64,8 +75,11 @@ Authorization: Bearer <token>
 **First message.** Send `hello` at once. The node waits 5 s for it. It answers
 with `ready`.
 
-**Reconnecting.** When the session is lost or refused, try again after 1 s. Double
-the wait after each failure, up to 30 s. Unkey your radio first.
+**Reconnecting.** When the session is lost or refused, unkey your radio, then try
+again after 1 s. Double the wait after each failure, up to 30 s, and start at 1 s
+again after a session that opened. Do this after every error, whatever its code.
+Most causes go away by themselves or are put right on the node, and the node
+cannot tell you when.
 
 ## The messages
 
@@ -137,8 +151,9 @@ The same in both directions:
 - 48,000 samples per second, mono
 - 20 ms per frame: 960 samples, **1920 bytes** in `data`
 
-The node drops a frame of any other length. The session stays open. Send frames
-as your radio delivers them, one every 20 ms.
+The node drops a frame of any other length. The session stays open, unless the
+whole message is larger than 16 KiB. Send frames as your radio delivers them, one
+every 20 ms.
 
 `format` has only this value in this version. A `hello` with an unspecified or
 unknown format is refused with `InvalidArgument`.
@@ -189,21 +204,38 @@ Frames do not arrive exactly 20 ms apart. After a delay on the node, up to 5 com
 at once. Keep a short queue, and play them at the normal speed.
 
 If your connection is slow, the node keeps at most 10 audio frames (200 ms) for
-you and drops the oldest, so `sequence` may skip. `talk_start`, `talk_end` and
-`talk_result` are never dropped.
+you and drops the oldest, so `sequence` may skip. All other messages are never
+dropped. If more than 64 of them would have to wait, the node takes it that you
+have stopped reading and ends the session.
 
 ## Refused and ended sessions
 
+The node refuses a session with:
+
 | Situation | Result |
 |---|---|
+| Wrong or missing token | HTTP 401 |
 | Comms is off, ROAPI is off, or ROAPI is not available with the control source | `FailedPrecondition`, saying which |
 | Another device is connected | `ResourceExhausted`, `"in use by <name>"` |
 | First message is not `hello`, or `hello` is invalid | `InvalidArgument` |
 | No `hello` within 5 s | `DeadlineExceeded` |
-| Wrong or missing token | HTTP 401 |
-| Comms stops or restarts during a session | `Unavailable` |
+| Comms is stopping or restarting | `Unavailable` |
+
+It ends an open session with:
+
+| Situation | Result |
+|---|---|
+| Comms stops or restarts | `Unavailable` |
+| You sent nothing for 15 s, or stopped reading | `DeadlineExceeded` |
+| A message is larger than 16 KiB | `ResourceExhausted` |
+| A message breaks a rule of the proto files, or is cut off | `InvalidArgument` |
+| You closed your side of the stream | No error |
 
 Comms restarts when its settings are saved on the node, so expect to reconnect.
+
+The node waits only 1 s for you to take its last messages and the reason. After
+that it resets the stream, and you get an error of your library, such as
+`Internal`, instead of the reason.
 
 ## Rules a device must follow
 
@@ -213,7 +245,9 @@ A radio left keyed blocks its channel for everyone. These rules prevent that.
 
 1. **Unkey when `talk_end` arrives.**
 2. **Unkey when the stream ends**, for any reason.
-3. **Unkey when no audio has arrived for 500 ms** during a talk from the node.
+3. **Unkey when no audio has arrived for 500 ms** during a talk from the node. If
+   the same talk then goes on, you may key again, but not while your radio is
+   receiving. You may also ignore the rest of it.
 4. **If your radio was already receiving when a talk from the node started,
    refuse the whole talk.** Do not key later in that talk.
 5. **Never send the node audio that came from the node.** If your radio hears its
@@ -246,7 +280,9 @@ A radio left keyed blocks its channel for everyone. These rules prevent that.
 
 - **Send `heartbeat` when you have sent nothing else for 5 s.**
 - **Drop the session when you have received nothing for 15 s**, then reconnect.
-  The node does the same to a silent device.
+  The node does the same to a silent device. Close the connection too, and do not
+  rely on canceling the call. With Go's `net/http` and ConnectRPC, a canceled call
+  can go on waiting for the node as long as you send nothing.
 
 ## Who may talk
 
@@ -282,6 +318,9 @@ The node's tones, announcements and link alerts are never sent to you.
 | Heartbeat | after 5 s of sending nothing |
 | Session dropped | after 15 s of receiving nothing |
 | Audio frames queued for a slow device | 10 (200 ms), the oldest dropped |
+| Other messages queued for a slow device | 64, then the session ends |
+| Size of one message from the device | 16 KiB, then the session ends |
+| Taking the last messages when a session is over | 1 s, then the stream is reset |
 
 ## Who is connected
 

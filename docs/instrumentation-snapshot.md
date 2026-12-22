@@ -583,6 +583,8 @@ thumb in order and flag anything that fits.
    the device instead of the mesh on the active talk group (the first one
    with receive on, if the active one has none), and during the
    transmission it is silent on other talk groups that have sending on.
+   Talk groups with sending off go on playing the mesh, the one that plays
+   the device only in gaps of the device's audio.
 16. **"Mic too quiet / too hot" with `agc_enabled: true`.** The CM108B's
    AGC overrides manual capture gain; toggle AGC off via
    `UpdateAudioMixer` before tuning `mic_volume_pct`.

@@ -3,9 +3,11 @@
 This directory implements a multicast PTT audio pipeline in Go using malgo
 (miniaudio), Opus, and the [pion](https://github.com/pion) RTP/RTCP stack. It
 supports multiple parallel multicast talk groups, half-duplex enforcement,
-four selectable PTT control sources (OpenVLM HID dongle, ROIP analog-radio
-bridge, web/RPC, and Linux evdev keys), an adaptive Opus FEC controller, and
-a browser-driven web mode that bypasses the audio backend entirely. See
+selectable PTT control sources (OpenVLM HID dongle, ROIP analog-radio
+bridge, web/RPC, Linux evdev keys, Bluetooth headsets, and none at all), an
+adaptive Opus FEC controller, a browser-driven web mode that bypasses the
+audio backend entirely, and a bridge to an external radio device
+([Radio over API](#radio-over-api-roapi)). See
 [ARCHITECTURE.md](ARCHITECTURE.md) for the full internal walkthrough; this
 README is the field-operator reference.
 
@@ -40,6 +42,8 @@ miniaudio is vendored via malgo).
    - In `web` mode the malgo pipeline is skipped entirely; the browser is
      the I/O device and all audio crosses through
      [`webaudio.Bridge`](webaudio/bridge.go).
+   - With the `none` source no sound card is opened either. Only a radio
+     device connected through [ROAPI](#radio-over-api-roapi) can then talk.
 3. **Network**:
    - Each `McastPortConfig` entry opens its own UDP sender (dialled from the
      interface IP), receiver (`SO_REUSEPORT` listener on `0.0.0.0:<port>`),
@@ -58,6 +62,8 @@ miniaudio is vendored via malgo).
      fallback for analog radio bridging.
    - `web`: events injected via RPC handlers; the browser owns audio I/O.
    - `nanoptt`: Linux evdev key press → `PTTToggle` (press-to-toggle).
+   - `bs22` and `bluealsa_xevent`: the button of a Bluetooth headset.
+   - `none`: no PTT button and no sound card.
 5. **Adaptive FEC**:
    - [`FECAdapter`](fec_adapter.go) runs as a separate goroutine, observes
      each port's jitter-buffer gap-run histogram, and adjusts the Opus
@@ -603,6 +609,10 @@ a missing or slow consumer cannot stall the HID read loop. The comms run
 loop dispatches received aux events to `CommsConfig.AuxHandler` (typically
 `alsa.Controller`; see [Volume control](#volume-control-via-alsa) below).
 
+The source starts from the state that its buttons have when it opens the
+dongle. A PTT button that is held at that moment starts no talk until it is
+released and pressed again. This holds with ROAPI on or off.
+
 ### OpenVLM identification and ALSA card detection
 
 The `0x0D8C:0x0012` VID/PID is shared with generic CM108 USB audio dongles.
@@ -641,6 +651,9 @@ detection when `ALSA_CARD` is still unset — so plugging the dongle in
 later brings local mic/speaker up without a daemon restart. Both log
 paths carry an `alsa_card` field naming the card index the `default`
 ALSA PCM resolves to.
+
+While ROAPI is active a loop of its own opens the button and the sound card
+instead, see [A headset that may be missing](#a-headset-that-may-be-missing).
 
 `PTTDown` → `beginTransmission`; `PTTUp` → `endTransmission`.
 
@@ -709,6 +722,32 @@ and calls `beginTransmission` or `endTransmission` accordingly — a
 **press-to-toggle** model. Key releases are logged at debug level but
 produce no event.
 
+### `none` backend
+
+[`control.NewIdleSource`](control/idle.go) is for a node with no headset. It
+never sends an event. With `none` the daemon neither looks for a sound card
+nor opens one, leaves the mixer levels alone at start, and plays no tones,
+announcements or link alerts. A radio device connected through
+[ROAPI](#radio-over-api-roapi) can hear the mesh and talk to it. Without ROAPI
+nobody at the node can.
+
+### Who may transmit
+
+One party at a time holds the transmission ([talker.go](talker.go)): the
+headset, which here means whatever the control source stands for, web and ROIP
+included, or the radio device. The first to call `claimTx` has it until its
+`releaseTx`, and `rt.Broadcasting` is true for either of them.
+
+- While the radio device transmits, a press of the headset's button is ignored.
+  It has to be pressed again when the device is done.
+- While the headset transmits, the device is refused as busy.
+- Nobody can start while the mesh is talking on a talk group that has sending on
+  (`rt.RemoteRxActive`).
+- Losing the headset ends the headset's talk and never the device's.
+- The lock `txMu` is held while a frame of either is encoded and sent, so
+  no frame of one leaves during the talk of the other. Without ROAPI there is
+  only one party, and the headset's frames do not take the lock.
+
 ### Transmission lifecycle
 
 `beginTransmission` (in [transmit.go](transmit.go)):
@@ -716,13 +755,18 @@ produce no event.
 1. Returns immediately if `rt.Broadcasting` is already true.
 2. Returns immediately if `cfg.isReceivingRemote(rt)` is true
    (half-duplex; reads `rt.RemoteRxActive` in O(1)).
-3. `rt.Broadcasting.Store(true)`.
-4. Web mode short-circuit: if `rt.WebBridge != nil`, log "Begin web
+3. Refuses the press with the "Denied" cue when `comms.linkAlerts` blocks PTT
+   without mesh peers and the node hears none. Not with a radio device
+   connected, which hears the headset too, and not in web mode, where the RPC
+   decides.
+4. `rt.claimTx(talkerHeadset)`, which sets `rt.Broadcasting`. Returns if the
+   radio device was faster.
+5. Web mode short-circuit: if `rt.WebBridge != nil`, log "Begin web
    transmission" and return.
-5. `drainPlaybackBuffer(rt)` — discards stale beep frames in every port.
-6. Queues the 1 000 Hz start-tone (`rt.BeepBufferStart`, `[]int16`,
+6. `drainPlaybackBuffer(rt)` — discards stale beep frames in every port.
+7. Queues the 1 000 Hz start-tone (`rt.BeepBufferStart`, `[]int16`,
    amplitude `0.2 * 32767`) into every port's `PlaybackBuffer`.
-7. Sleeps `cfg.transmitSettleWait(rt)` — the greater of
+8. Sleeps `cfg.transmitSettleWait(rt)` — the greater of
    `cfg.pttStartDelay()` (default 50 ms; configurable via
    `PttStartDelayMs`; set negative to skip entirely) and
    `rt.PlaybackOutputLatency + 20 ms beep + beepSettleMargin` (40 ms).
@@ -736,24 +780,100 @@ produce no event.
    (`nextPow2(playbackPeriod)`) multiplied by `malgoLowLatencyPeriods`
    (3) — modeling miniaudio's LowLatency profile so the wait covers the
    full ALSA ring, not just one period.
-8. Verifies `rt.BroadcastStream` is non-nil (the always-on capture
+9. Verifies `rt.BroadcastStream` is non-nil (the always-on capture
    stream opened at StartHardware); if it is unexpectedly nil, logs an
-   Error, clears `Broadcasting`, and returns.
-9. Calls `rt.BroadcastStream.SetTxEnabled(true)` to open the TX gate.
-   The capture device itself is already running; the gate just lets
-   captured frames reach the Opus encoder.
+   Error, gives the transmission back, and returns.
+10. Calls `rt.BroadcastStream.SetTxEnabled(true)` to open the TX gate.
+    The capture device itself is already running; the gate just lets
+    captured frames reach the Opus encoder.
 
 `endTransmission`:
 
-1. Returns immediately if `rt.Broadcasting` is already false.
-2. Web mode short-circuit: clear `Broadcasting`, log, return.
+1. Returns immediately if `rt.Broadcasting` is already false, or if it is the
+   radio device that transmits.
+2. Web mode short-circuit: give the transmission back, log, return.
 3. Calls `rt.BroadcastStream.SetTxEnabled(false)` to close the TX gate.
    The capture device keeps running so the VOX tap (if any) keeps
    observing the mic. The `SetTxEnabled(false)` call also emits the
    per-cycle stats Debug log.
 4. `drainPlaybackBuffer(rt)`.
 5. Queues the 600 Hz stop-tone into every port's `PlaybackBuffer`.
-6. `rt.Broadcasting.Store(false)`.
+6. `rt.releaseTx(talkerHeadset)`, which clears `rt.Broadcasting`.
+
+---
+
+## Radio over API (ROAPI)
+
+ROAPI connects one external radio device to the mesh, over one two-way RPC
+stream. The device, the headset at the node and the mesh all hear each other.
+The protocol is in [docs/roapi.md](../../docs/roapi.md), and that page is all
+that the author of a device needs. This section is about the node.
+
+Turn it on with `comms.roapi.enable: true` or on the Settings page. It works
+with these control sources:
+
+| Control source | With ROAPI on |
+|---|---|
+| `openvlm`, `nanoptt` | Headset, device and mesh |
+| `none` | Device and mesh |
+| `roip`, `web`, `bs22`, `bluealsa_xevent` | Not available |
+
+With `comms.bluetoothPtt.enable: true` it is not available either, whatever the
+control source. Where it is not available, comms runs as if it were off, logs a
+warning and refuses devices.
+
+What the node does while ROAPI is active:
+
+- **Access token.** Each time that comms starts, it loads the device's token
+  from `roapi.token` next to the config file, or creates it. See
+  [API Authentication](../../docs/api-authentication.md#the-roapi-device-token).
+- **Talk group.** The node saves the last selection in `comms.roapi.talkgroup` and
+  comes back with that group after a restart. The selector of a Raven has the
+  last word: its position is applied after that. Turning sending or receiving on
+  or off for a single group is not saved.
+- **Time limit.** `comms.roapi.maxTalkSeconds` limits a talk of the device and
+  each talk that is sent to it. While a device is connected, it also ends a talk
+  of the headset, with the stop tone, because the device cannot talk meanwhile.
+- **Own packets.** The node drops its own packets even with
+  `comms.loopback: true`. The device would otherwise transmit its own voice.
+- **Tones, announcements and link alerts** never reach the device. The start tone
+  is over before the microphone opens.
+- **The device's voice in the headset** plays on the active talk group's stream,
+  and on the first one with receive on if the active one has it off. If receive
+  is off everywhere, the headset does not play it.
+- **Microphone gain** (`comms.micGain`) applies to the headset only, not to the
+  device's voice.
+
+### A headset that may be missing
+
+With ROAPI off, a lost button ends comms. With ROAPI on, the bridge between the
+device and the mesh matters more, so the node goes on without its headset.
+[`runHeadset`](headset.go) opens the button first, then the sound card, and
+waits for the first frame of the microphone. If any of that fails, or either of
+them is lost later, it closes both and tries again 10 s later. A sound card that
+delivers no frame for 2 s counts as lost. A talk of the device goes on meanwhile.
+
+As without ROAPI, the first attempt after a start of comms opens the sound card
+up to 3 times. A press of the button before the headset is ready starts no talk.
+
+### Log messages
+
+| Level | Message | Meaning |
+|---|---|---|
+| info | `roapi: device connected`, `roapi: device left` | With the device's name, version and address, and the reason why it left |
+| info | `comms: headset ready` | The button and the sound card are open |
+| warn | `comms: no headset; the node goes on without one` | Once per loss, then at debug level. `error` says what is missing |
+| info | `comms: talk of the headset has reached its limit` | The time limit, with a device connected |
+| warn | `roapi: device talk stopped at the time limit`, `roapi: talk to the device stopped at the time limit` | The same for a talk of the device, and for one sent to it |
+| warn | `comms: Radio over API is on, but it does not work with this control source` | See the table above |
+| error | `comms: the access token for Radio over API could not be prepared; devices are refused while sign-in is required` | `error` says why. A damaged token file is not replaced: delete it and restart comms |
+| warn | `comms: the talk group saved for Radio over API does not exist on this node` | The node starts with its usual talk group |
+| warn | `comms: the talk group for Radio over API was not saved` | The config file could not be written. The selection counts until comms restarts |
+| error | `comms: Radio over API ended by itself; comms stops` | Must not happen. Please report it |
+
+At debug level the node also logs why it refuses a device: `roapi: device
+refused` and `roapi: stream refused`. A wrong or missing token is not logged; the
+device gets HTTP 401.
 
 ---
 
@@ -927,6 +1047,8 @@ is emitted by [`CommsSnapshotter`](snapshot.go) under `comms` and contains:
   frames, web TX inject counts).
 - `fec_adapter` — `FECAdapterSnapshot` (current level, loss EWMA, last
   change time, transitions, write errors, floor).
+- `roapi` — sessions, talks, refusals and dropped frames of
+  [Radio over API](#radio-over-api-roapi).
 
 Field semantics, unit annotations, and triage heuristics live in
 [docs/instrumentation-snapshot.md](../../docs/instrumentation-snapshot.md).
@@ -959,10 +1081,12 @@ terse — most operators rely on the in-code defaults. The full set of
 ```yaml
 comms:
   enable: false
-  controlSource: openvlm     # openvlm | roip | web | nanoptt
+  controlSource: openvlm     # openvlm | roip | web | nanoptt | none |
+                             # bs22 | bluealsa_xevent
   debug: false
   trace: false
-  loopback: true
+  loopback: false            # true plays the node's own packets, for tests;
+                             # ignored while ROAPI is active
   micGain: 2.0               # >1 amplifies, <1 attenuates; applied in
                              # Q8 fixed point (1/256 resolution) with a
                              # soft-knee limiter above 0.75 full scale.
@@ -992,6 +1116,13 @@ comms:
     BluetoothAudioDeviceHint: ""     # optional shared substring (e.g. "OpenVLM")
     BluetoothInputDevice: ""         # capture device substring or index
     BluetoothOutputDevice: ""        # playback device substring or index
+
+  roapi:
+    enable: false                    # Radio over API, for one radio device
+    maxTalkSeconds: 60               # longest single talk; clamped [10,600]
+    talkgroup: 1                     # written by the node: the last talk
+                                     # group selected, restored at start.
+                                     # Not set by default
 ```
 
 The interface comes from the global `meshNet.interface` key (read by
@@ -1000,6 +1131,11 @@ multicast talk-group entries (`McastPorts`) are sourced from the global
 `config.GetMulticastTalkGroups()` helper rather than living under the
 `comms:` namespace, so a single config defines them once for all
 subsystems that need them.
+
+`roapi.*` keys only count with a control source that works with
+[ROAPI](#radio-over-api-roapi). A radio device that uses the node's own
+Bluetooth adapter also needs the global key `bluetooth.managed: false`, see
+[docs/roapi.md](../../docs/roapi.md#a-device-that-uses-the-nodes-bluetooth-adapter).
 
 `nanoPTT.*` keys are only relevant when `controlSource: nanoptt`. The
 `bluetoothPtt.*` keys carry the audio device names used by both
@@ -1029,13 +1165,16 @@ audio refactor). ALSA card auto-detection runs for both `openvlm` and
 | [manager.go](manager.go) | `CommsManager` (`Enable`/`Disable`/`IsRunning`); wires `alsa.Controller` as the default `AuxHandler` |
 | [service.go](service.go) | `Service` + `Default()`/`SetDefault()` singleton; per-handler accessors |
 | [transmit.go](transmit.go) | `Run`, `beginTransmission`, `endTransmission`, `drainPlaybackBuffer`, `pttStartDelay`, `transmitSettleWait`, `runAuxPump` |
+| [talker.go](talker.go) | Who holds the transmission: `claimTx`, `releaseTx`, `headsetGate`, `sendDeviceFrame` |
+| [headset.go](headset.go) | `runHeadset`, the PTT loop while ROAPI is active: goes on without a headset and brings it back |
+| [radio.go](radio.go) | Joins the ROAPI engine to the node's audio: `setUpRoapi`, `meshSource`, `headsetSource`, `headsetSpeaker`, `playRadio` |
 | [receive.go](receive.go) | `receiveLoop`, `playoutOneFrame`, `webPlayoutLoop`, `halfDuplexDecayLoop`, `isReceivingRemote` |
 | [network.go](network.go) | `buildNetwork`, `buildSinglePortChannel`, `replaceNetwork`, `listenRTPReceiver`, multicast TTL + `SO_RCVBUF` setup |
 | [port_channel.go](port_channel.go) | `McastPortConfig`, `McastPortState`, `PortChannel`, `MarkRemoteRx`, `closePartial` |
 | [fec_adapter.go](fec_adapter.go) | `FECAdapter`, `FECAdapterSnapshot`, EWMA + state machine |
 | [snapshot.go](snapshot.go) | `CommsSnapshot`, `PortSnapshot`, `CommsSnapshotter` (instrumentation registry adapter) |
-| [control_register.go](control_register.go) | `init()` registering the four backends; `buildControlDeps`; `Validate` |
-| [device.go](device.go) | `normalizeControlSource`, `findCommDevice` |
+| [control_register.go](control_register.go) | `init()` registering the backends; `buildControlDeps`; `Validate` |
+| [device.go](device.go) | `normalizeControlSource`, `RoapiAvailable`, `findCommDevice` |
 | [doc.go](doc.go) | Package doc + `omd_omit_comms` build stub |
 
 ### Sub-packages
@@ -1045,8 +1184,9 @@ audio refactor). ALSA card auto-detection runs for both `openvlm` and
 | [audio/](audio/) | `BroadcastEncoder` (always-on malgo capture + dedicated encode goroutine + TX gate), `Init` (hardware startup), `PortSlot`, `Deps`, `SendFn`, `AudioEncoderSnapshot` |
 | [audiopool/](audiopool/) | Audio constants (`FrameSize`, `SampleRate`, `Channels`, `EncBufSize`), buffer pools (`Float32Pool`, `Int16Pool`, `EncBufPool`), `RMSEnergy` |
 | [codec/](codec/) | `AudioEncoder`/`AudioDecoder` interfaces, Opus implementation (`NewOpusEncoder`/`NewOpusDecoder`/`EncodeS16`/`DecodeS16`/`DecodeFloat32`/`SetPacketLossPerc`) |
-| [control/](control/) | `EventSource`, `PTTEvent`, four backends (`OpenVLMSource`, `ROIPSource`, `NanoPTTSource`, `WebEventSource`), `AuxEvent`/`AuxEventSource`/`AuxEventHandler`, `HalfDuplexGate`, registry (`Register`/`Lookup`/`Factory`/`ControlDeps`), `HIDDevice`/`HIDOpener`, `DetectAndSetALSACard` |
+| [control/](control/) | `EventSource`, `PTTEvent`, the backends (`OpenVLMSource`, `ROIPSource`, `NanoPTTSource`, `WebEventSource`, the Bluetooth sources, `NewIdleSource` for `none`), `AuxEvent`/`AuxEventSource`/`AuxEventHandler`, `HalfDuplexGate`, registry (`Register`/`Lookup`/`Factory`/`ControlDeps`), `HIDDevice`/`HIDOpener`, `DetectAndSetALSACard` |
 | [control/alsa/](control/alsa/) | `Controller` — pure-Go ALSA mixer `AuxEventHandler` for VOL+/VOL− on the OpenVLM; `Volume` — absolute State/Apply used by `GetAudioMixer`/`UpdateAudioMixer` and the startup mixer re-apply; shared candidate-list resolution (`ResolveCtl`) |
 | [device/](device/) | `AudioStream` interface + `NewMalgoStream`, `DiscoverCM108` (unified sysfs walk) + `CM108Descriptor`, `CheckOpenVLMIdentity` (HID GPIO1 strap probe), `Cache`, `FindEvdev`, `IfaceIPv4`/`JoinMulticastGroup`, `ResolveAudio`/`LogAudioDevices` |
+| [roapi/](roapi/) | `Engine` behind Radio over API: sessions, talk rules, time limits, `FrameQueue`. Knows nothing of RPCs, Opus, sockets or sound cards |
 | [rtp/](rtp/) | `Session` (pion Packetizer + RTCP SR), `Sender`, `JitterBuffer` (ring buffer + SSRC tracking + `EnableNotify` + gap-run histogram), `JitterBufferSnapshot`, `PacketWriter`/`PacketReader`, `SwappableSender` (lock-free + `SwapAndDeferClose`)/`SwappableReceiver`, `SSRCFromID`, `ParseIncoming` |
 | [webaudio/](webaudio/) | `Bridge` (RPC ↔ comms runtime plumbing for web mode), `NewBridge`, `SendFn`, `InjectTxFrame`, `PushRxFrame`, `RxFrames`, `BridgeSnapshot` |
