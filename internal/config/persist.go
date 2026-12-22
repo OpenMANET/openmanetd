@@ -59,6 +59,9 @@ func (c *Config) persist(what string, edit func(doc *yaml.Node) error, values ma
 		return fmt.Errorf("writing config file: %w", err)
 	}
 
+	warn := func() {}
+	defer func() { warn() }() // runs once mu is released
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -67,7 +70,7 @@ func (c *Config) persist(what string, edit func(doc *yaml.Node) error, values ma
 		c.v.Set(key, value)
 	}
 
-	c.reload()
+	warn = c.reload()
 
 	return nil
 }

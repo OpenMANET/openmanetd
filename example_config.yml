@@ -27,7 +27,8 @@ gnss:
 blos:
   enable: false
 # bluetooth:
-#   managed: true           # false leaves the Bluetooth adapters alone; default true
+#   managed: true           # false, no, off or 0 leaves the Bluetooth adapters
+#                           # alone; default true, also for any other value
 comms:
   enable: false
   debug: false

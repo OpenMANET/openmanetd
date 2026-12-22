@@ -238,6 +238,10 @@ const (
 type Config struct {
 	v      *viper.Viper
 	rename func(from, to string) error // os.Rename except in tests
+	log    zerolog.Logger
+
+	// The unreadable bluetooth.managed that was warned about last, after "=".
+	bluetoothManagedWarned string
 
 	// Network, API and frontend.
 	MeshNetInterface             string
@@ -406,6 +410,9 @@ func (c *Config) reloadFile(path string) error {
 		return fmt.Errorf("reading config file: %w", err)
 	}
 
+	warn := func() {}
+	defer func() { warn() }() // runs once mu is released
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -413,7 +420,7 @@ func (c *Config) reloadFile(path string) error {
 		return fmt.Errorf("parsing config file: %w", err)
 	}
 
-	c.reload()
+	warn = c.reload()
 
 	return nil
 }
@@ -421,6 +428,10 @@ func (c *Config) reloadFile(path string) error {
 // NewWithoutWatch creates a new Config instance without starting the file
 // watcher. This is useful for tests where fsnotify would cause race conditions.
 func NewWithoutWatch(v *viper.Viper) *Config {
+	return newWithoutWatch(v, logger.GetLogger("config"))
+}
+
+func newWithoutWatch(v *viper.Viper, log zerolog.Logger) *Config {
 	if v == nil {
 		v = viper.GetViper()
 	}
@@ -428,17 +439,18 @@ func NewWithoutWatch(v *viper.Viper) *Config {
 	c := &Config{
 		v:                 v,
 		rename:            os.Rename,
+		log:               log,
 		onChangeCallbacks: make([]func(*Config), 0),
 	}
 
-	c.reload()
+	c.reload()()
 
 	return c
 }
 
 // reload reads all configuration values from viper and updates the Config
-// fields. The caller holds c.mu.
-func (c *Config) reload() { //nolint:gocognit,gocyclo
+// fields. The caller holds c.mu, and calls warn once it has released it.
+func (c *Config) reload() (warn func()) { //nolint:gocognit,gocyclo
 	// Load mesh network configuration
 	if val := c.v.GetString("meshNetInterface"); val != "" {
 		c.MeshNetInterface = val
@@ -902,10 +914,7 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 	c.CommsRoapiMaxTalk = c.clampedSeconds("comms.roapi.maxTalkSeconds",
 		DefaultCommsRoapiMaxTalk, CommsRoapiMaxTalkMin, CommsRoapiMaxTalkMax)
 
-	c.BluetoothManaged = DefaultBluetoothManaged
-	if c.v.IsSet("bluetooth.managed") {
-		c.BluetoothManaged = c.v.GetBool("bluetooth.managed")
-	}
+	warn = c.loadBluetoothManaged()
 
 	// Load auth configuration
 	if c.v.IsSet("auth.enable") {
@@ -978,6 +987,45 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 	} else {
 		c.TerminalEnable = DefaultTerminalEnable
 	}
+
+	return warn
+}
+
+// loadBluetoothManaged reads bluetooth.managed. A value that is no yes or no
+// gives the default, so that a typing mistake does not take Bluetooth away from
+// the daemon. It returns what logs a warning about such a value, once for each
+// new one. The caller holds c.mu.
+func (c *Config) loadBluetoothManaged() (warn func()) {
+	const key = "bluetooth.managed"
+
+	c.BluetoothManaged = DefaultBluetoothManaged
+	warned := ""
+	warn = func() {}
+
+	if raw := c.v.Get(key); raw != nil {
+		text := fmt.Sprint(raw)
+
+		switch strings.ToLower(text) {
+		case "true", "yes", "on", "1":
+			c.BluetoothManaged = true
+		case "false", "no", "off", "0":
+			c.BluetoothManaged = false
+		default:
+			warned = "=" + text
+		}
+
+		if warned != "" && warned != c.bluetoothManagedWarned {
+			log := c.log
+			warn = func() {
+				log.Warn().Str("key", key).Str("value", text).
+					Msg("value is not true, false, yes, no, on, off, 1 or 0, the default true is used")
+			}
+		}
+	}
+
+	c.bluetoothManagedWarned = warned
+
+	return warn
 }
 
 // clampPct clamps v into the [0, 100] percent range.
