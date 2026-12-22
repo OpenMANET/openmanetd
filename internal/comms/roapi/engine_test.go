@@ -201,7 +201,18 @@ func TestConnected_Hook(t *testing.T) {
 		synctest.Wait()
 		assert.Empty(t, n.connectedCalls(), "a session that never activates calls neither")
 
+		n.slowConnected(time.Second)
+
 		d := dial(t, e)
+
+		time.Sleep(900 * time.Millisecond)
+		assert.Equal(t, []bool{true}, n.connectedCalls())
+		assert.Zero(t, n.framesAsked(), "no source is read before Connected(true) has returned")
+
+		time.Sleep(200 * time.Millisecond)
+		assert.Positive(t, n.framesAsked())
+
+		n.slowConnected(0)
 		d.idle(time.Second)
 		d.session.Activate() // again: no second call
 		synctest.Wait()

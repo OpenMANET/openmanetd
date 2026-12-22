@@ -56,6 +56,7 @@ type fakeNode struct {
 	sent         int           // frames that went to the mesh
 	spoken       int           // frames that went to the speaker
 	claimCalls   int           // Claim calls, successful or not
+	nextCalls    int           // Next calls, of all sources together
 	talks        talkTotals
 	busy         bool
 	canSend      bool
@@ -334,6 +335,13 @@ func (n *fakeNode) claimAttempts() int {
 	return n.claimCalls
 }
 
+func (n *fakeNode) framesAsked() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.nextCalls
+}
+
 func (n *fakeNode) talkTotals() talkTotals {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -399,6 +407,8 @@ func (s *fakeSource) play() (kind roapi.FrameKind, sample int16, delay time.Dura
 	if !s.readable {
 		s.node.misuse = append(s.node.misuse, "Next on a source that was not discarded, or with no device active")
 	}
+
+	s.node.nextCalls++
 
 	delay = s.takeDelay()
 	s.playing = s.playing || len(s.script) >= s.prebuffer
