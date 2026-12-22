@@ -2,6 +2,7 @@ package comms
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 
@@ -188,6 +189,25 @@ func TestSelectTalkGroup_Unprovisioned(t *testing.T) {
 	err := svc.SelectTalkGroup(9, talkgroup.SourceRPC)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not provisioned")
+}
+
+// Only groups 1 and 3 have a port. Neither of them may stand in for group 2.
+func TestSelectTalkGroup_GapInTheGroups(t *testing.T) {
+	svc := newSelectTestService(t, 3)
+	svc.Rt.Ports = slices.Delete(svc.Rt.Ports, 1, 2)
+	svc.Rt.Ports[0].SendEnabled.Store(true)
+	svc.Rt.Ports[0].ReceiveEnabled.Store(true)
+	svc.Rt.ActiveChannel.Store(1)
+
+	svc.Rt.Events.Add(func(ev talkgroup.Event) { t.Errorf("got event %+v", ev) })
+
+	require.ErrorContains(t, svc.SelectTalkGroup(2, talkgroup.SourceRPC), "talk group 2 is not provisioned")
+	assert.Equal(t, 1, svc.ActiveTalkGroup())
+
+	for i, pc := range svc.Rt.Ports {
+		assert.Equal(t, i == 0, pc.SendEnabled.Load(), "port %d send", i)
+		assert.Equal(t, i == 0, pc.ReceiveEnabled.Load(), "port %d receive", i)
+	}
 }
 
 func TestSelectTalkGroup_NotRunning(t *testing.T) {
