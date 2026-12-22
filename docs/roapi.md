@@ -202,14 +202,19 @@ device                                     node
 The node ends its talk when the talker has had no voice for 200 ms, or at the
 time limit. At the time limit, `talk_end` has the reason `TALK_REASON_TIME_LIMIT`.
 
-When `talk_end` arrives, you may still hold a few frames that you have not
-played. You may play them before you unkey. Do not wait for more.
+When `talk_end` arrives, unkey at once and drop the frames that you have not
+played. When a talk ends by itself, this loses no voice: the node sends
+`talk_end` at least 200 ms after the last voice, so a queue shorter than that has
+played it all, as long as your connection delivers both without extra delay. A
+talk that is cut off, by the time limit, by the headset taking over or by the end
+of the session, can lose what your queue still holds.
 
 In a pause shorter than 200 ms the node may send no audio. `sequence` does not
 skip then. Stay keyed: the talk goes on until `talk_end`.
 
 Frames do not arrive exactly 20 ms apart. After a delay on the node, up to 5 come
-at once. Keep a short queue, and play them at the normal speed.
+at once. Keep a queue that is shorter than 200 ms, and play them at the normal
+speed.
 
 If your connection is slow, the node keeps at most 10 audio frames (200 ms) for
 you and drops the oldest, so `sequence` may skip. All other messages are never
@@ -256,8 +261,8 @@ A radio left keyed blocks its channel for everyone. These rules prevent that.
 
 ### Keying your radio
 
-1. **Unkey when `talk_end` arrives**, or as soon as you have then played the few
-   frames that you still hold.
+1. **Unkey at once when `talk_end` arrives**, and drop the frames that you still
+   hold.
 2. **Unkey when the stream ends**, for any reason.
 3. **Unkey when no audio has arrived for 500 ms** during a talk from the node. If
    the same talk then goes on, you may key again, but not while your radio is
