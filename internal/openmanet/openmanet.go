@@ -370,7 +370,8 @@ func Start(staticFS fs.FS) {
 
 // prepareRoapiToken returns the file with the radio device's access token, and has comms
 // load it before it starts ROAPI. The file lies next to the config file. Without a config
-// file there is no place for it, and ROAPI does not start.
+// file there is no place for it. ROAPI then runs without a token, and devices are refused
+// while sign-in is required.
 func prepareRoapiToken(c interface{ SetRoapiPrepare(func() error) }, configPath string) *auth.TokenFile {
 	token := &auth.TokenFile{}
 	if configPath != "" {
