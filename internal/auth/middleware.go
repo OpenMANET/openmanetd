@@ -97,17 +97,25 @@ func NewFrontendAuthMiddleware(store *SessionStore, enabled bool) func(http.Hand
 //
 // Returns "" when neither is present or the header is malformed.
 func extractSessionToken(r *http.Request) string {
-	if h := r.Header.Get("Authorization"); h != "" {
-		const prefix = "Bearer "
-		if len(h) > len(prefix) && strings.EqualFold(h[:len(prefix)], prefix) {
-			if token := strings.TrimSpace(h[len(prefix):]); token != "" {
-				return token
-			}
-		}
+	if token := bearerToken(r); token != "" {
+		return token
 	}
 
 	if cookie, err := r.Cookie(SessionCookieName); err == nil {
 		return cookie.Value
+	}
+
+	return ""
+}
+
+// bearerToken returns the token of an "Authorization: Bearer <token>" header,
+// or "" when the header is absent or malformed. The scheme is case-insensitive.
+func bearerToken(r *http.Request) string {
+	const prefix = "Bearer "
+
+	h := r.Header.Get("Authorization")
+	if len(h) > len(prefix) && strings.EqualFold(h[:len(prefix)], prefix) {
+		return strings.TrimSpace(h[len(prefix):])
 	}
 
 	return ""
