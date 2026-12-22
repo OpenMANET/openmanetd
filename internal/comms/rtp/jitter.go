@@ -1,6 +1,7 @@
 package rtp
 
 import (
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -102,6 +103,8 @@ type JitterBuffer struct {
 	// contiguous missing-sequence run. Cleared on every successful pop
 	// and on reset. Used to ensure each run is bucketed exactly once.
 	inGap bool
+	// cut is true once CatchUp has dropped packets of this stream.
+	cut bool
 }
 
 // NewJitterBuffer constructs a jitter buffer. maxDepth must be a power of
@@ -436,6 +439,75 @@ func (jb *JitterBuffer) Reset() {
 	jb.ssrc = 0
 }
 
+// Flush drops every queued packet and waits for a fresh stream, whatever its first
+// sequence number is. It returns false when nothing was queued. Unlike Reset it still
+// knows the talker, so a change of talker is noticed later. No counter moves: what the
+// reader throws away is not loss on the network.
+func (jb *JitterBuffer) Flush() bool {
+	jb.mu.Lock()
+	defer jb.mu.Unlock()
+
+	// Callers flush on every tick of a long silence.
+	if !jb.init {
+		return false
+	}
+
+	// Even with nothing queued, the cursor may be past the end of the last talk.
+	queued := jb.count > 0
+	jb.resetLocked()
+
+	return queued
+}
+
+// CatchUp is for a reader that can fall behind, and that calls it before every read. When
+// more than half the ring waits, it drops the oldest packets until as many are left as a
+// stream starts with, and returns how many it dropped. Without it, a reader that is a
+// whole ring behind never plays again: every new packet replaces the oldest one, so the
+// cursor points at packets that are gone.
+//
+// A reader that catches up takes several packets at once and can use up the ones that
+// were left. Then each packet that is a little late has missed its turn, and so has the
+// next. When the buffer runs empty after a cut, CatchUp therefore starts the stream over,
+// which costs the reader one prebuffer of silence.
+//
+// As with Flush, no counter moves.
+func (jb *JitterBuffer) CatchUp() (dropped int) {
+	jb.mu.Lock()
+	defer jb.mu.Unlock()
+
+	if jb.cut && jb.count == 0 {
+		jb.resetLocked()
+	}
+
+	if jb.count <= jb.maxDepth/2 {
+		return 0
+	}
+
+	for ; jb.count > max(jb.prebuffer, 1); dropped++ {
+		jb.expected = jb.oldestLocked()
+		jb.advancePastLocked()
+	}
+
+	jb.expected = jb.oldestLocked()
+	jb.cut = true
+
+	return dropped
+}
+
+// oldestLocked returns the first queued sequence number at or after the cursor. Caller
+// must hold jb.mu, and something must be queued.
+func (jb *JitterBuffer) oldestLocked() uint16 {
+	ahead := uint16(math.MaxUint16)
+
+	for i := range jb.slots {
+		if jb.slots[i].valid {
+			ahead = min(ahead, jb.slots[i].seq-jb.expected)
+		}
+	}
+
+	return jb.expected + ahead
+}
+
 // resetLocked is the internal reset implementation; caller must hold jb.mu.
 // It does NOT clear the SSRC tracking fields — that is the caller's choice
 // (e.g. pushWithSSRC overwrites jb.ssrc with the new value after reset).
@@ -453,6 +525,7 @@ func (jb *JitterBuffer) resetLocked() {
 	jb.init = false
 	jb.started = false
 	jb.inGap = false
+	jb.cut = false
 	jb.lastPush = time.Time{}
 }
 
