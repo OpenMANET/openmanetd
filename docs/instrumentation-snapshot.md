@@ -123,8 +123,8 @@ so reading them does not stall the TX or RX paths.
 | Field | Type | Meaning |
 |---|---|---|
 | `enabled` | bool | `true` when the comms runtime is published. When `false`, the runtime counters in this section are zero and should be read as "subsystem off", not "subsystem broken". `control_source` can still name the configured source, and `link_watch.state` reads `unknown`. |
-| `broadcasting` | bool | `true` while this node holds the transmission: from the PTT press at the node (also while the start tone plays, before the TX gate opens) to its release, or while a talk of the radio device (ROAPI) is granted. It does not say which; `broadcast_encoder.tx_enabled` is true only for the node's own microphone. |
-| `remote_rx_active` | bool | `true` when the half-duplex cache reports a remote packet was received recently on a send-enabled port; TX is blocked while this is set, and the radio device's request to talk is refused (`roapi.refused_busy`). |
+| `broadcasting` | bool | `true` while this node holds the transmission: from the PTT press at the node (also while the start tone plays, before the TX gate opens) to its release or until the node ends it, or while a talk of the radio device (ROAPI) is granted. It does not say which; `broadcast_encoder.tx_enabled` is true only for the node's own microphone. |
+| `remote_rx_active` | bool | `true` when the half-duplex cache reports a remote packet was received recently on a send-enabled port; TX is blocked while this is set, and a new talk of the radio device is refused. |
 | `control_source` | string | Active PTT control source: `openvlm`, `nanoptt`, `bs22`, `bluealsa_xevent`, `roip`, `web`, or `none` (no headset: no PTT button and no sound card). |
 | `active_talkgroup` | int | 1-based talk group currently active; 0 = never selected or comms down. See **comms.talkgroup** below. |
 | `talkgroup_events_dropped` | uint64 | Talk group events shed by bounded-buffer stream subscribers. See **comms.talkgroup** below. |
@@ -160,7 +160,7 @@ daemon log says which part is missing.
 | `frames_dropped` | count | Captured frames the audio callback could not hand off to the encode goroutine because the encode channel was full. **Any non-zero value during active TX means the encode loop is behind.** |
 | `capture_peak` | PCM magnitude (0–32768) | Maximum absolute sample before gain among queued TX frames in the current PTT cycle. |
 | `pre_encode_peak` | PCM magnitude (0–32768) | Maximum absolute sample after gain, immediately before Opus encoding, in the current PTT cycle. |
-| `frames_encoded` | count | Successfully Opus-encoded and forwarded frames. While `tx_enabled` is true in a healthy cycle, `frames_encoded ≈ frames_captured - frames_dropped`. After the gate closes `frames_captured` goes on rising and the two part. With ROAPI, headset frames that are still waiting when the radio device takes the transmission (a quick change of talker) are refused: they appear only in `frames_captured`, so the relation does not hold then either. |
+| `frames_encoded` | count | Successfully Opus-encoded and forwarded frames. While `tx_enabled` is true in a healthy cycle, `frames_encoded ≈ frames_captured - frames_dropped`. After the gate closes `frames_captured` goes on rising and the two part, also after a quick change from headset to radio device. |
 | `encode_errors` | count | Opus `EncodeS16` failures. Should stay at 0. |
 | `capture_gap_max_ns` | nanoseconds | Maximum observed inter-arrival gap between successive capture callbacks. Values substantially larger than 20,000,000 (20 ms) indicate audio-thread preemption. |
 | `capture_late_count` | count | Number of capture callbacks whose arrival was late relative to the previous callback. |
@@ -272,8 +272,8 @@ resets them. A frame is 20 ms of audio, 50 a second.
 |---|---|---|
 | `enabled` | bool | `true` while comms runs with ROAPI active. It says nothing about a device. |
 | `connected` | bool | `true` while a device holds the session: from just before the node sends it `Ready` until the session ends. One device at a time. |
-| `sessions` | count | Times a device took the session. It includes a device that was then turned away for asking for a talk group that does not exist, or whose `Ready` could not be sent. Rising steadily means a device that keeps reconnecting. The log says why a session ended (`roapi: device left`); one that ended before `Ready` shows only at debug level (`roapi: stream refused`, or `roapi: device refused` for a second device). |
-| `sessions_refused` | count | Devices turned away because another device held the session. A refusal before that point is **not** counted: no token or a wrong one, no `Hello` or a bad one, comms off or ROAPI not available, or the engine stopping. |
+| `sessions` | count | Times a device took the session, also one then turned away (unknown talk group, or `Ready` not sent). Rising steadily: a device keeps reconnecting. For why, see `roapi: device left`, or at debug level `roapi: stream refused`. |
+| `sessions_refused` | count | Devices turned away because another device held the session (debug log: `roapi: device refused`). A refusal before that point is **not** counted: no token or a wrong one, no `Hello` or a bad one, comms off or ROAPI not available, or the engine stopping. |
 | `device_talks` | count | Talks that the device was granted. A second request during a granted talk is not a new talk. |
 | `mesh_talks` | count | Node talks of a talk group of the mesh that the node started to the device. |
 | `headset_talks` | count | Node talks of the headset that the node started to the device. |
@@ -324,7 +324,7 @@ there is nobody to hear the packet.
 | `jitter.overflows` | count | Incoming packets rejected because the jitter buffer was full. Sustained non-zero deltas across snapshots mean the receiver is behind the sender or the network is bursting. |
 | `jitter.ssrc_resets` | count | Mid-stream SSRC transitions the jitter buffer handled by resetting. High values (multiple per minute) suggest multiple talkers or sender restarts. |
 | `jitter.idle_resets` | count | Gap-driven buffer resets (same SSRC, silence longer than the idle threshold). |
-| `jitter.gap_runs_1` | count | Contiguous sequence-gap runs of length 1 frame (~20 ms) observed at the jitter buffer's skip-missing branch. Each run is counted exactly once at the skip point, not once per skipped frame. **The speaker's buffer reaches that branch only when 16 or more packets wait behind the missing one.** With fewer, speaker playout covers a missing frame and moves on without counting it, so zero in all `gap_runs_*` does not show that nothing was lost. (The radio device's buffers, which the FEC adapter reads without a headset, count a gap as soon as one packet waits behind it.) |
+| `jitter.gap_runs_1` | count | Gap runs of 1 frame (20 ms), counted once per run. The speaker's buffer counts a gap only when 16 or more packets wait behind it, so zero in all `gap_runs_*` does not show that nothing was lost. (The radio device's buffers count as soon as 1 packet waits.) |
 | `jitter.gap_runs_2_5` | count | Gap runs of 2–5 frames (40–100 ms). |
 | `jitter.gap_runs_6_10` | count | Gap runs of 6–10 frames (120–200 ms). |
 | `jitter.gap_runs_11_20` | count | Gap runs of 11–20 frames (220–400 ms). |
@@ -578,9 +578,11 @@ thumb in order and flag anything that fits.
    value at or near 0 means the hardware mixer is turned down. -1 means
    the daemon has never touched the mixer (no `comms.audio` config and
    no API call), so the hardware may be at any level. With ROAPI, check
-   for a missing headset (heuristic 23), and note that the speaker does
-   not play the mesh while the radio device transmits (where the port has
-   sending on).
+   for a missing headset (heuristic 23). While the radio device
+   transmits, and until its queued audio has played, the speaker plays
+   the device instead of the mesh on the active talk group (the first one
+   with receive on, if the active one has none), and during the
+   transmission it is silent on other talk groups that have sending on.
 16. **"Mic too quiet / too hot" with `agc_enabled: true`.** The CM108B's
    AGC overrides manual capture gain; toggle AGC off via
    `UpdateAudioMixer` before tuning `mic_volume_pct`.
