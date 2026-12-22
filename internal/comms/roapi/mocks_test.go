@@ -46,6 +46,7 @@ type fakeNode struct {
 
 	mu           sync.Mutex // protects the fields below and those of the sources
 	sendErr      error
+	onBusy       func()        // runs in the next MeshBusy call, once
 	connects     []bool        // every Connected call
 	misuse       []string      // broken rules; any entry fails the test
 	lastSent     []int16       // the newest frame that went to the mesh
@@ -123,10 +124,23 @@ func (n *fakeNode) start(t *testing.T, e *roapi.Engine) {
 }
 
 func (n *fakeNode) meshBusy() bool {
+	busy, then := n.noteBusy()
+	if then != nil {
+		then()
+	}
+
+	return busy
+}
+
+// noteBusy returns the answer to a MeshBusy call and what else that call should do.
+func (n *fakeNode) noteBusy() (busy bool, then func()) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	return n.busy
+	then = n.onBusy
+	n.onBusy = nil
+
+	return n.busy, then
 }
 
 func (n *fakeNode) maySend() bool {
@@ -245,6 +259,14 @@ func (n *fakeNode) setBusy(busy bool) {
 	defer n.mu.Unlock()
 
 	n.busy = busy
+}
+
+// whenAskedBusy runs fn inside the next MeshBusy call, on the engine's goroutine.
+func (n *fakeNode) whenAskedBusy(fn func()) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.onBusy = fn
 }
 
 func (n *fakeNode) setCanSend(can bool) {

@@ -3,6 +3,7 @@ package roapi_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -484,12 +485,14 @@ func TestKind_ZeroIsNoMessage(t *testing.T) {
 // TestSession_EndedFromAllSides is for the race detector: Close, the end of the
 // engine, two Deliver callers and Next all meet at the end of a session, often in
 // the middle of a talk, while someone asks for the status. In one session nobody
-// calls Next, so that the engine ends it as stalled at about the time of Close. A
-// caller that does not return fails the test, because nothing else would wake it.
+// calls Next, and the engine ends it as stalled at the moment of Close. A caller that
+// does not return fails the test, because nothing else would wake it.
 func TestSession_EndedFromAllSides(t *testing.T) {
-	const rounds, sessions, unread = 200, 5, 1
+	const rounds, sessions, unread = 200, 5, 2
 
-	for range rounds {
+	stalledFirst := 0
+
+	for round := range rounds {
 		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
 			var wg sync.WaitGroup
 
@@ -500,10 +503,14 @@ func TestSession_EndedFromAllSides(t *testing.T) {
 					synctest.Wait() // half of the sessions are being served when they end
 				}
 
+				if i == unread {
+					fillQueue(t, s, n)
+				}
+
 				wg.Go(func() { askUntilTheEnd(s, e) })
 
 				if i == unread {
-					wg.Go(func() { floodThenClose(s, &wg) })
+					stallAgainstClose(t, s, n, &wg, round%2 == 0)
 				} else {
 					for id := range uint32(2) {
 						wg.Go(func() { talkUntilTheEnd(s, id+1) })
@@ -518,6 +525,10 @@ func TestSession_EndedFromAllSides(t *testing.T) {
 				}
 
 				<-s.Done()
+
+				if i == unread && errors.Is(s.Err(), roapi.ErrDeviceStalled) {
+					stalledFirst++
+				}
 			}
 
 			wg.Wait()
@@ -533,6 +544,10 @@ func TestSession_EndedFromAllSides(t *testing.T) {
 			assert.Equal(t, each(n.talkTotals().claimed), n.talkTotals())
 		})
 	}
+
+	// Otherwise the two ends did not race, and the rounds above showed less than they should.
+	assert.Greater(t, stalledFirst, rounds/10, "the stall came first")
+	assert.Less(t, stalledFirst, rounds-rounds/10, "Close came first")
 }
 
 // talkUntilTheEnd sends short talks without a pause until the session has ended.
@@ -550,20 +565,53 @@ func talkUntilTheEnd(s *roapi.Session, id uint32) {
 	}
 }
 
-// floodThenClose sends TalkStart without a pause until the session has ended. Each
-// gets an answer that nobody reads, and one answer more than 64 ends the session. Close
-// is called at about that time: the engine is a few messages behind, so that either
-// of the two may come first.
-func floodThenClose(s *roapi.Session, wg *sync.WaitGroup) {
-	const closeAt = 70
+// mostControls is how many messages other than audio may wait for a device that does
+// not read them.
+const mostControls = 64
 
-	for id := uint32(1); s.Deliver(context.Background(), roapi.DeviceMessage{
-		Kind: roapi.KindTalkStart, TalkID: id,
-	}) == nil; id++ {
-		if id == closeAt {
-			wg.Go(s.Close)
-		}
+// fillQueue makes the engine queue as many answers as may wait. It leaves the mesh
+// busy, so that every TalkStart is refused.
+func fillQueue(t *testing.T, s *roapi.Session, n *fakeNode) {
+	t.Helper()
+
+	n.setBusy(true)
+
+	d := &fakeDevice{t: t, session: s}
+	for id := range uint32(mostControls) {
+		d.talkStart(id + 1)
 	}
+
+	synctest.Wait()
+	require.NoError(t, s.Err(), "%d may wait", mostControls)
+}
+
+// stallAgainstClose makes the engine end s, whose queue is full, as stalled while
+// another goroutine closes it. For one TalkStart more, the engine asks whether the
+// mesh is busy and then queues the answer that no longer fits. The question is what
+// lets Close go, so the two meet in every round.
+//
+// Close gets a head start in some of them. On a single CPU it would otherwise always
+// come second.
+func stallAgainstClose(t *testing.T, s *roapi.Session, n *fakeNode, wg *sync.WaitGroup, headStart bool) {
+	t.Helper()
+
+	closing := make(chan struct{})
+
+	n.whenAskedBusy(func() {
+		n.setBusy(false) // for the sessions after this one
+		close(closing)
+
+		if headStart {
+			runtime.Gosched()
+		}
+	})
+
+	wg.Go(func() {
+		<-closing
+		s.Close()
+	})
+
+	(&fakeDevice{t: t, session: s}).talkStart(mostControls + 1)
 }
 
 func readUntilTheEnd(s *roapi.Session) {
@@ -589,13 +637,11 @@ func askUntilTheEnd(s *roapi.Session, e *roapi.Engine) {
 // TestSession_StalledReader: the device is alive but its messages are not being
 // sent. Heartbeats, one every 5 s, are the messages that pile up here.
 func TestSession_StalledReader(t *testing.T) {
-	const most = 64
-
 	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
 		d := &fakeDevice{t: t, session: open(t, e)}
 
-		d.idle(most * 5 * time.Second)
-		assert.False(t, ended(d.session), "%d may wait", most)
+		d.idle(mostControls * 5 * time.Second)
+		assert.False(t, ended(d.session), "%d may wait", mostControls)
 
 		d.idle(4900 * time.Millisecond)
 		assert.False(t, ended(d.session))
@@ -605,7 +651,7 @@ func TestSession_StalledReader(t *testing.T) {
 		require.ErrorIs(t, d.session.Err(), roapi.ErrDeviceStalled)
 		assert.Equal(t, []bool{true, false}, n.connectedCalls())
 
-		for range most {
+		for range mostControls {
 			_, err := d.session.Next(t.Context())
 			require.NoError(t, err)
 		}

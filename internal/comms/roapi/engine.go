@@ -311,8 +311,9 @@ func (l *loop) fallSilent() {
 	}
 }
 
-// tick runs every 20 ms while a device is active. Everything that the device sent
-// before now has been heard.
+// tick runs every 20 ms while a device is active. The messages that waited in inbound
+// at the time now have been heard. There were at most inboundDepth of them: whatever
+// else a fast device has sent by then is held back in Deliver, or still on its way.
 func (l *loop) tick(now time.Time) {
 	if !l.active {
 		return // the session ended between the tick and follow
