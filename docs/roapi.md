@@ -160,6 +160,9 @@ The node drops a frame of any other length. The session stays open, unless the
 whole message is larger than 16 KiB. Send frames as your radio delivers them, one
 every 20 ms.
 
+The node's microphone gain is not applied to your audio: your device sets its own
+level.
+
 `format` has only this value in this version. A `hello` with an unspecified or
 unknown format is refused with `InvalidArgument`.
 
@@ -220,7 +223,8 @@ If your connection is slow, the node keeps at most 10 audio frames (200 ms) for
 you and drops the oldest, so `sequence` may skip. All other messages are never
 dropped. If more than 64 of them would have to wait, or the node could not pass
 you a message for 15 s, it takes it that you have stopped reading and ends the
-session.
+session. While nobody talks, that can take far longer than 15 s from the moment
+you stop, because heartbeats still fit into the connection's buffers.
 
 ## Refused and ended sessions
 
