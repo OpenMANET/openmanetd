@@ -94,6 +94,41 @@ describe('RoapiStatus', () => {
     expect(container.querySelector('[aria-live="polite"]').textContent).toBe('uvpro-gateway 0.13.0');
   });
 
+  const setVisibility = (state) => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state);
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  };
+
+  it('does not ask while the tab is hidden, and asks at once when it is shown', async () => {
+    fetchRoapiStatus.mockResolvedValue(device());
+    render(<RoapiStatus />);
+    await advance(0);
+
+    setVisibility('hidden');
+    await advance(20000);
+    expect(fetchRoapiStatus).toHaveBeenCalledTimes(1);
+
+    setVisibility('visible');
+    expect(fetchRoapiStatus).toHaveBeenCalledTimes(2);
+  });
+
+  // Hiding and showing the tab asks again while a request may still be under way.
+  it('takes only the answer to the latest request', async () => {
+    const answers = [];
+    fetchRoapiStatus.mockImplementation(() => new Promise((r) => { answers.push(r); }));
+    render(<RoapiStatus />);
+    setVisibility('hidden');
+    setVisibility('visible');
+    expect(answers).toHaveLength(2);
+
+    answers[1](device({ name: 'new', version: '' }));
+    await advance(0);
+    answers[0](null);
+    await advance(0);
+
+    expect(value()).toBe('new, connected 2 h 14 min');
+  });
+
   it('stops asking once it is gone', async () => {
     fetchRoapiStatus.mockResolvedValue(device());
     const { unmount } = render(<RoapiStatus />);

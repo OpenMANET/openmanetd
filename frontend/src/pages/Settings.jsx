@@ -74,7 +74,20 @@ const ROAPI_SOURCES = ['openvlm', 'nanoptt', 'none'];
 // reported unavailable means Bluetooth PTT is on, which no pick changes.
 function roapiSelectable(picked, saved) {
   if (!ROAPI_SOURCES.includes(picked)) return false;
-  return !ROAPI_SOURCES.includes(saved?.control_source) || saved.roapi_available === true;
+  // Undefined availability means the node could not be asked: go by the pick.
+  return !ROAPI_SOURCES.includes(saved?.control_source) || saved.roapi_available !== false;
+}
+
+// What an update request leaves on the node, as far as it says, as form fields.
+// before is the node's answer from just before the request. Availability depends
+// on the source and on Bluetooth PTT, so it carries over only with the source.
+function sentComms(req, before) {
+  return {
+    comms_enabled: req.enableComms,
+    control_source: controlSourceToString(req.controlSource),
+    roapi_enabled: req.roapiEnabled ?? before.roapiEnabled,
+    roapi_available: req.controlSource === before.controlSource ? before.roapiAvailable : undefined,
+  };
 }
 
 // Simple YAML formatter for preview display (no external library needed).
@@ -129,6 +142,10 @@ export default function SettingsPage() {
   const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(null);
+  const [warning, setWarning] = useState(null);
+  // A failed update may have been saved by the node without comms starting, so
+  // it must be possible to send it again even when the form matches the node.
+  const [retry, setRetry] = useState(false);
 
   // Passphrase panel state.
   const [currentPw, setCurrentPw] = useState('');
@@ -206,7 +223,7 @@ export default function SettingsPage() {
     return formatYaml(merged, 0);
   }, [fullConfig, config]);
 
-  const clearMessages = () => { setError(null); setSuccess(null); };
+  const clearMessages = () => { setError(null); setSuccess(null); setWarning(null); };
 
   const handleSaveHostname = async () => {
     clearMessages();
@@ -236,11 +253,19 @@ export default function SettingsPage() {
       const debugChanged = config.debug !== originalConfig?.debug;
       const roapiChanged = config.roapi_enabled !== originalConfig?.roapi_enabled;
       let next = { ...config };
+      let unread = false;
+
+      // Takes the node's values into the form, except where the user edited it
+      // while this save was running, or keepMine says to keep the choice.
+      const takeIntoForm = (node, keepMine = () => false) => setConfig((c) => ({
+        ...c,
+        ...Object.fromEntries(Object.entries(node).filter(([k]) => c[k] === config[k] && !keepMine(k))),
+      }));
 
       // Live-apply enable, control source and ROAPI via the comms RPC. The
       // handler persists to YAML and bounces only the comms subsystem — no
       // daemon restart needed.
-      if (enableChanged || sourceChanged || roapiChanged) {
+      if (retry || enableChanged || sourceChanged || roapiChanged) {
         // The RPC always writes enable and control source. Read them first, so
         // that one the user did not change goes back as the node has it now,
         // not as it was when this page loaded.
@@ -255,27 +280,32 @@ export default function SettingsPage() {
         try {
           await commsClient.updateCommsConfig(req);
         } catch (e) {
-          // The node may have kept the settings and failed to start comms.
-          // Show what it holds for ROAPI, so that it can be switched back.
-          const kept = await readSavedComms();
-          if (kept) {
-            setOriginalConfig((o) => ({
-              ...o, roapi_enabled: kept.roapi_enabled, roapi_available: kept.roapi_available,
-            }));
-          }
+          // The node saves before it starts comms, so it may hold the request.
+          const held = await readSavedComms();
+          const node = held ?? sentComms(req, now);
+          takeIntoForm(node, (k) => config[k] !== originalConfig?.[k]);
+          // Without an answer, what was sent counts as unknown: it equals
+          // nothing, so the form is sent again, whichever way it was changed.
+          setOriginalConfig((o) => ({
+            ...o,
+            ...(held ?? {
+              comms_enabled: undefined,
+              control_source: undefined,
+              roapi_available: undefined,
+              ...(roapiChanged && { roapi_enabled: undefined }),
+            }),
+          }));
+          setRetry(true);
           throw e;
         }
+        setRetry(false);
 
         // Only the node knows whether ROAPI is available with what it saved.
-        // Without an answer the switch is hidden rather than guessed.
-        const kept = await readSavedComms();
-        next = { ...next, ...(kept ?? { roapi_enabled: undefined, roapi_available: undefined }) };
-        // Leave alone what the user changed while this was running.
-        // The keys of next, because a form filled from the YAML fallback has no
-        // ROAPI fields yet.
-        setConfig((c) => Object.fromEntries(
-          Object.keys(next).map((k) => [k, c[k] === config[k] ? next[k] : c[k]]),
-        ));
+        const held = await readSavedComms();
+        unread = held === null;
+        const node = held ?? sentComms(req, now);
+        next = { ...next, ...node };
+        takeIntoForm(node);
         // These are saved even if the debug write below fails.
         setOriginalConfig((o) => ({ ...next, debug: o.debug }));
       }
@@ -296,7 +326,12 @@ export default function SettingsPage() {
       }
 
       setOriginalConfig(next);
-      setSuccess('Configuration saved.');
+      if (unread) {
+        setWarning('Configuration saved, but the settings could not be read back. '
+          + 'Reload the page to see what the node holds.');
+      } else {
+        setSuccess('Configuration saved.');
+      }
     } catch (e) {
       setError('Failed to save config: ' + e.message);
     } finally {
@@ -398,6 +433,7 @@ export default function SettingsPage() {
 
       {error && <div className="settings-banner crit">{error}</div>}
       {success && <div className="settings-banner ok">{success}</div>}
+      {warning && <div className="settings-banner warn" role="status">{warning}</div>}
 
       <div className="lat-body settings-grid">
 
@@ -567,7 +603,7 @@ export default function SettingsPage() {
             <button
               className="lat-btn primary"
               onClick={handleSaveConfig}
-              disabled={saving || !configChanged}
+              disabled={saving || !(configChanged || retry)}
               type="button"
             >
               {saving ? 'Saving...' : 'Save Configuration'}

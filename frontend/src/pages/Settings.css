@@ -47,6 +47,7 @@
 }
 .settings-banner.ok { border-left-color: var(--ok); color: var(--ok); }
 .settings-banner.crit { border-left-color: var(--crit); color: var(--crit); }
+.settings-banner.warn { border-left-color: var(--warn); color: var(--warn); }
 
 .settings-grid {
   grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));

@@ -6,7 +6,7 @@
 // is in the live region: the running time changes by itself, and a screen
 // reader must not read it out every time. Nothing here takes the focus.
 
-import { useState, useCallback } from 'react';
+import { useState, useRef, useCallback } from 'react';
 import { fetchRoapiStatus } from '../services/roapiApi.js';
 import { useVisibleInterval } from '../hooks/useVisibleInterval.js';
 
@@ -31,8 +31,14 @@ function describeDevice(status) {
 export default function RoapiStatus() {
   const [status, setStatus] = useState(undefined);
 
+  const latestRef = useRef(0); // number of the newest request
+
+  // Showing the tab again asks at once, while an older request may still be
+  // under way, so only the newest request's answer counts.
   const poll = useCallback(async () => {
-    setStatus(await fetchRoapiStatus());
+    const seq = ++latestRef.current;
+    const next = await fetchRoapiStatus();
+    if (seq === latestRef.current) setStatus(next);
   }, []);
 
   useVisibleInterval(poll, POLL_MS);

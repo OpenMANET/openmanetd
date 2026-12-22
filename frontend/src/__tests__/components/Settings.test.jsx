@@ -622,7 +622,8 @@ describe('TestSettingsRoapiSwitch', () => {
     fireEvent.click(roapiSwitch());
     fireEvent.click(screen.getByText('Save Configuration'));
     await screen.findByText(/Failed to save config/);
-    await waitFor(() => expect(screen.getByText('Save Configuration')).toBeDisabled());
+    await waitFor(() => expect(screen.queryByText('Unsaved changes')).toBeNull());
+    expect(screen.getByText('Save Configuration')).toBeEnabled();
     expect(roapiSwitch()).toHaveAttribute('aria-checked', 'true');
 
     fireEvent.click(roapiSwitch());
@@ -748,20 +749,6 @@ describe('TestSettingsRoapiAvailability', () => {
     await waitFor(() => expect(statusLine()).toBeTruthy());
     expect(screen.getByText('Save Configuration')).toBeDisabled();
   });
-
-  it('hides the switch when the settings cannot be read after a save', async () => {
-    await renderSaved();
-    mockUpdateCommsConfig.mockImplementationOnce(() => {
-      mockGetCommsConfig.mockRejectedValue(new Error('gone'));
-      return Promise.resolve({});
-    });
-    fireEvent.click(roapiSwitch());
-
-    await save();
-
-    await waitFor(() => expect(screen.queryByRole('switch', { name: 'Radio over API' })).toBeNull());
-    expect(screen.getByText('Save Configuration')).toBeDisabled();
-  });
 });
 
 describe('TestSettingsRoapiStatusLine', () => {
@@ -821,5 +808,257 @@ describe('TestSettingsRoapiYaml', () => {
     fireEvent.click(roapiSwitch());
 
     expect(container.querySelector('pre').textContent).toContain('  roapi:\n    enable: true\n');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Saves that fail, cannot be read back, or are still running
+// ---------------------------------------------------------------------------
+
+const READ_BACK = 'Configuration saved, but the settings could not be read back. '
+  + 'Reload the page to see what the node holds.';
+
+// The hostname button says Saving... too, so go by the row.
+const saveButton = () => document.querySelector('.settings-save-row button');
+const debugToggle = () => screen.getByText('Debug Mode').parentElement.querySelector('button');
+const commsToggle = () => screen.getByText('Comms Radio').parentElement.querySelector('button');
+const sent = () => mockUpdateCommsConfig.mock.calls.at(-1)[0];
+
+/** The update fails; afterwards the node answers reads with `held`, or not at all. */
+function failUpdate(held) {
+  mockUpdateCommsConfig.mockImplementationOnce(() => {
+    if (held) mockGetCommsConfig.mockResolvedValue(saved(held));
+    else mockGetCommsConfig.mockRejectedValue(new Error('gone'));
+    return Promise.reject(new Error('failed to enable comms'));
+  });
+}
+
+async function saveAndFail() {
+  fireEvent.click(saveButton());
+  await screen.findByText(/Failed to save config/);
+  await waitFor(() => expect(saveButton()).toHaveTextContent('Save Configuration'));
+}
+
+/** Saves after a failure; the node answers again. Returns what was sent. */
+async function saveAgain(held) {
+  const before = mockUpdateCommsConfig.mock.calls.length;
+  if (held) mockGetCommsConfig.mockResolvedValue(saved(held));
+  expect(saveButton()).toBeEnabled();
+  await save();
+  expect(mockUpdateCommsConfig).toHaveBeenCalledTimes(before + 1);
+  return sent();
+}
+
+const WEB_KEPT = { controlSource: ControlSource.WEB, roapiAvailable: false };
+
+describe('TestSettingsFailedSave', () => {
+  async function failOnWeb(held) {
+    const view = await renderSaved();
+    pickSource('web');
+    failUpdate(held);
+    await saveAndFail();
+    return view;
+  }
+
+  it('keeps a choice the node holds visible and lets it be saved again', async () => {
+    await failOnWeb(WEB_KEPT);
+
+    expect(sourceList()).toHaveTextContent('Web UI');
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
+    expect(await saveAgain()).toEqual({ enableComms: true, controlSource: ControlSource.WEB });
+    await waitFor(() => expect(saveButton()).toBeDisabled());
+  });
+
+  it('judges the next pick by the source the node holds', async () => {
+    await failOnWeb(WEB_KEPT);
+
+    pickSource('nanoptt');
+
+    expect(roapiSwitch()).toBeEnabled();
+  });
+
+  it('can go back to the old source after the node kept the new one', async () => {
+    await failOnWeb(WEB_KEPT);
+
+    pickSource('openvlm');
+
+    expect(screen.getByText('Unsaved changes')).toBeTruthy();
+    expect(await saveAgain()).toEqual({ enableComms: true, controlSource: ControlSource.OPENVLM });
+  });
+
+  it('keeps a choice the node did not take as unsaved', async () => {
+    await failOnWeb({});
+
+    expect(sourceList()).toHaveTextContent('Web UI');
+    expect(screen.getByText('Unsaved changes')).toBeTruthy();
+    expect(await saveAgain()).toEqual({ enableComms: true, controlSource: ControlSource.WEB });
+  });
+
+  it('keeps the choice and lets it be saved when nothing can be read back', async () => {
+    await failOnWeb(null);
+
+    expect(sourceList()).toHaveTextContent('Web UI');
+    expect(screen.getByText('Unsaved changes')).toBeTruthy();
+    expect(await saveAgain(WEB_KEPT)).toEqual({ enableComms: true, controlSource: ControlSource.WEB });
+  });
+
+  // The node may hold either source, so the form is what has to be sent.
+  it('can go back to the old source when nothing can be read back', async () => {
+    await failOnWeb(null);
+
+    pickSource('openvlm');
+
+    expect(await saveAgain(WEB_KEPT)).toEqual({ enableComms: true, controlSource: ControlSource.OPENVLM });
+  });
+
+  it.each([
+    ['read back', { controlSource: ControlSource.WEB, commsEnabled: false }],
+    ['not read back', null],
+  ])('shows the node\'s newer value for an untouched setting, %s', async (_, held) => {
+    await renderSaved();
+    // Comms was switched off elsewhere after this page loaded.
+    mockGetCommsConfig.mockResolvedValue(saved({ commsEnabled: false }));
+    pickSource('web');
+    failUpdate(held);
+    await saveAndFail();
+
+    expect(commsToggle()).toHaveTextContent('Disabled');
+    expect(await saveAgain(held ? undefined : WEB_KEPT))
+      .toEqual({ enableComms: false, controlSource: ControlSource.WEB });
+  });
+
+  it('keeps an edit made while the failing save was running', async () => {
+    await renderSaved();
+    let reject;
+    mockUpdateCommsConfig.mockImplementationOnce(() => new Promise((_, r) => { reject = r; }));
+    fireEvent.click(roapiSwitch());
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(reject).toBeDefined());
+
+    pickSource('nanoptt');
+    reject(new Error('failed to enable comms'));
+    await screen.findByText(/Failed to save config/);
+
+    expect(sourceList()).toHaveTextContent('nanoPTT');
+    expect(screen.getByText('Unsaved changes')).toBeTruthy();
+  });
+});
+
+describe('TestSettingsReadBackFailure', () => {
+  /** The update succeeds and every read after it fails. */
+  async function saveUnread() {
+    mockUpdateCommsConfig.mockImplementationOnce(() => {
+      mockGetCommsConfig.mockRejectedValue(new Error('gone'));
+      return Promise.resolve({});
+    });
+    fireEvent.click(saveButton());
+    await screen.findByText(READ_BACK);
+  }
+
+  it('says so and keeps what was sent', async () => {
+    await renderSaved();
+    mockGetCommsConfig.mockResolvedValue(saved({ commsEnabled: false }));
+    fireEvent.click(roapiSwitch());
+
+    await saveUnread();
+
+    expect(screen.queryByText('Configuration saved.')).toBeNull();
+    expect(commsToggle()).toHaveTextContent('Disabled');
+    expect(roapiSwitch()).toHaveAttribute('aria-checked', 'true');
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it('keeps the node\'s value of the switch when it was not sent', async () => {
+    const { container } = await renderSaved();
+    mockGetCommsConfig.mockResolvedValue(saved({ roapiEnabled: true }));
+    clickCommsToggle(container);
+
+    await saveUnread();
+
+    expect(roapiSwitch()).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('goes by the picked source when availability is unknown', async () => {
+    await renderSaved({ controlSource: ControlSource.ROIP, roapiAvailable: false, roapiEnabled: true });
+    pickSource('openvlm');
+
+    await saveUnread();
+
+    expect(roapiSwitch()).toBeEnabled();
+    expect(statusLine()).toBeNull();
+  });
+
+  it('keeps the known availability when the source did not change', async () => {
+    const { container } = await renderSaved({ roapiAvailable: false });
+    clickCommsToggle(container);
+
+    await saveUnread();
+
+    expect(roapiSwitch()).toBeDisabled();
+  });
+
+  it('drops the warning at the next save', async () => {
+    const { container } = await renderSaved();
+    clickCommsToggle(container);
+    await saveUnread();
+    mockGetCommsConfig.mockResolvedValue(saved({ commsEnabled: false }));
+
+    clickCommsToggle(container);
+    await save();
+
+    expect(screen.queryByText(READ_BACK)).toBeNull();
+  });
+});
+
+describe('TestSettingsSaveRunning', () => {
+  async function startSave() {
+    await renderSaved();
+    let resolve;
+    mockUpdateCommsConfig.mockImplementationOnce(() => new Promise((r) => { resolve = r; }));
+    fireEvent.click(roapiSwitch());
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(resolve).toBeDefined());
+    return () => resolve({});
+  }
+
+  it('blocks the save button until the save is over', async () => {
+    const finish = await startSave();
+
+    expect(saveButton()).toBeDisabled();
+
+    mockGetCommsConfig.mockResolvedValue(saved({ roapiEnabled: true }));
+    finish();
+    await screen.findByText('Configuration saved.');
+  });
+
+  it('keeps an edit made while the save was running', async () => {
+    const finish = await startSave();
+
+    pickSource('nanoptt');
+    fireEvent.click(debugToggle());
+    mockGetCommsConfig.mockResolvedValue(saved({ roapiEnabled: true }));
+    finish();
+    await screen.findByText('Configuration saved.');
+
+    expect(sourceList()).toHaveTextContent('nanoPTT');
+    expect(debugToggle()).toHaveTextContent('On');
+    expect(screen.getByText('Unsaved changes')).toBeTruthy();
+    expect(saveButton()).toBeEnabled();
+  });
+
+  it('leaves a failed debug write unsaved', async () => {
+    await renderSaved();
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ ok: false, status: 500 })));
+    mockUpdateCommsConfig.mockImplementationOnce(() => {
+      mockGetCommsConfig.mockResolvedValue(saved({ roapiEnabled: true }));
+      return Promise.resolve({});
+    });
+    fireEvent.click(roapiSwitch());
+    fireEvent.click(debugToggle());
+
+    await saveAndFail();
+
+    expect(screen.getByText('Unsaved changes')).toBeTruthy();
+    expect(saveButton()).toBeEnabled();
   });
 });
