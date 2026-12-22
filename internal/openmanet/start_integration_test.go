@@ -20,6 +20,7 @@ import (
 	_ "unsafe" // for go:linkname
 
 	"connectrpc.com/connect"
+	batmanadv "github.com/openmanet/openmanetd/internal/batman-adv"
 	"github.com/openmanet/openmanetd/internal/testutil/roapidevice"
 	"github.com/openmanet/openmanetd/internal/util/board"
 	"github.com/spf13/viper"
@@ -39,11 +40,16 @@ var boardInfo func() (*board.Board, error) //nolint:gochecknoglobals // belongs 
 
 // TestStart runs Start in a process of its own, because Start ends its process, and does
 // with it what a radio device and the init system do. The ports, the database and the token
-// are the test's own. Outside of its folder the daemon only empties /tmp/bat-hosts, which
-// batctl fills again.
+// are the test's own. Outside of its folder the daemon only empties /tmp/bat-hosts.
 func TestStart(t *testing.T) {
 	if path := os.Getenv(daemonConfig); path != "" {
 		runDaemon(t, path)
+	}
+
+	// The names of the mesh nodes would be gone from a machine that uses them. An empty file
+	// is what an earlier run leaves behind.
+	if hosts, err := os.Stat(batmanadv.BatHostsFilePath); err == nil && hosts.Size() > 0 {
+		t.Skipf("this machine has names of mesh nodes in %s, which the daemon would empty", batmanadv.BatHostsFilePath)
 	}
 
 	const enough = 5 * time.Second // for each step; an open stream would hold up the stop for 10 s
@@ -91,6 +97,10 @@ func TestStart(t *testing.T) {
 // runDaemon does what the command does, on a board with comms. It does not return.
 func runDaemon(t *testing.T, path string) {
 	t.Helper()
+
+	// The compiler does not check a linkname. Without its counterpart, boardInfo is a
+	// variable of its own, and empty.
+	require.NotNil(t, boardInfo, "go:linkname of boardInfo leads nowhere: was newBoardConfigInfoFn in internal/util/board renamed?")
 
 	boardInfo = func() (*board.Board, error) {
 		return &board.Board{Model: board.Model{ID: board.BCM2711_MM6108_SPI}}, nil
