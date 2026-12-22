@@ -54,7 +54,7 @@ func inChild(t *testing.T) bool {
 	program, err := os.Executable()
 	require.NoError(t, err)
 
-	command := exec.CommandContext(t.Context(), program, "-test.run=^"+t.Name()+"$", "-test.v")
+	command := exec.CommandContext(t.Context(), program, "-test.run=^"+t.Name()+"$", "-test.v", "-test.timeout=30s")
 	command.Env = append(os.Environ(), childTest+"="+t.Name())
 
 	out, err := command.CombinedOutput()
