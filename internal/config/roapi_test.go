@@ -202,3 +202,48 @@ func TestBluetoothManaged(t *testing.T) {
 	assert.True(t, setupTestConfigFromYAML(t, "comms:\n  enable: true\n").GetBluetoothManaged())
 	assert.False(t, setupTestConfigFromYAML(t, "bluetooth:\n  managed: false\n").GetBluetoothManaged())
 }
+
+// Every save refuses every section on its way that is no mapping.
+func TestPersist_SectionIsNoMapping(t *testing.T) {
+	on := true
+	volume := 50
+	after := 30 * time.Second
+
+	blos := func(c *Config) error { return c.PersistBLOSConfig(true) }
+	comms := func(c *Config) error { return c.PersistCommsConfig(true, "openvlm", &on) }
+	talkgroup := func(c *Config) error { return c.PersistCommsRoapiTalkgroup(3) }
+	audio := func(c *Config) error { return c.PersistCommsAudio(&volume, &volume, &on) }
+	alerts := func(c *Config) error { return c.PersistCommsLinkAlerts(&on, &on, &after) }
+	setup := func(c *Config) error { return c.PersistSetupAndAuth(true, true) }
+	gnss := func(c *Config) error { return c.PersistGNSSConfig(true, true, true, "uid", "internal") }
+
+	tests := []struct {
+		name, yaml, key string
+		save            func(*Config) error
+	}{
+		{"blos", "blos: 5\n", "blos", blos},
+		{"comms of the comms settings", "comms: 5\n", "comms", comms},
+		{"comms of the talk group", "comms: 5\n", "comms", talkgroup},
+		{"comms.roapi of the comms settings", "comms:\n  roapi: 5\n", "roapi", comms},
+		{"comms.roapi of the talk group", "comms:\n  roapi: 5\n", "roapi", talkgroup},
+		{"comms of the audio settings", "comms: 5\n", "comms", audio},
+		{"comms.audio", "comms:\n  audio: 5\n", "audio", audio},
+		{"comms of the link alerts", "comms: 5\n", "comms", alerts},
+		{"comms.linkAlerts", "comms:\n  linkAlerts: 5\n", "linkAlerts", alerts},
+		{"setup", "setup: 5\n", "setup", setup},
+		{"auth", "auth: 5\n", "auth", setup},
+		{"gnss", "gnss: 5\n", "gnss", gnss},
+		{"gnss.sendAsExternalGNSSSource", "gnss:\n  sendAsExternalGNSSSource: 5\n", "sendAsExternalGNSSSource", gnss},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := setupTestConfigFromYAML(t, tt.yaml)
+
+			require.ErrorContains(t, tt.save(c), `config key "`+tt.key+`" is not a mapping`)
+
+			data, err := os.ReadFile(c.GetConfigFilePath())
+			require.NoError(t, err)
+			assert.Equal(t, tt.yaml, string(data))
+		})
+	}
+}
