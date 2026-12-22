@@ -1319,6 +1319,44 @@ describe('TestSettingsMessages', () => {
     expectOnlyIn('Service Control', text);
   });
 
+  const never = () => new Promise(() => {});
+
+  it.each([
+    ['another configuration save', 'OpenMANETd Configuration', async () => {
+      fireEvent.click(roapiSwitch());
+      await save();
+    }, () => {
+      mockUpdateCommsConfig.mockImplementationOnce(never);
+      fireEvent.click(roapiSwitch());
+      fireEvent.click(saveButton());
+    }],
+    ['another hostname save', 'Hostname', async () => {
+      await saveHostname();
+      await screen.findByText('Hostname saved.');
+    }, () => {
+      vi.stubGlobal('fetch', vi.fn(never));
+      fireEvent.change(screen.getByDisplayValue('new-host'), { target: { value: 'third-host' } });
+      fireEvent.click(within(panel('Hostname')).getByRole('button', { name: 'Save' }));
+    }],
+    // The restart button stays off for a while after a click, so another form's
+    // message is the one in view.
+    ['a restart', 'Hostname', async () => {
+      await saveHostname();
+      await screen.findByText('Hostname saved.');
+    }, () => {
+      mockExecuteQuickAction.mockImplementationOnce(never);
+      fireEvent.click(screen.getByText('Restart openmanetd'));
+    }],
+  ])('drops the message while %s runs', async (_, title, first, second) => {
+    await renderSaved();
+    await first();
+    expect(region(title)).not.toBeEmptyDOMElement();
+
+    second();
+
+    await waitFor(() => expect(region(title)).toBeEmptyDOMElement());
+  });
+
   it('keeps one message at a time across the forms', async () => {
     await renderSaved();
     await saveHostname();
