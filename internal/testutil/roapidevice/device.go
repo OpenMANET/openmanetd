@@ -20,9 +20,6 @@ import (
 	"github.com/openmanet/openmanetd/internal/api/openmanet/roapi/v1/roapiv1connect"
 )
 
-// ToneHz is the pitch of the tone that the radio hears.
-const ToneHz = 440
-
 // The numbers of docs/roapi.md.
 const (
 	sampleRate     = 48_000
@@ -253,13 +250,23 @@ func (d *Device) Kill() { d.line.close() }
 // not told.
 func (d *Device) CutPower() { d.line.dead.Store(true) }
 
+// Pitch is the pitch in Hz of a frame of the tone that the radio hears, by its number since
+// the tone began. It changes with every frame, so that a listener can tell a frame that is
+// lost, repeated or out of place. Every eleventh frame has the same one.
+func Pitch(number int) int {
+	const lowest, step, pitches = 1200, 200, 11
+
+	return lowest + step*(number*7%pitches)
+}
+
 // Tone returns one frame of the tone, by its number since the tone began.
 func Tone(number int) []int16 {
 	const level = 8000
 
 	pcm := make([]int16, frameSamples)
 	for i := range pcm {
-		pcm[i] = int16(level * math.Sin(2*math.Pi*ToneHz*float64(number*frameSamples+i)/sampleRate))
+		// Every pitch is a multiple of 50 Hz, so a frame holds whole cycles.
+		pcm[i] = int16(level * math.Sin(2*math.Pi*float64(Pitch(number)*i)/sampleRate))
 	}
 
 	return pcm

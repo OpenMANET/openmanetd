@@ -52,6 +52,16 @@ const (
 	talkFrames = 50
 	// minHeard is how many frames of a talk have to arrive.
 	minHeard = 48
+	// maxTail is how many frames of sound may come with a talk beyond its own: the decoder of
+	// a mesh talk conceals what it takes for lost when the packets stop.
+	maxTail = 2
+	// maxDelay is how long after its end all of a talk has to be heard.
+	maxDelay = 100 * time.Millisecond
+	// toneLevel is the level of the tone as it is made. The node turns the headset's microphone
+	// up by comms.micGain, 2 unless the config says otherwise, so the headset's voice is at
+	// twice that.
+	toneLevel    = 8000
+	headsetLevel = 2 * toneLevel
 	// soon is the limit for what has to end by itself.
 	soon = 2 * time.Second
 	// loud is the level from which on a frame is sound. The tone has 8000.
@@ -88,7 +98,7 @@ type node struct {
 	mesh    *fakeMesh
 	headset *fakeHeadset
 	token   *auth.TokenFile
-	network *bufconn.Listener // to the API port
+	network *bufconn.Listener // to the API port, for a node on fake time
 }
 
 // onNode runs fn on fake time, with a node that has the given config file.
@@ -96,42 +106,54 @@ func onNode(t *testing.T, settings string, fn func(t *testing.T, n *node)) {
 	t.Helper()
 
 	synctest.Test(t, func(t *testing.T) {
-		comms.UnsetALSACard(t)
-
-		dir := t.TempDir()
-		path := filepath.Join(dir, "config.yml")
-		require.NoError(t, os.WriteFile(path, []byte(settings), 0o600))
-
-		v := viper.New()
-		v.SetConfigFile(path)
-		require.NoError(t, v.ReadInConfig())
-
-		cfg := config.NewWithoutWatch(v)
-		n := &node{
-			manager: comms.NewCommsManager(cfg, zerolog.Nop(), nil),
-			mesh:    &fakeMesh{t: t},
-			headset: &fakeHeadset{t: t, presses: make(chan control.PTTEvent)},
-			token:   &auth.TokenFile{Path: filepath.Join(dir, "roapi.token")},
-			network: bufconn.Listen(1 << 16),
-		}
-
-		n.headset.plugIn()
-		n.manager.SetRoapiPrepare(n.token.Ensure)
-		n.manager.UseBench(comms.Bench{
-			Button: n.headset.newButton, FindCard: n.headset.findCard, OpenSound: n.headset.openSound, Connect: n.mesh.connect,
-		})
-
-		require.NoError(t, n.manager.Enable())
-		t.Cleanup(n.manager.Disable)
-		n.serve(t, cfg)
+		n, cfg := newNode(t, settings)
+		n.network = bufconn.Listen(1 << 16)
+		n.serve(t, cfg, n.network)
 		pass(10 * frameTime) // the headset is ready then
 
 		fn(t, n)
 	})
 }
 
+// newNode starts comms from a file with the given settings. Nothing serves the node's API yet.
+func newNode(t *testing.T, settings string) (*node, *config.Config) {
+	t.Helper()
+
+	comms.UnsetALSACard(t)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yml")
+	require.NoError(t, os.WriteFile(path, []byte(settings), 0o600))
+
+	v := viper.New()
+	v.SetConfigFile(path)
+	require.NoError(t, v.ReadInConfig())
+
+	cfg := config.NewWithoutWatch(v)
+	n := &node{
+		manager: comms.NewCommsManager(cfg, zerolog.Nop(), nil),
+		mesh:    &fakeMesh{t: t},
+		headset: &fakeHeadset{t: t, presses: make(chan control.PTTEvent)},
+		token:   &auth.TokenFile{Path: filepath.Join(dir, "roapi.token")},
+	}
+
+	n.headset.plugIn()
+	n.manager.SetRoapiPrepare(n.token.Ensure)
+	n.manager.UseBench(n.bench(n.headset.openSound))
+
+	require.NoError(t, n.manager.Enable())
+	t.Cleanup(n.manager.Disable)
+
+	return n, cfg
+}
+
+// bench is the node's hardware, with the sound card opened by open.
+func (n *node) bench(open func(in *audio.Init, slots []audio.PortSlot) (*audio.BroadcastEncoder, func(), error)) comms.Bench {
+	return comms.Bench{Button: n.headset.newButton, FindCard: n.headset.findCard, OpenSound: open, Connect: n.mesh.connect}
+}
+
 // serve runs the API server, which requires a login, as on a new node.
-func (n *node) serve(t *testing.T, cfg *config.Config) {
+func (n *node) serve(t *testing.T, cfg *config.Config, listener net.Listener) {
 	t.Helper()
 
 	api := server.NewAPIServer(server.APIServer{
@@ -148,7 +170,7 @@ func (n *node) serve(t *testing.T, cfg *config.Config) {
 	go func() {
 		defer close(served)
 
-		assert.ErrorIs(t, api.ApiServer.Serve(n.network), http.ErrServerClosed)
+		assert.ErrorIs(t, api.ApiServer.Serve(listener), http.ErrServerClosed)
 	}()
 
 	t.Cleanup(func() {
@@ -197,27 +219,124 @@ func within(t *testing.T, limit time.Duration, condition func() bool, what strin
 
 // ─── What was heard ──────────────────────────────────────────────────────────
 
-// assertHeard fails unless pcm begins, after any silence, with a talk of the tone that
-// roapidevice.Tone makes.
-func assertHeard(t *testing.T, who string, pcm []int16) {
+// listener is someone who hears a talk.
+type listener struct {
+	who   string
+	level int            // at which it hears the talk
+	heard func() []int16 // everything so far
+}
+
+// assertAllHeard is for the moment in which a talker stops. It fails unless every listener
+// has the whole talk maxDelay later, and gets little more after that.
+func assertAllHeard(t *testing.T, listeners ...listener) {
 	t.Helper()
 
+	pass(maxDelay)
+
+	inTime := make([][]int16, len(listeners))
+	for i, l := range listeners {
+		inTime[i] = l.heard()
+	}
+
+	pass(soon)
+
+	for i, l := range listeners {
+		assertHeard(t, l.who, l.level, inTime[i])
+		assert.LessOrEqual(t, len(sounds(l.heard())), talkFrames+maxTail, "%s heard more than the talk", l.who)
+	}
+}
+
+// assertHeard fails unless pcm begins, after any silence, with a talk of the tone that
+// roapidevice.Tone makes: nearly every frame of it, in its order, at about the level that
+// the listener gets it at.
+func assertHeard(t *testing.T, who string, level int, pcm []int16) {
+	t.Helper()
+
+	good, heard := toneInOrder(pcm)
+	assert.GreaterOrEqual(t, good, minHeard, "%s heard %d frames of the talk in order: %v", who, good, sounds(pcm))
+	// Opus changes the level of single frames of such a tone a good deal, the average little.
+	assert.InDelta(t, level, heard, 0.3*float64(level), "the level of what %s heard", who)
+}
+
+// toneInOrder returns how many frames of the tone pcm holds in their order, and the average
+// level of the frames with sound among those that it looked at. A codec delays sound by a
+// part of a frame, so it takes the best of the beginnings around the first sound.
+func toneInOrder(pcm []int16) (frames int, level float64) {
 	begin := 0
 	for begin < len(pcm) && max(pcm[begin], -pcm[begin]) < loud {
 		begin++
 	}
 
-	heard := pitches(pcm[begin:])
-	heard = heard[:min(len(heard), talkFrames)]
-	good := 0
+	for from := max(0, begin-audiopool.FrameSize); from <= min(begin+audiopool.FrameSize/2, len(pcm)); from += 48 {
+		heard := pitches(pcm[from:])
+		heard = heard[:min(len(heard), talkFrames+maxTail)]
+
+		good := inOrder(heard)
+		if good <= frames {
+			continue
+		}
+
+		sum, sounding := 0.0, 0
+
+		for i, hz := range heard {
+			if hz != 0 {
+				sum += amplitude(pcm[from+i*audiopool.FrameSize:][:audiopool.FrameSize])
+				sounding++
+			}
+		}
+
+		frames, level = good, sum/float64(sounding)
+	}
+
+	return frames, level
+}
+
+// inOrder is the length of the longest run of frames of the tone, each later than the one
+// before it, that is among the heard pitches. Frames that are lost or added may lie between.
+func inOrder(heard []int) int {
+	// longest[n] is the length for the first n frames of the tone and the pitches so far.
+	var longest [talkFrames + 1]int
 
 	for _, hz := range heard {
-		if isPitch(hz, roapidevice.ToneHz) {
-			good++
+		before := 0 // longest[n-1] without this pitch
+
+		for n := 1; n <= talkFrames; n++ {
+			without := longest[n]
+			if isPitch(hz, roapidevice.Pitch(n-1)) {
+				longest[n] = before + 1
+			}
+
+			longest[n] = max(longest[n], without, longest[n-1])
+			before = without
 		}
 	}
 
-	assert.GreaterOrEqual(t, good, minHeard, "%s heard %v", who, heard)
+	return longest[talkFrames]
+}
+
+// amplitude is the level of a frame as that of a tone with the same power.
+func amplitude(frame []int16) float64 {
+	squares := 0.0
+	for _, sample := range frame {
+		squares += float64(sample) * float64(sample)
+	}
+
+	return math.Sqrt(2 * squares / float64(len(frame)))
+}
+
+// onMesh is what the others have heard in a talk group.
+func (n *node) onMesh(group, level int) listener {
+	return listener{"the mesh", level, func() []int16 { return n.mesh.heard(group) }}
+}
+
+// onRadio is what the device's radio has transmitted.
+func onRadio(d *roapidevice.Device, level int) listener {
+	return listener{"the radio", level, d.Received}
+}
+
+// atHeadset is what the headset has played after its first skip samples.
+func (n *node) atHeadset(skip int) listener {
+	return listener{"the headset", toneLevel, func() []int16 { return n.headset.heard()[skip:] }}
 }
 
 // assertOnlyTones fails unless the speaker played the start tone, the stop tone and nothing
@@ -302,8 +421,9 @@ func power(frame []int16, hz int) float64 {
 type fakeMesh struct {
 	t *testing.T
 
-	mu     sync.Mutex // protects groups
-	groups []*meshGroup
+	mu       sync.Mutex // protects groups and sequence
+	groups   []*meshGroup
+	sequence uint16 // of the other node's next packet
 }
 
 // meshGroup is one talk group. It is the socket that the node sends to.
@@ -314,9 +434,19 @@ type meshGroup struct {
 	sent [][]byte   // the packets from the node
 }
 
+// The node's address on the mesh, and how much later than at once its own packets can come
+// back to it: longer than a talk of the tests.
+const (
+	nodeAddress = "192.0.2.2"
+	lateBy      = 1500 * time.Millisecond
+)
+
 // connect puts the mesh in the place of the node's sockets.
 func (m *fakeMesh) connect(rt *comms.CommsRuntime) {
 	var groups []*meshGroup
+
+	address := nodeAddress
+	rt.LocalIP.Store(&address)
 
 	for _, port := range rt.Ports {
 		reader, deliver := comms.NewMeshReader()
@@ -337,7 +467,9 @@ func (m *fakeMesh) connect(rt *comms.CommsRuntime) {
 	m.groups = groups
 }
 
-// Write takes a packet from the node. A node also gets back what it sends itself.
+// Write takes a packet from the node. A node also gets back what it sends itself: at once,
+// and once more too late for the talk that it belongs to, from its address on the mesh and
+// from the loopback address.
 func (g *meshGroup) Write(packet []byte) (int, error) {
 	packet = append([]byte(nil), packet...)
 
@@ -345,7 +477,12 @@ func (g *meshGroup) Write(packet []byte) (int, error) {
 	g.sent = append(g.sent, packet)
 	g.mu.Unlock()
 
-	g.deliver(netip.MustParseAddrPort("127.0.0.1:5004"), packet)
+	own := netip.MustParseAddrPort(nodeAddress + ":5004")
+	g.deliver(own, packet)
+	time.AfterFunc(lateBy, func() {
+		g.deliver(own, packet)
+		g.deliver(netip.MustParseAddrPort("127.0.0.1:5004"), packet)
+	})
 
 	return len(packet), nil
 }
@@ -390,6 +527,24 @@ func (m *fakeMesh) heard(group int) []int16 {
 	return pcm
 }
 
+// connected reports whether comms has taken the mesh for its sockets.
+func (m *fakeMesh) connected() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return len(m.groups) > 0
+}
+
+// number returns the sequence number of the other node's next packet.
+func (m *fakeMesh) number() uint16 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.sequence++
+
+	return 65_499 + m.sequence // wraps around in the first talk
+}
+
 // talk has the other node send that many frames of the tone. Then its packets stop.
 func (m *fakeMesh) talk(group, frames int) {
 	m.t.Helper()
@@ -406,7 +561,7 @@ func (m *fakeMesh) talk(group, frames int) {
 		require.NoError(m.t, err)
 
 		packet, err := (&pionrtp.Packet{
-			Header:  pionrtp.Header{Version: 2, SequenceNumber: uint16(65_500 + i), SSRC: 7}, // wraps around
+			Header:  pionrtp.Header{Version: 2, SequenceNumber: m.number(), SSRC: 7},
 			Payload: payload[:size],
 		}).Marshal()
 		require.NoError(m.t, err)
@@ -692,11 +847,8 @@ func TestRoapiE2E_DeviceTalk(t *testing.T) {
 	onNode(t, withHeadset, func(t *testing.T, n *node) {
 		d := n.connect(t)
 		require.NoError(t, d.SendTone(talkFrames))
-		pass(soon)
-
-		assertHeard(t, "the mesh", n.mesh.heard(1))
+		assertAllHeard(t, n.onMesh(1, toneLevel), n.atHeadset(0))
 		assert.Len(t, n.mesh.packets(1), talkFrames, "nothing is lost on the way to the mesh, and nothing added")
-		assertHeard(t, "the headset", n.headset.heard())
 	})
 }
 
@@ -704,10 +856,7 @@ func TestRoapiE2E_MeshTalk(t *testing.T) {
 	onNode(t, withHeadset, func(t *testing.T, n *node) {
 		d := n.connect(t)
 		n.mesh.talk(1, talkFrames)
-		pass(soon)
-
-		assertHeard(t, "the device", d.Received())
-		assertHeard(t, "the headset", n.headset.heard())
+		assertAllHeard(t, onRadio(d, toneLevel), n.atHeadset(0))
 	})
 }
 
@@ -715,10 +864,7 @@ func TestRoapiE2E_HeadsetTalk(t *testing.T) {
 	onNode(t, withHeadset, func(t *testing.T, n *node) {
 		d := n.connect(t)
 		n.headset.talk(talkFrames)
-		pass(soon)
-
-		assertHeard(t, "the mesh", n.mesh.heard(1))
-		assertHeard(t, "the device", d.Received())
+		assertAllHeard(t, n.onMesh(1, headsetLevel), onRadio(d, headsetLevel))
 		assertOnlyTones(t, n.headset.heard())
 
 		for _, hz := range sounds(d.Received()) {
@@ -734,8 +880,14 @@ func TestRoapiE2E_NobodyHearsThemselves(t *testing.T) {
 			require.NoError(t, d.SendTone(talkFrames))
 			pass(soon)
 
+			played := len(sounds(n.headset.heard()))
+
+			pass(soon)
+
 			require.NotEmpty(t, n.mesh.packets(1))
 			assert.Empty(t, d.Talks())
+			assert.LessOrEqual(t, played, talkFrames+maxTail, "the headset hears the device's talk once")
+			assert.Len(t, sounds(n.headset.heard()), played)
 		})
 	})
 
@@ -771,12 +923,10 @@ func TestRoapiE2E_NoHeadset(t *testing.T) {
 	onNode(t, withoutHeadset, func(t *testing.T, n *node) {
 		d := n.connect(t)
 		require.NoError(t, d.SendTone(talkFrames))
-		pass(soon)
-		assertHeard(t, "the mesh", n.mesh.heard(1))
+		assertAllHeard(t, n.onMesh(1, toneLevel))
 
 		n.mesh.talk(1, talkFrames)
-		pass(soon)
-		assertHeard(t, "the device", d.Received())
+		assertAllHeard(t, onRadio(d, toneLevel))
 
 		opened, missing := n.headset.counts()
 		assert.Zero(t, opened, "the node leaves the sound card alone")
@@ -818,11 +968,14 @@ func TestRoapiE2E_HeadsetPulledAndReplugged(t *testing.T) {
 		pass(5 * frameTime) // the wearer hears the headset come on
 		n.headset.talk(talkFrames)
 		assert.Less(t, time.Since(plugged), 15*time.Second+talkFrames*frameTime)
-		pass(soon)
-
+		assertAllHeard(t, onRadio(d, headsetLevel))
 		assertOnlyTones(t, n.headset.heard()[before:])
-		assertHeard(t, "the device", d.Received())
 		assert.GreaterOrEqual(t, len(n.mesh.packets(1))-sent, minHeard)
+
+		// And the wearer hears the mesh again.
+		before = len(n.headset.heard())
+		n.mesh.talk(1, talkFrames)
+		assertAllHeard(t, n.atHeadset(before))
 	})
 }
 
@@ -886,7 +1039,7 @@ func TestRoapiE2E_HelloSelectsTalkgroup(t *testing.T) {
 
 		require.NoError(t, d.SendTone(talkFrames))
 		assert.Empty(t, n.mesh.packets(1))
-		assertHeard(t, "talk group 2", n.mesh.heard(2))
+		assertAllHeard(t, n.onMesh(2, toneLevel))
 	})
 }
 
