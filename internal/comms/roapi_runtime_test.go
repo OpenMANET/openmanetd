@@ -424,9 +424,12 @@ func TestRoapi_NotAvailable(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				logs := &headsetLog{}
+				saver := &fakeSaver{}
 				h := newRoapiHeadset(t)
 				h.cfg.Log = zerolog.New(logs)
 				h.cfg.RoapiEnable = tt.enable
+				h.cfg.RoapiTalkgroup = 3
+				h.cfg.SaveRoapiTalkgroup = saver.save
 				h.cfg.ControlSource = controlSourceROIP
 				h.cfg.ROIPVOXThreshold = 0.1 // or the source looks for a HID device
 				h.cfg.Loopback = true
@@ -445,6 +448,12 @@ func TestRoapi_NotAvailable(t *testing.T) {
 				assert.NotNil(t, n.svc.Rt.audioCleanup)
 				assert.True(t, n.running())
 				assert.Equal(t, tt.want, aboutRoapi(logs.take(t)))
+				assert.Equal(t, 1, n.svc.ActiveTalkGroup(), "the saved talk group belongs to ROAPI")
+
+				require.NoError(t, n.svc.SelectTalkGroup(2, talkgroup.SourceRPC))
+				time.Sleep(time.Minute)
+				n.stop()
+				assert.Empty(t, saver.take())
 			})
 		})
 	}
