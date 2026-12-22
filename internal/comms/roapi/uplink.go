@@ -76,12 +76,11 @@ func (l *loop) openDeviceTalk() Reason {
 }
 
 // channelBusy reports whether someone is being heard whom the device's talk would
-// cut off. The headset is not among them: Claim fails while it transmits.
-//
-// A talk from the node to the device makes the channel busy too. Once the engine has
-// such talks, their check belongs here and nowhere else.
+// cut off: someone on the mesh, or whoever the node is sending to the device, until
+// that talk's TalkEnd. The headset's transmission to the mesh needs no check here,
+// because Claim fails while it lasts.
 func (l *loop) channelBusy() bool {
-	return l.engine.deps.MeshBusy()
+	return l.downlink.talking != nil || l.engine.deps.MeshBusy()
 }
 
 // carryDeviceAudio passes one frame on to the mesh and to the headset.
@@ -171,6 +170,7 @@ func (l *loop) closeDeviceTalk() {
 	}
 
 	l.uplink.granted = false
+	l.downlink.discardAll() // the ticks did this so far, but the last one was up to 20 ms ago
 	l.engine.deps.Release()
 
 	if l.engine.deps.Speaker != nil {

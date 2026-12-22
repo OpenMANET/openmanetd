@@ -77,7 +77,13 @@ const (
 	KindTalkStopped
 )
 
-// Source is one voice the device can hear. Called only from the engine goroutine.
+// Source is one voice the device can hear. Called only from the engine goroutine. No
+// method may block, and Next may not keep pcm.
+//
+// Discard may come at any time, also again and again in the middle of a talk. If the
+// talk goes on after it, Next must deliver voice again in less than 200 ms. The engine
+// would otherwise take the source for quiet, and send the rest of a talk that it has
+// just cut off as a new one.
 type Source interface {
 	Talkgroup() int             // read once, when a talk opens
 	Next(pcm []int16) FrameKind // the next 20 ms

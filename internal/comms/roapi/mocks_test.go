@@ -348,15 +348,37 @@ type fakeSource struct {
 	node *fakeNode // its mutex guards the fields below
 
 	script          []roapi.FrameKind
+	delay           time.Duration // how long the next call of Next or Discard takes
 	tg              int
 	discarded       int  // Discard calls
 	discardedBefore int  // discarded at the last Connected call
 	readable        bool // Connected(true) came after a Discard
 }
 
-func (s *fakeSource) Talkgroup() int { return s.tg }
+func (s *fakeSource) Talkgroup() int {
+	s.node.mu.Lock()
+	defer s.node.mu.Unlock()
 
+	return s.tg
+}
+
+// Next fills voice with the number of the talk group, and a concealed frame with
+// its negative, so that a test can tell whose sound the device got.
 func (s *fakeSource) Next(pcm []int16) roapi.FrameKind {
+	kind, sample, delay := s.play()
+	time.Sleep(delay)
+
+	if kind != roapi.FrameNone {
+		for i := range pcm {
+			pcm[i] = sample
+		}
+	}
+
+	return kind
+}
+
+// play takes the next entry of the script, and says how long the call should take.
+func (s *fakeSource) play() (kind roapi.FrameKind, sample int16, delay time.Duration) {
 	s.node.mu.Lock()
 	defer s.node.mu.Unlock()
 
@@ -364,26 +386,42 @@ func (s *fakeSource) Next(pcm []int16) roapi.FrameKind {
 		s.node.misuse = append(s.node.misuse, "Next on a source that was not discarded, or with no device active")
 	}
 
+	delay = s.takeDelay()
+
 	if len(s.script) == 0 {
-		return roapi.FrameNone
+		return roapi.FrameNone, 0, delay
 	}
 
-	kind := s.script[0]
+	kind = s.script[0]
 	s.script = s.script[1:]
+	sample = int16(s.tg)
 
-	for i := range pcm {
-		pcm[i] = int16(s.tg)
+	if kind == roapi.FrameConcealed {
+		sample = -sample
 	}
 
-	return kind
+	return kind, sample, delay
 }
 
-func (s *fakeSource) Discard() {
+func (s *fakeSource) Discard() { time.Sleep(s.empty()) }
+
+// empty records a Discard call and returns how long it should take.
+func (s *fakeSource) empty() time.Duration {
 	s.node.mu.Lock()
 	defer s.node.mu.Unlock()
 
 	s.script = nil
 	s.discarded++
+
+	return s.takeDelay()
+}
+
+// takeDelay returns the delay for one call. The caller holds the node's mu.
+func (s *fakeSource) takeDelay() time.Duration {
+	delay := s.delay
+	s.delay = 0
+
+	return delay
 }
 
 // say queues frames of one kind.
@@ -394,6 +432,21 @@ func (s *fakeSource) say(kind roapi.FrameKind, frames int) {
 	for range frames {
 		s.script = append(s.script, kind)
 	}
+}
+
+// stall makes the next call of Next or Discard take d.
+func (s *fakeSource) stall(d time.Duration) {
+	s.node.mu.Lock()
+	defer s.node.mu.Unlock()
+
+	s.delay = d
+}
+
+func (s *fakeSource) setTalkgroup(tg int) {
+	s.node.mu.Lock()
+	defer s.node.mu.Unlock()
+
+	s.tg = tg
 }
 
 func (s *fakeSource) waiting() int {
@@ -461,16 +514,57 @@ func open(t *testing.T, e *roapi.Engine) *roapi.Session {
 func dial(t *testing.T, e *roapi.Engine) *fakeDevice {
 	t.Helper()
 
-	d := &fakeDevice{t: t, session: open(t, e), finished: make(chan struct{})}
+	d := unread(t, e)
+	d.read()
+
+	return d
+}
+
+// unread is dial for a device that takes no messages until read is called.
+func unread(t *testing.T, e *roapi.Engine) *fakeDevice {
+	t.Helper()
+
+	return &fakeDevice{t: t, session: open(t, e), finished: make(chan struct{})}
+}
+
+// read begins to collect the messages into the log.
+func (d *fakeDevice) read() {
+	d.t.Helper()
 
 	go d.collect()
 
-	t.Cleanup(func() {
+	d.t.Cleanup(func() {
 		d.session.Close()
 		<-d.finished
 	})
+}
+
+// between waits until the engine serves d, and then half a tick more. The engine
+// ticks every 20 ms from the activation on, so a test that goes on in steps of 20 ms
+// never acts at the same moment as the engine.
+func (d *fakeDevice) between() *fakeDevice {
+	synctest.Wait()
+	time.Sleep(10 * time.Millisecond)
 
 	return d
+}
+
+// live lets time pass while the given sources talk: each gets one frame of voice in
+// every 20 ms, which the next tick finds.
+func (d *fakeDevice) live(total time.Duration, talking ...*fakeSource) {
+	d.t.Helper()
+
+	for i := range total / (20 * time.Millisecond) {
+		if i%250 == 0 {
+			d.heartbeat() // as a healthy device does every 5 s
+		}
+
+		for _, s := range talking {
+			s.say(roapi.FrameVoice, 1)
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func (d *fakeDevice) collect() {

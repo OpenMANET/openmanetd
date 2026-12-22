@@ -180,7 +180,13 @@ device                                     node
 ```
 
 The node ends its talk when the talker has had no voice for 200 ms, or at the
-time limit.
+time limit. At the time limit, `talk_end` has the reason `TALK_REASON_TIME_LIMIT`.
+
+In a pause shorter than 200 ms the node may send no audio. `sequence` does not
+skip then. Stay keyed: the talk goes on until `talk_end`.
+
+Frames do not arrive exactly 20 ms apart. After a delay on the node, up to 5 come
+at once. Keep a short queue, and play them at the normal speed.
 
 If your connection is slow, the node keeps at most 10 audio frames (200 ms) for
 you and drops the oldest, so `sequence` may skip. `talk_start`, `talk_end` and
@@ -247,16 +253,17 @@ A radio left keyed blocks its channel for everyone. These rules prevent that.
 - First come, first served. Your radio carries one talker at a time: you, or one
   voice from the node.
 - Your `talk_start` is refused as busy while the mesh is talking on a talk group
-  that has sending on, while the headset is transmitting, or while the node is
-  sending you someone's voice.
+  that has sending on, while the headset is transmitting, or while a talk from the
+  node is on: from its `talk_start` until its `talk_end`, pauses included.
 - While you talk, the node sends you no voice. Mesh audio that arrives in that
   time is thrown away, not saved for later.
 - Among voices on the node's side, the first to speak keeps your radio until it
   ends. The others are dropped, not queued. A headset talk can take over from a
   talk group that the node only receives. You then get `talk_end` and a new
   `talk_start`.
-- After a node talk hits the time limit, that talker is not sent to you again
-  until they have gone quiet.
+- After a node talk hits the time limit, or a headset talk takes over from a talk
+  group, that talker is not sent to you again until they have had no voice for
+  200 ms. You do not get the rest of a talk that was cut off.
 - If the node's talk group changes while you talk, the rest of your talk goes to
   the new group.
 

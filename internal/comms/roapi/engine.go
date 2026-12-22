@@ -193,16 +193,22 @@ func (e *Engine) wakeUp() {
 // loop is the state that belongs to the goroutine in Run. Nothing else touches it,
 // so it needs no lock.
 type loop struct {
-	engine  *Engine
-	session *Session     // the session being served; may have ended or been replaced already
-	ticker  *time.Ticker // runs only while active, so an idle node does not wake 50 times a second
-	silence *time.Timer  // runs while there is a session; restarts with every message from it
-	uplink  uplink       // the device's talk
-	active  bool         // the session is activated, and Connected(true) was called for it
+	engine   *Engine
+	session  *Session     // the session being served; may have ended or been replaced already
+	ticker   *time.Ticker // runs only while active, so an idle node does not wake 50 times a second
+	silence  *time.Timer  // runs while there is a session; restarts with every message from it
+	uplink   uplink       // the device's talk
+	downlink downlink     // the node's talk; there is none while the device's is granted
+	active   bool         // the session is activated, and Connected(true) was called for it
 }
 
 func newLoop(e *Engine) *loop {
-	l := &loop{engine: e, ticker: time.NewTicker(frameInterval), silence: time.NewTimer(silentAfter)}
+	l := &loop{
+		engine:   e,
+		ticker:   time.NewTicker(frameInterval),
+		silence:  time.NewTimer(silentAfter),
+		downlink: newDownlink(&e.deps),
+	}
 	l.ticker.Stop()
 	l.silence.Stop()
 
@@ -243,15 +249,10 @@ func (l *loop) activate() {
 
 	// Whatever the sources hold is from before the device was there. Nothing fills
 	// them while no device is connected, so once is enough.
-	for _, s := range l.engine.deps.Mesh {
-		s.Discard()
-	}
-
-	if l.engine.deps.Headset != nil {
-		l.engine.deps.Headset.Discard()
-	}
-
+	l.downlink.discardAll()
 	l.engine.deps.Connected(true)
+
+	l.downlink.asked = time.Now() // before the ticker starts, so that its first tick finds a frame due
 	l.ticker.Reset(frameInterval)
 
 	d := l.session.device
@@ -320,10 +321,9 @@ func (l *loop) tick(now time.Time) {
 	}
 
 	l.limitDeviceTalk(now)
+	l.carryNodeVoice(now)
 
-	// The talk rules for voice to the device belong here, before the heartbeat: what
-	// they send makes it unnecessary.
-
+	// Last, because anything sent above makes it unnecessary.
 	if l.session.out.quietFor() >= heartbeatAfter {
 		l.send(NodeMessage{Kind: KindHeartbeat})
 	}
@@ -343,6 +343,7 @@ func (l *loop) leave(reason error) {
 	// Talks end before the session does. For a talk from the node the order matters:
 	// its TalkEnd reaches the device only if it is queued before the session ends.
 	l.closeDeviceTalk()
+	l.closeNodeTalk(ReasonNone)
 	l.session.end(reason)
 	l.silence.Stop()
 
@@ -356,6 +357,7 @@ func (l *loop) leave(reason error) {
 
 	l.session = nil
 	l.uplink = uplink{} // the next device starts with a clean slate
+	l.downlink = newDownlink(&l.engine.deps)
 }
 
 // stop is the end of Run.
