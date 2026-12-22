@@ -41,8 +41,9 @@ var (
 // The engine in internal/comms/roapi decides about sessions and talks. This service
 // translates between its messages and those of the RPC, and ends the stream.
 type RoapiService struct {
-	Log     zerolog.Logger
-	Service func() *comms.Service // the running comms service, nil while comms is off
+	Log          zerolog.Logger
+	Service      func() *comms.Service // the running comms service, nil while there is none
+	CommsManager comms.CommsLifecycle
 }
 
 // audioStream is the node's end of a StreamAudio call.
@@ -167,7 +168,7 @@ func (s *RoapiService) StreamAudio(ctx context.Context, stream *audioStream) err
 
 	engine := service.Roapi()
 	if engine == nil {
-		return s.refuse(stream, notRunning(service))
+		return s.refuse(stream, s.notRunning(service))
 	}
 
 	session, err := engine.Connect(roapi.Device{Name: hello.GetName(), Version: hello.GetVersion(), Address: stream.Peer().Addr})
@@ -228,10 +229,12 @@ func (s *RoapiService) refuse(stream *audioStream, err error) error {
 
 // notRunning says why there is no engine. That depends on the settings that comms runs
 // with. The saved ones may differ, for example while a Bluetooth headset is being set up.
-func notRunning(service *comms.Service) error {
+func (s *RoapiService) notRunning(service *comms.Service) error {
 	reason := "Radio over API is off"
 
 	switch {
+	case service == nil && s.CommsManager != nil && s.CommsManager.IsStarting():
+		return connect.NewError(connect.CodeUnavailable, errors.New("comms is starting"))
 	case service == nil:
 		reason = "comms is off"
 	case service.Cfg.RoapiEnable && !comms.RoapiAvailable(service.Cfg.ControlSource, service.Cfg.EnableBluetoothPtt):

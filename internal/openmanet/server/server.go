@@ -295,8 +295,9 @@ func NewAPIServer(cfg APIServer) *APIServer {
 	}
 
 	roapiPath, roapiHandler := roapiconnect.NewRoapiServiceHandler(&handlers.RoapiService{
-		Log:     cfg.Log,
-		Service: comms.Default,
+		Log:          cfg.Log,
+		Service:      comms.Default,
+		CommsManager: cfg.CommsManager,
 	},
 		connect.WithInterceptors(validateInterceptor),
 		connect.WithReadMaxBytes(roapiMaxMessage),

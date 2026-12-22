@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/openmanet/openmanetd/internal/comms/control/alsa"
@@ -200,6 +201,73 @@ func TestCommsManager_StartError(t *testing.T) {
 	if m.IsRunning() {
 		t.Fatal("expected IsRunning() to be false after Disable")
 	}
+}
+
+// The answer has to come at once, also while comms stops, because a radio device waits for it.
+func TestCommsManager_IsStarting(t *testing.T) {
+	newManager := func(t *testing.T, controlSource string, start startFunc) *CommsManager {
+		t.Helper()
+
+		path := filepath.Join(t.TempDir(), "config.yml")
+		require.NoError(t, os.WriteFile(path, []byte("comms:\n  enable: true\n  controlSource: "+controlSource+"\n"), 0o600))
+
+		v := viper.New()
+		v.SetConfigFile(path)
+		require.NoError(t, v.ReadInConfig())
+
+		m := NewCommsManager(config.NewWithoutWatch(v), zerolog.Nop(), nil)
+		m.startFn = func(*CommsConfig) startFunc { return start }
+
+		t.Cleanup(m.Disable)
+
+		return m
+	}
+
+	for name, on := range map[string]bool{"restarted": true, "turned off": false} {
+		t.Run(name, func(t *testing.T) {
+			var (
+				m        *CommsManager
+				stopping bool
+			)
+
+			m = newManager(t, "openvlm", func(ctx context.Context) error {
+				<-ctx.Done()
+
+				stopping = m.IsStarting()
+
+				return nil
+			})
+			assert.False(t, m.IsStarting(), "not enabled yet")
+
+			require.NoError(t, m.Enable())
+			assert.True(t, m.IsStarting())
+
+			require.NoError(t, m.cfg.PersistCommsConfig(on, "openvlm", nil))
+			m.Disable()
+			assert.Equal(t, on, stopping, "while the old one stops")
+			assert.False(t, m.IsStarting())
+
+			if on {
+				require.NoError(t, m.Enable())
+				assert.True(t, m.IsStarting())
+			}
+		})
+	}
+
+	t.Run("could not be started", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			m := newManager(t, "openvlm", func(context.Context) error { return errors.New("no network") })
+			require.NoError(t, m.Enable())
+			synctest.Wait()
+			assert.False(t, m.IsStarting())
+		})
+	})
+
+	t.Run("with settings that are wrong", func(t *testing.T) {
+		m := newManager(t, "unsupported-source", nil)
+		require.Error(t, m.Enable())
+		assert.False(t, m.IsStarting())
+	})
 }
 
 // TestCommsManager_EnableRejectsUnknownControlSource verifies that Enable

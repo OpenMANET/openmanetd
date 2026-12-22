@@ -553,6 +553,16 @@ func TestRoapi_Refusals(t *testing.T) {
 		assertRefused(t, connect.CodeFailedPrecondition, "comms is off", refuse(t, srv, hello("gateway")))
 	})
 
+	// Its user must not look for a setting that is wrong.
+	t.Run("comms starting", func(t *testing.T) {
+		srv := startServer(t, serverOptions{commsOff: true})
+		srv.comms.setStarting(true)
+		assertRefused(t, connect.CodeUnavailable, "comms is starting", refuse(t, srv, hello("gateway")))
+
+		require.NoError(t, srv.comms.Enable())
+		srv.connect(t, "gateway").startTalk(t, 1)
+	})
+
 	// What counts is what comms runs with. The saved settings have ROAPI on in each case.
 	// The last one is a node on which a Bluetooth headset is being set up.
 	notRunning := map[string]struct {
@@ -568,6 +578,7 @@ func TestRoapi_Refusals(t *testing.T) {
 	for name, tt := range notRunning {
 		t.Run(name, func(t *testing.T) {
 			srv := startServer(t, serverOptions{commsOff: true})
+			srv.comms.setStarting(true) // the manager does not know about the service
 
 			comms.SetDefault(&comms.Service{Cfg: &tt.cfg, Rt: &comms.CommsRuntime{}})
 			t.Cleanup(func() { comms.SetDefault(nil) })

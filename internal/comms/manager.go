@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/rs/zerolog"
 
@@ -18,6 +19,7 @@ type CommsLifecycle interface {
 	Enable() error
 	Disable()
 	IsRunning() bool
+	IsStarting() bool
 }
 
 // startFunc is the signature matching CommsConfig.Start for testability.
@@ -31,6 +33,10 @@ type CommsManager struct { //nolint:govet // fieldalignment: mu must sit directl
 	mixer   *alsa.Volume
 	buildFn func() *CommsConfig
 	startFn func(*CommsConfig) startFunc
+
+	// launched is true from the moment when comms is told to start until it has ended,
+	// even if that was by itself. Not under mu, which Disable holds while comms stops.
+	launched atomic.Bool
 
 	// mu serializes Enable/Disable and protects the fields below.
 	// buildCommsConfig reads linkProbe and roapiPrepare and runs under mu (Enable
@@ -226,8 +232,11 @@ func (m *CommsManager) enableLocked(parent context.Context, cc *CommsConfig) err
 
 	start := m.startFn(cc)
 
+	m.launched.Store(true)
+
 	go func() {
 		defer close(done)
+		defer m.launched.Store(false) // before done, because comms may start again after that
 
 		if err := start(ctx); err != nil {
 			m.logger.Error().Err(err).Msg("comms: subsystem exited with error")
@@ -273,4 +282,11 @@ func (m *CommsManager) IsRunning() bool {
 	defer m.mu.Unlock()
 
 	return m.running
+}
+
+// IsStarting tells a caller that finds no Service whether to expect one: comms is turned on,
+// and was told to start and has not ended. That includes the moment in which it stops to
+// start again. It never waits for comms.
+func (m *CommsManager) IsStarting() bool {
+	return m.launched.Load() && m.cfg.GetCommsEnable()
 }

@@ -234,6 +234,8 @@ func (f *fakeCommsManager) IsRunning() bool {
 	return f.running
 }
 
+func (f *fakeCommsManager) IsStarting() bool { return false }
+
 func (f *fakeCommsManager) getEnableCalls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

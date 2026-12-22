@@ -47,9 +47,10 @@ type fakeComms struct {
 	log  zerolog.Logger
 	node *fakeNode
 
-	mu     sync.Mutex // protects the fields below
-	stop   func()     // nil while comms is off
-	engine *roapi.Engine
+	mu       sync.Mutex // protects the fields below
+	stop     func()     // nil while comms is off
+	engine   *roapi.Engine
+	starting bool
 }
 
 func (c *fakeComms) Enable() error {
@@ -107,6 +108,20 @@ func (c *fakeComms) IsRunning() bool {
 	defer c.mu.Unlock()
 
 	return c.stop != nil
+}
+
+func (c *fakeComms) IsStarting() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.starting
+}
+
+func (c *fakeComms) setStarting(starting bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.starting = starting
 }
 
 // counters returns the counters of the engine that was started last.
