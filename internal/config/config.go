@@ -237,6 +237,7 @@ const (
 // Config holds the application configuration values with automatic reloading support.
 type Config struct {
 	v                                         *viper.Viper
+	rename                                    func(from, to string) error // os.Rename except in tests
 	OpenMANETFrontendTLSHostPort              string
 	CommsNanoPTTDeviceName                    string
 	AlfredMode                                string
@@ -328,10 +329,14 @@ type Config struct {
 // New creates a new Config instance with the given viper instance.
 // If v is nil, uses the global viper instance.
 // It loads the initial configuration and reloads it whenever the file that v
-// has read changes. From then on only the Config may use v.
+// has read changes. From then on only the Config may use v. It also removes what
+// earlier saves of that file left behind.
 func New(v *viper.Viper) *Config {
 	c := NewWithoutWatch(v)
-	c.watch(logger.GetLogger("config"))
+	log := logger.GetLogger("config")
+
+	removeLeftovers(c.GetConfigFilePath(), log)
+	c.watch(log)
 
 	return c
 }
@@ -395,6 +400,7 @@ func NewWithoutWatch(v *viper.Viper) *Config {
 
 	c := &Config{
 		v:                 v,
+		rename:            os.Rename,
 		onChangeCallbacks: make([]func(*Config), 0),
 	}
 

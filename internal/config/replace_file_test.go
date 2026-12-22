@@ -6,10 +6,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -226,6 +229,176 @@ func TestReplaceFile_MountIsWrittenInPlace(t *testing.T) {
 	})
 }
 
+// Linux cannot sync a pipe, so the error shows that the sync was tried.
+func TestReplaceFile_InPlaceIsSynced(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("a Mac syncs a pipe without an error")
+	}
+
+	path := filepath.Join(t.TempDir(), "config.yml")
+	require.NoError(t, unix.Mkfifo(path, 0o600))
+
+	pipe, err := os.OpenFile(path, os.O_RDWR, 0) // so that writing does not wait for a reader
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pipe.Close() })
+
+	err = replaceFile(path, []byte("new\n"), func(string, string) error { return unix.EBUSY })
+
+	require.ErrorContains(t, err, "write in place: sync: ")
+}
+
+// Without the right to read a directory nobody can sync it. The file is
+// replaced all the same, so the save has not failed.
+func TestReplaceFile_DirectoryCannotBeSynced(t *testing.T) {
+	skipAsRoot(t)
+
+	path := writeYAML(t, "old\n")
+	dir := filepath.Dir(path)
+	require.NoError(t, os.Chmod(dir, 0o300))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	require.ErrorIs(t, syncDir(dir), os.ErrPermission)
+
+	require.NoError(t, replaceFile(path, []byte("new\n"), os.Rename))
+
+	require.NoError(t, os.Chmod(dir, 0o700))
+	requireOnly(t, dir, "config.yml", "new\n")
+}
+
+// age makes a file look two minutes old, and of a symlink the link itself.
+func age(t *testing.T, path string) {
+	t.Helper()
+
+	old := unix.NsecToTimeval(time.Now().Add(-2 * time.Minute).UnixNano())
+	require.NoError(t, unix.Lutimes(path, []unix.Timeval{old, old}))
+}
+
+func names(t *testing.T, dir string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+
+	all := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		all = append(all, entry.Name())
+	}
+
+	return all
+}
+
+func TestNew_RemovesLeftovers(t *testing.T) {
+	// The name of the directory would be a pattern for filepath.Glob.
+	dir := filepath.Join(t.TempDir(), "[x]*")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+
+	path := filepath.Join(dir, "config.yml")
+	leftovers := []string{"config.yml.tmp-1", "config.yml.tmp-2345678901"}
+	want := []string{
+		"config.yml",
+		"config.yml.tmp",
+		"config.yml.tmp1",
+		"config.yml.bak",
+		"config.yml-tmp-1",
+		"configXyml.tmp-1",
+		"Config.yml.tmp-0",
+		"my-config.yml.tmp-1",
+		".config.yml.tmp-1",
+		"roapi.token.tmp-1",
+	}
+
+	for _, name := range append(leftovers, want...) {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(savedYAML), 0o600))
+	}
+
+	// These carry the prefix but are no regular files.
+	require.NoError(t, os.Mkdir(path+".tmp-directory", 0o700))
+	require.NoError(t, os.Symlink("config.yml", path+".tmp-link"))
+
+	want = append(want, "config.yml.tmp-directory", "config.yml.tmp-link")
+
+	for _, name := range append(leftovers, want...) {
+		age(t, filepath.Join(dir, name))
+	}
+
+	// Another process may be saving at this moment.
+	require.NoError(t, os.WriteFile(path+".tmp-new", nil, 0o600))
+
+	want = append(want, "config.yml.tmp-new")
+
+	v := viper.New()
+	v.SetConfigFile(path)
+	require.NoError(t, v.ReadInConfig())
+
+	c := New(v)
+
+	assert.ElementsMatch(t, want, names(t, dir))
+	assert.Equal(t, "mesh-test", c.GetMeshNetInterface())
+}
+
+// A save writes beside the real file, so that is where its leftovers are.
+func TestNew_RemovesLeftoversBehindASymlink(t *testing.T) {
+	target := writeYAML(t, savedYAML)
+	link := filepath.Join(t.TempDir(), "link.yml")
+	require.NoError(t, os.Symlink(target, link))
+	require.NoError(t, os.WriteFile(target+".tmp-1", nil, 0o600))
+	age(t, target+".tmp-1")
+
+	v := viper.New()
+	v.SetConfigFile(link)
+
+	_ = New(v)
+
+	requireOnly(t, filepath.Dir(target), "config.yml", savedYAML)
+}
+
+// Without a config file there is no name to look for. An empty path would mean
+// the working directory.
+func TestNew_NoConfigFileRemovesNothing(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	require.NoError(t, os.WriteFile("..tmp-1", nil, 0o600))
+	age(t, "..tmp-1")
+
+	_ = New(viper.New())
+
+	assert.Equal(t, []string{"..tmp-1"}, names(t, dir))
+}
+
+// What cannot be removed stays, and only somebody who debugs hears of it.
+func TestRemoveLeftovers_FailureIsOnlyLogged(t *testing.T) {
+	skipAsRoot(t)
+
+	tests := []struct {
+		name string
+		mode os.FileMode // of the directory
+	}{
+		{"file cannot be removed", 0o500},
+		{"directory cannot be read", 0o300},
+		{"file cannot be found", 0o600},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeYAML(t, savedYAML)
+			dir := filepath.Dir(path)
+			require.NoError(t, os.WriteFile(path+".tmp-1", nil, 0o600))
+			age(t, path+".tmp-1")
+			require.NoError(t, os.Chmod(dir, tt.mode))
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+			var log bytes.Buffer
+
+			removeLeftovers(path, zerolog.New(&log))
+
+			assert.Equal(t, 1, bytes.Count(log.Bytes(), []byte("\n")), log.String())
+			assert.Contains(t, log.String(), `"level":"debug"`)
+			assert.Contains(t, log.String(), "permission denied")
+
+			require.NoError(t, os.Chmod(dir, 0o700))
+			assert.Equal(t, []string{"config.yml", "config.yml.tmp-1"}, names(t, dir))
+		})
+	}
+}
+
 // A save that fails says so and leaves the settings in memory as the file has them.
 func TestPersist_FailedWriteChangesNothing(t *testing.T) {
 	skipAsRoot(t)
@@ -244,6 +417,11 @@ func TestPersist_FailedWriteChangesNothing(t *testing.T) {
 			require.ErrorContains(t, err, "writing config file: ")
 			require.ErrorIs(t, err, os.ErrPermission)
 			requireOnly(t, dir, "config.yml", savedYAML)
+			assert.Equal(t, before, settings(c))
+
+			// Nor may the change wait in viper for the next reload.
+			require.NoError(t, os.Chmod(dir, 0o700))
+			require.NoError(t, c.reloadFile(c.GetConfigFilePath()))
 			assert.Equal(t, before, settings(c))
 		})
 	}

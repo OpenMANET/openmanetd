@@ -176,6 +176,7 @@ func TestPersistCommsLinkAlerts_NormalizesRestoredAfter(t *testing.T) {
 		{"above max", 10000 * time.Second, 3600},
 		{"rounds up", 29600 * time.Millisecond, 30},
 		{"rounds down", 30400 * time.Millisecond, 30},
+		{"rounds up in range", 45600 * time.Millisecond, 46},
 		{"sub-second", 500 * time.Millisecond, 30},
 		{"negative", -10 * time.Second, 30},
 		{"in range", 300 * time.Second, 300},

@@ -54,7 +54,7 @@ func (c *Config) persist(what string, edit func(doc *yaml.Node) error, values ma
 		return fmt.Errorf("marshaling config: %w", err)
 	}
 
-	if err = replaceFile(filePath, out, os.Rename); err != nil {
+	if err = replaceFile(filePath, out, c.rename); err != nil {
 		return fmt.Errorf("writing config file: %w", err)
 	}
 
@@ -405,10 +405,11 @@ func (c *Config) PersistGNSSConfig(enable, sendAsNMEA, sendAsCoT bool, cotUID, s
 // PersistSetupAndAuth atomically flips setup.complete and auth.enable in a
 // single yaml read-modify-write. The setup wizard handler calls this exactly
 // once at the end of a successful ApplySetup so the device transitions from
-// "wizard reachable, auth off" to "wizard locked, auth on" in one durable
-// step. Splitting the writes opens a window where a crash between them leaves
-// auth on without the user ever finishing setup, locking them out — which is
-// why this is a single combined helper rather than two independent setters.
+// "wizard reachable, auth off" to "wizard locked, auth on" in one step;
+// replaceFile says how far that holds in a power cut. Splitting the writes
+// opens a window where a crash between them leaves auth on without the user
+// ever finishing setup, locking them out — which is why this is a single
+// combined helper rather than two independent setters.
 func (c *Config) PersistSetupAndAuth(setupComplete, authEnable bool) error {
 	return c.persist("setup/auth config",
 		func(doc *yaml.Node) error { return setSetupAndAuth(doc, setupComplete, authEnable) },

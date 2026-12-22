@@ -13,6 +13,7 @@ import (
 
 	"github.com/openmanet/openmanetd/internal/util/logger"
 	"github.com/rs/zerolog"
+	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -450,6 +451,43 @@ func TestNew_EditByHandArrives(t *testing.T) {
 	}
 }
 
+// The file is not all that the settings come from. cmd/root.go binds a flag and
+// the environment, and a saved value outranks both.
+func TestNew_ReloadKeepsFlagsEnvironmentAndSavedValues(t *testing.T) {
+	needsInotify(t)
+
+	// The names that viper asks for without a replacer.
+	t.Setenv("DBFILE", "/from/the/environment.db")
+	t.Setenv("BLOS.ENABLE", "true")
+
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("alfred", true, "")
+	require.NoError(t, cmd.Flags().Set("alfred", "false"))
+
+	path := writeYAML(t, savedYAML)
+	v := viper.New()
+	v.SetConfigFile(path)
+	v.AutomaticEnv()
+	require.NoError(t, v.BindPFlag("alfred.enable", cmd.Flags().Lookup("alfred")))
+	require.NoError(t, v.ReadInConfig())
+
+	c := New(v)
+	require.NoError(t, c.PersistBLOSConfig(false))
+
+	want := settings(c)
+	require.Equal(t, "/from/the/environment.db", want["DBFile"])
+	require.Equal(t, false, want["AlfredEnable"])
+	require.Equal(t, false, want["BLOSEnable"])
+
+	want["MeshNetInterface"] = "by-hand"
+	arrived := reloadedWith(c, isEdited)
+
+	replaceByRename(t, path, strings.Replace(editedYAML(), "# overlay\n    enable: true", "# overlay\n    enable: false", 1))
+	waitFor(t, arrived, "the edit")
+
+	assert.Equal(t, want, settings(c))
+}
+
 // lineWriter hands on every line that a logger writes.
 type lineWriter chan string
 
@@ -589,6 +627,45 @@ func TestGettersDoNotWaitForTheFile(t *testing.T) {
 			require.NoError(t, <-done)
 		})
 	}
+}
+
+// The write takes even longer, because it waits for the disk. Until the new file
+// is in place, the getters give the settings of the old one.
+func TestGettersDoNotWaitForTheWrite(t *testing.T) {
+	c := setupTestConfigFromYAML(t, savedYAML)
+	before := settings(c)
+	writing, goOn := make(chan struct{}), make(chan struct{})
+
+	c.rename = func(from, to string) error {
+		close(writing)
+		<-goOn
+
+		return os.Rename(from, to)
+	}
+
+	done := make(chan error, 1) // the test may end before the save
+
+	go func() { done <- c.PersistCommsRoapiTalkgroup(3) }()
+
+	waitFor(t, writing, "the write")
+
+	got := make(chan map[string]any, 1) // the test may end before the getters
+
+	go func() {
+		_ = c.GetConfigFilePath()
+		got <- settings(c)
+	}()
+
+	select {
+	case during := <-got:
+		assert.Equal(t, before, during)
+	case <-time.After(20 * time.Second):
+		assert.Fail(t, "the getters wait for the write")
+	}
+
+	close(goOn)
+	require.NoError(t, <-done)
+	assert.Equal(t, 3, c.GetCommsRoapiTalkgroup())
 }
 
 // Comms is on with "web" and off with "openvlm", never anything else, however
