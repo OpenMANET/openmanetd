@@ -1,6 +1,7 @@
 package comms
 
 import (
+	"fmt"
 	"math"
 	"net/netip"
 	"runtime"
@@ -628,6 +629,82 @@ func TestRadioSource_LatePacketsAfterBacklog(t *testing.T) {
 			require.Equal(t, repeat(voice, 1), next(src, 1))
 		}
 	})
+}
+
+// The last word of a talk comes after a gap. When the reader gets there, more than 200 ms
+// have passed since the last packet, but it is there and is heard.
+func TestRadioSource_LastWordBehindGap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg, rt := newRadioNode(t, 1)
+		mesh := startMeshTalker(t, cfg, rt, 0)
+		src := cfg.meshSources(rt)[0]
+
+		mesh.burst(5, loud)
+		mesh.lose(8)
+		mesh.burst(2, loud)
+
+		var heard []int
+
+		for i := range 20 {
+			if next(src, 1)[0] == voice {
+				heard = append(heard, i)
+			}
+
+			time.Sleep(frameDuration)
+		}
+
+		assert.Equal(t, []int{0, 1, 2, 3, 4, 13, 14}, heard)
+	})
+}
+
+// A pause between two talks is no loss on the link, whether the engine empties the source
+// in it, as it does after 200 ms, or not.
+func TestRadioSource_PauseIsNoLoss(t *testing.T) {
+	for _, pause := range []time.Duration{60 * time.Millisecond, 300 * time.Millisecond, 1900 * time.Millisecond} {
+		for _, discard := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, discard %t", pause, discard), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					cfg, rt := newRadioNode(t, 1)
+					mesh := startMeshTalker(t, cfg, rt, 0)
+					src := cfg.meshSources(rt)[0]
+					heard := 0
+
+					talk := func() {
+						for range 30 {
+							mesh.say(loud)
+
+							if next(src, 1)[0] == voice {
+								heard++
+							}
+
+							time.Sleep(frameDuration)
+						}
+					}
+
+					talk()
+
+					for range pause / frameDuration {
+						next(src, 1)
+						time.Sleep(frameDuration)
+					}
+
+					if discard {
+						src.Discard()
+					}
+
+					talk() // the numbers go on
+					require.Greater(t, heard, 40)
+
+					var counters rtp.JitterBufferSnapshot
+
+					rt.Ports[0].radioJitter.Snapshot(&counters)
+
+					counters.IdleResets = 0 // the longest one can be over 2 s for the buffer
+					assert.Zero(t, counters)
+				})
+			})
+		}
+	}
 }
 
 // ─── Headset to radio ────────────────────────────────────────────────────────

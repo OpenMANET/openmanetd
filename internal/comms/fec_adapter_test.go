@@ -3,6 +3,7 @@ package comms
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -511,30 +512,39 @@ func TestFECAdapter_BucketMidpointWeighting(t *testing.T) {
 
 // ─── ROAPI: which buffer is read ─────────────────────────────────────────────
 
-// lossyRound is 21 packets of a talk, of which three in the middle get lost, read to the
-// end by read. The jitter buffer counts lost packets only while half of it is full, so
-// the packets after the gap come at once.
-func lossyRound(mesh *meshTalker, read func(frames int)) {
+// lossyRound is a part of a talk of which eight packets get lost, read to the end by read.
+// The packets behind the gap come at once.
+func lossyRound(mesh *meshTalker, behind int, read func(frames int)) {
 	mesh.burst(5, loud)
 	read(5)
-	mesh.lose(3)
-	mesh.burst(16, loud)
-	read(3 + 16)
+	mesh.lose(8)
+	mesh.burst(behind, loud)
+	read(8 + behind)
 }
 
 // With no headset, with the source none too, the speaker's buffer is never read. Losses
-// must still reach the encoder.
+// must still reach the encoder, however many packets wait behind them. The speaker's buffer
+// counts only from 16 on.
 func TestFECAdapter_FollowsTheReadBuffer(t *testing.T) {
+	for _, behind := range []int{1, 5, 15, 16, 17, 20, 31} {
+		t.Run(fmt.Sprintf("%d behind", behind), func(t *testing.T) {
+			testFECAdapterFollows(t, behind)
+		})
+	}
+}
+
+func testFECAdapterFollows(t *testing.T, behind int) {
+	t.Helper()
+
 	for _, tt := range []struct {
 		name    string
 		headset bool
 		device  bool
-		raised  bool
 		unread  bool // the losses are only in the buffer that is not followed
 	}{
-		{name: "device only", device: true, raised: true},
-		{name: "headset only", headset: true, raised: true},
-		{name: "both, speaker reads", headset: true, device: true, raised: true},
+		{name: "device only", device: true},
+		{name: "headset only", headset: true},
+		{name: "both, speaker reads", headset: true, device: true},
 		{name: "both, only the radio reads", headset: true, device: true, unread: true},
 		{name: "nobody"},
 	} {
@@ -552,7 +562,7 @@ func TestFECAdapter_FollowsTheReadBuffer(t *testing.T) {
 				src := cfg.meshSources(rt)[0]
 
 				for range rounds {
-					lossyRound(mesh, func(frames int) {
+					lossyRound(mesh, behind, func(frames int) {
 						if tt.device {
 							next(src, frames)
 						}
@@ -566,12 +576,13 @@ func TestFECAdapter_FollowsTheReadBuffer(t *testing.T) {
 					adapter.tick()
 				}
 
-				want := 20
-				if tt.raised {
-					want = 30
-				}
+				speakerCounts := tt.headset && !tt.unread && behind >= rtp.MaxDepth/2
 
-				assert.Equal(t, want, enc.last())
+				if speakerCounts || tt.device && !tt.headset {
+					assert.GreaterOrEqual(t, enc.last(), 30)
+				} else {
+					assert.Equal(t, 20, enc.last())
+				}
 
 				gaps := func(read bool) int64 {
 					if read {
@@ -581,8 +592,8 @@ func TestFECAdapter_FollowsTheReadBuffer(t *testing.T) {
 					return 0
 				}
 
-				assert.Equal(t, gaps(tt.headset && !tt.unread), rt.Ports[0].Jitter.GapRuns2to5.Load(), "the speaker's")
-				assert.Equal(t, gaps(tt.device), rt.Ports[0].radioJitter.GapRuns2to5.Load(), "the radio's")
+				assert.Equal(t, gaps(speakerCounts), rt.Ports[0].Jitter.GapRuns6to10.Load(), "the speaker's")
+				assert.Equal(t, gaps(tt.device), rt.Ports[0].radioJitter.GapRuns6to10.Load(), "the radio's")
 			})
 		})
 	}

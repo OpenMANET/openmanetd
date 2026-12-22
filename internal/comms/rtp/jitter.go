@@ -88,6 +88,9 @@ type JitterBuffer struct {
 	count         int
 	prebuffer     int
 	maxDepth      int
+	// skipFrom is how many packets must wait behind a missing one until the reader skips
+	// it for good and counts the gap. Set when the buffer is built.
+	skipFrom int
 	// depthMask is maxDepth-1, valid because maxDepth is a power of two.
 	// Slot indexing uses seq & depthMask so the mapping is continuous
 	// across the uint16 sequence wrap (and avoids a hardware divide on
@@ -105,6 +108,10 @@ type JitterBuffer struct {
 	inGap bool
 	// cut is true once CatchUp has dropped packets of this stream.
 	cut bool
+	// replaced counts the packets of this stream that had to make room for newer ones. The
+	// reader never sees them, but the network did not lose them. passGapLocked takes off
+	// the ones that it passes.
+	replaced int
 }
 
 // NewJitterBuffer constructs a jitter buffer. maxDepth must be a power of
@@ -119,6 +126,7 @@ func NewJitterBuffer(prebuffer, maxDepth int) *JitterBuffer {
 	jb := &JitterBuffer{
 		prebuffer: prebuffer,
 		maxDepth:  maxDepth,
+		skipFrom:  maxDepth / 2,
 		depthMask: maxDepth - 1,
 	}
 
@@ -127,6 +135,16 @@ func NewJitterBuffer(prebuffer, maxDepth int) *JitterBuffer {
 
 		return &s
 	}
+
+	return jb
+}
+
+// NewCatchUpBuffer is NewJitterBuffer for a reader that calls CatchUp. Its backlog stays
+// short, so half a ring hardly ever waits behind a gap. Here one packet is enough for the
+// reader to skip the gap and count it. With none, it may be the end of a talk.
+func NewCatchUpBuffer(prebuffer, maxDepth int) *JitterBuffer {
+	jb := NewJitterBuffer(prebuffer, maxDepth)
+	jb.skipFrom = 1
 
 	return jb
 }
@@ -282,6 +300,7 @@ func (jb *JitterBuffer) pushLocked(seq uint16, payload []byte) bool {
 	if slot.valid && slot.seq != seq {
 		jb.ReleasePayload(slot.payload)
 		jb.count--
+		jb.replaced++
 	}
 
 	bufPtr := jb.payloadPool.Get().(*[]byte) //nolint:forcetypeassert
@@ -337,8 +356,8 @@ func (jb *JitterBuffer) popReadyLocked() (payload []byte, ready bool, skippedMis
 		return p, true, false
 	}
 
-	// If we've buffered a lot and still don't have the expected packet, skip it.
-	if jb.count >= jb.maxDepth/2 {
+	// If we've buffered enough and still don't have the expected packet, skip it.
+	if jb.count >= jb.skipFrom {
 		// Bucket the run exactly once on the first skip into a new gap.
 		if !jb.inGap {
 			jb.bucketGapRunLocked(jb.measureGapRunLocked())
@@ -470,7 +489,8 @@ func (jb *JitterBuffer) Flush() bool {
 // next. When the buffer runs empty after a cut, CatchUp therefore starts the stream over,
 // which costs the reader one prebuffer of silence.
 //
-// As with Flush, no counter moves.
+// A gap that a cut passes over is counted as when it is read, because the network lost it.
+// What CatchUp drops is not.
 func (jb *JitterBuffer) CatchUp() (dropped int) {
 	jb.mu.Lock()
 	defer jb.mu.Unlock()
@@ -484,14 +504,33 @@ func (jb *JitterBuffer) CatchUp() (dropped int) {
 	}
 
 	for ; jb.count > max(jb.prebuffer, 1); dropped++ {
-		jb.expected = jb.oldestLocked()
+		jb.passGapLocked()
 		jb.advancePastLocked()
 	}
 
-	jb.expected = jb.oldestLocked()
+	jb.passGapLocked()
 	jb.cut = true
 
 	return dropped
+}
+
+// passGapLocked moves the cursor to the oldest queued packet. The gap on the way counts as
+// it does for the reader. Packets that were replaced are taken off its start, because which
+// numbers they had is not known any more. Caller must hold jb.mu, and something must be
+// queued.
+func (jb *JitterBuffer) passGapLocked() {
+	oldest := jb.oldestLocked()
+
+	replaced := min(int(oldest-jb.expected), jb.replaced)
+	jb.replaced -= replaced
+	jb.expected += uint16(replaced)
+
+	if jb.expected != oldest {
+		jb.popReadyLocked() // finds the packet missing
+		jb.expected = oldest
+	}
+
+	jb.inGap = false
 }
 
 // oldestLocked returns the first queued sequence number at or after the cursor. Caller
@@ -526,6 +565,7 @@ func (jb *JitterBuffer) resetLocked() {
 	jb.started = false
 	jb.inGap = false
 	jb.cut = false
+	jb.replaced = 0
 	jb.lastPush = time.Time{}
 }
 

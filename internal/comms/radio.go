@@ -47,7 +47,7 @@ func (*CommsConfig) newRadioPath(rt *CommsRuntime) (*radioPath, error) {
 		}
 
 		pc.radioDecoder = dec
-		pc.radioJitter = rtp.NewJitterBuffer(rtp.PrebufferPackets, rtp.MaxDepth)
+		pc.radioJitter = rtp.NewCatchUpBuffer(rtp.PrebufferPackets, rtp.MaxDepth)
 	}
 
 	return &radioPath{
