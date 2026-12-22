@@ -256,3 +256,16 @@ func TestSyncDir_SyncFails(t *testing.T) {
 
 	require.ErrorContains(t, SyncDir(os.DevNull), "sync directory: ")
 }
+
+// The link's answer counts, also when the other file is gone again: a rename
+// after it could replace a third one.
+func TestCreate_NameTakenForAMoment(t *testing.T) {
+	dir := t.TempDir()
+	taken := func(from, to string) error {
+		return &os.LinkError{Op: "link", Old: from, New: to, Err: fs.ErrExist}
+	}
+
+	require.ErrorIs(t, create(filepath.Join(dir, "token"), []byte("new"), 0o600, taken, SyncDir), fs.ErrExist)
+
+	requireFiles(t, dir, map[string]string{})
+}
