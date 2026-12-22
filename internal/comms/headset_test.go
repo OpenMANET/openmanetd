@@ -1205,8 +1205,43 @@ func TestHeadset_CardLost(t *testing.T) {
 	})
 }
 
-// While the whole process stands still, no frame can come either. The first check after
-// that says nothing about the card.
+// The last frame came right after a check. That is the longest time until the loss shows
+// while the process does not stand still.
+func TestHeadset_CardLostAfterACheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newFakeHeadset(t)
+		h.run()
+
+		time.Sleep(headsetCheckInterval + 1)
+		h.lastMic().die()
+
+		time.Sleep(2*time.Second + headsetCheckInterval - 2)
+		h.requirePresent()
+		time.Sleep(1)
+		h.assertGone()
+	})
+}
+
+// Pauses between the frames do not add up.
+func TestHeadset_CardStutters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newFakeHeadset(t)
+		h.run()
+
+		for range 5 {
+			h.lastMic().die()
+			time.Sleep(2*time.Second - 1)
+			h.requirePresent()
+			h.lastMic().deliver()
+			time.Sleep(headsetCheckInterval)
+		}
+
+		h.requirePresent()
+	})
+}
+
+// While the whole process stands still, no frame can come either. A check that comes late
+// says nothing about a card without a new frame, and the 2 s go on at the next one.
 func TestHeadset_Standstill(t *testing.T) {
 	// start returns a headset with a talk going on and a loop that stands still for d from
 	// its next check on, which comes in 250 ms.
@@ -1234,8 +1269,8 @@ func TestHeadset_Standstill(t *testing.T) {
 			time.Sleep(headsetCheckInterval)
 			h.lastMic().die()
 
-			// The process goes on, and the card needs most of a check interval to deliver.
-			time.Sleep(3100*time.Millisecond + headsetCheckInterval - 1)
+			// The process goes on, and the card needs almost 2 s to deliver.
+			time.Sleep(3100*time.Millisecond + 2*time.Second - 1)
 			h.requirePresent()
 			h.lastMic().deliver()
 			time.Sleep(30 * time.Second)
@@ -1273,7 +1308,66 @@ func TestHeadset_Standstill(t *testing.T) {
 			time.Sleep(headsetCheckInterval)
 			h.lastMic().die()
 
-			time.Sleep(3100*time.Millisecond + headsetCheckInterval - 1)
+			time.Sleep(3100*time.Millisecond + 2*time.Second - 1)
+			h.requirePresent()
+			time.Sleep(1)
+			h.assertGone()
+		})
+	})
+
+	// The second one is too short to make a check late, and the card had no time between
+	// the two to deliver.
+	t.Run("twice in a row", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h, standStill := start(t)
+			standStill(3 * time.Second)
+			time.Sleep(headsetCheckInterval)
+			h.lastMic().die()
+			synctest.Wait()
+			standStill(2*headsetCheckInterval - 1)
+
+			time.Sleep(3*time.Second + 2*headsetCheckInterval)
+			h.requirePresent()
+			h.lastMic().deliver()
+			time.Sleep(30 * time.Second)
+			h.requirePresent()
+		})
+	})
+
+	// Every check is almost late, which makes the loss show as late as it can.
+	t.Run("again and again", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const still = 2*headsetCheckInterval - 1
+
+			h := newFakeHeadset(t)
+			h.rt.deviceConnected = func() bool {
+				time.Sleep(still)
+
+				return true
+			}
+			h.run()
+			h.press(control.PTTDown) // and it stands still for the first time
+
+			time.Sleep(3 * still)
+			h.lastMic().die()
+
+			time.Sleep(8*still - 1)
+			h.requirePresent()
+			time.Sleep(1)
+			h.assertGone()
+		})
+	})
+
+	// The check after it is not late, and the next one must not make up for the delay: eight
+	// checks have to take 2 s.
+	t.Run("just before the loss", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h, standStill := start(t)
+			standStill(2*headsetCheckInterval - 10*time.Millisecond)
+			time.Sleep(3*headsetCheckInterval - 10*time.Millisecond)
+			h.lastMic().die()
+
+			time.Sleep(2*time.Second - 1)
 			h.requirePresent()
 			time.Sleep(1)
 			h.assertGone()

@@ -33,6 +33,9 @@ const (
 	// lost, or as absent after it was opened. Frames come every 20 ms, also while nobody
 	// talks.
 	micSilenceLimit = 2 * time.Second
+	// micSilentChecks is micSilenceLimit in checks. A clock would also count the time in
+	// which the process stood still.
+	micSilentChecks = int(micSilenceLimit / headsetCheckInterval)
 
 	headsetReadyMsg   = "comms: headset ready"
 	headsetMissingMsg = "comms: no headset; the node goes on without one"
@@ -106,6 +109,9 @@ type headset struct {
 	// talkSince is when the headset's talk began to count towards RoapiMaxTalk. Zero while
 	// none does.
 	talkSince time.Time
+
+	lastFrame    time.Time // when the microphone's last frame came, at the last look
+	silentChecks int       // that found no newer frame and were not late, since lastFrame
 }
 
 // newHeadset prepares an attempt. A quiet one reports at debug level at most.
@@ -296,7 +302,12 @@ func (h *headset) awaitFrame(ctx context.Context) error {
 		return nil
 	}
 
-	for waited := time.Duration(0); mic.LastFrameAt().IsZero(); waited += frameDuration {
+	for waited := time.Duration(0); ; waited += frameDuration {
+		h.lastFrame = mic.LastFrameAt()
+		if !h.lastFrame.IsZero() {
+			return nil
+		}
+
 		if waited >= micSilenceLimit {
 			return errSoundSilent
 		}
@@ -305,8 +316,6 @@ func (h *headset) awaitFrame(ctx context.Context) error {
 			return fmt.Errorf("wait for the sound card: %w", ctx.Err())
 		}
 	}
-
-	return nil
 }
 
 // use handles the button's events until the headset is lost, and returns how. It returns
@@ -331,9 +340,9 @@ func (h *headset) use(ctx context.Context) error {
 			late := time.Since(lastCheck) >= headsetCheckLate
 			lastCheck = time.Now()
 
-			if late {
-				check.Reset(headsetCheckInterval) // or the next one could follow at once
-			} else if h.micSilent() {
+			check.Reset(headsetCheckInterval) // or the next one could follow at once
+
+			if h.micSilent(late) {
 				return errSoundGone
 			}
 		}
@@ -350,11 +359,21 @@ type frameClock interface{ LastFrameAt() time.Time }
 var _ frameClock = (*audio.BroadcastEncoder)(nil)
 
 // micSilent reports whether the sound card has stopped delivering frames, which is how
-// it shows that it was unplugged.
-func (h *headset) micSilent() bool {
+// it shows that it was unplugged. It runs once per check, and only checks that are not
+// late count against the card.
+func (h *headset) micSilent(late bool) bool {
 	mic, ok := h.rt.Broadcast().(frameClock)
+	if !ok {
+		return false
+	}
 
-	return ok && time.Since(mic.LastFrameAt()) >= micSilenceLimit
+	if frame := mic.LastFrameAt(); !frame.Equal(h.lastFrame) {
+		h.lastFrame, h.silentChecks = frame, 0
+	} else if !late {
+		h.silentChecks++
+	}
+
+	return h.silentChecks >= micSilentChecks
 }
 
 // limitTalk ends the headset's talk when it has gone on for RoapiMaxTalk while a radio
