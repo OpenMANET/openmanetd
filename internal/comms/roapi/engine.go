@@ -16,6 +16,12 @@ const (
 	// silentAfter is how long the engine waits for any message from the device
 	// before it gives the device up.
 	silentAfter = 15 * time.Second
+	// stalledAfter is how long a message may wait for a device that takes none before the
+	// engine gives the device up. The stream handler takes one more than the device does,
+	// the one that it cannot send. If the node has nothing else to say, the next one is a
+	// heartbeat, so a device that stops reading keeps its session for up to
+	// heartbeatAfter + stalledAfter.
+	stalledAfter = 15 * time.Second
 	// inboundDepth is how many messages from the device may wait for the engine.
 	// It is short on purpose: a slow engine then holds the device's stream back
 	// instead of collecting old audio.
@@ -338,6 +344,12 @@ func (l *loop) tick(now time.Time) {
 		return // the session ended between the tick and follow
 	}
 
+	if l.session.out.waitingFor() >= stalledAfter {
+		l.leave(ErrDeviceStalled)
+
+		return
+	}
+
 	l.limitDeviceTalk(now)
 	l.carryNodeVoice(now)
 
@@ -347,8 +359,9 @@ func (l *loop) tick(now time.Time) {
 	}
 }
 
-// send queues any message but audio for the device. If the device has stopped
-// reading, its session ends, and the next follow cleans up after it.
+// send queues any message but audio for the device. If there is no room, because the
+// device reads too slowly or not at all, its session ends, and the next follow cleans up
+// after it.
 func (l *loop) send(m NodeMessage) {
 	if l.stalled || l.session.out.push(m) {
 		return

@@ -11,8 +11,8 @@ import (
 )
 
 // maxControls is how many messages other than audio may wait for the device. They
-// are never dropped, so a device that lets more pile up has stopped reading, and
-// its session ends.
+// are never dropped, so this bounds their memory: with one more, the session ends as
+// stalled, even before stalledAfter.
 const maxControls = 64
 
 // errClosed ends a session that its own handler closed.
@@ -138,10 +138,11 @@ type outbox struct {
 	// that is still waiting covers everything queued after it.
 	wake chan struct{}
 
-	quietSince time.Time     // when a message was last queued or handed out; protected by mu
-	messages   []NodeMessage // protected by mu
+	quietSince   time.Time     // when a message was last queued or handed out; protected by mu
+	waitingSince time.Time     // since when Next has taken nothing although something waited; protected by mu
+	messages     []NodeMessage // protected by mu
 
-	mu    sync.Mutex // protects quietSince, messages and the field below
+	mu    sync.Mutex // protects quietSince, waitingSince, messages and the field below
 	audio int        // how many of messages are audio
 }
 
@@ -221,6 +222,7 @@ func (o *outbox) pop() (NodeMessage, bool) {
 	// allocate. The queue is short, and nearly always empty after this.
 	o.messages = slices.Delete(o.messages, 0, 1)
 	o.quietSince = time.Now()
+	o.waitingSince = o.quietSince
 
 	return m, true
 }
@@ -229,13 +231,26 @@ func (o *outbox) pop() (NodeMessage, bool) {
 //
 // Queueing counts as well as handing out. A message that waits will be sent as
 // soon as the reader is free, so a heartbeat next to it would be pointless. If the
-// reader does not come back at all, a heartbeat still joins the queue every 5 s,
-// until maxControls shows that the device has stalled.
+// reader does not come back at all, a heartbeat still joins the queue every 5 s, until
+// waitingFor shows that the device has stalled.
 func (o *outbox) quietFor() time.Duration {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
 	return time.Since(o.quietSince)
+}
+
+// waitingFor is how long Next has taken nothing although a message waited, 0 when none
+// waits. Old audio that makes room for new was not taken, so it does not count.
+func (o *outbox) waitingFor() time.Duration {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	if len(o.messages) == 0 {
+		return 0
+	}
+
+	return time.Since(o.waitingSince)
 }
 
 func (o *outbox) restartQuiet() {
@@ -247,8 +262,12 @@ func (o *outbox) restartQuiet() {
 
 // add appends one message. The caller holds mu.
 func (o *outbox) add(m NodeMessage) {
-	o.messages = append(o.messages, m)
 	o.quietSince = time.Now()
+	if len(o.messages) == 0 {
+		o.waitingSince = o.quietSince
+	}
+
+	o.messages = append(o.messages, m)
 }
 
 // dropOldestAudio removes the first audio message, wherever it is between the

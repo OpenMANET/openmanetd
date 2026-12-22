@@ -745,30 +745,106 @@ func askUntilTheEnd(s *roapi.Session, e *roapi.Engine) {
 	}
 }
 
-// TestSession_StalledReader: the device is alive but its messages are not being
-// sent. Heartbeats, one every 5 s, are the messages that pile up here.
+// TestSession_StalledReader: the device is alive, but it does not take its messages. The
+// 15 s count from the last one that it took, or from the first that had to wait if
+// nothing waited then.
 func TestSession_StalledReader(t *testing.T) {
-	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
-		d := &fakeDevice{t: t, session: open(t, e)}
+	const almost, past = 14900 * time.Millisecond, 200 * time.Millisecond
 
-		d.idle(mostControls * 5 * time.Second)
-		assert.False(t, ended(d.session), "%d may wait", mostControls)
+	// takeOne takes a single message.
+	takeOne := func(t *testing.T, d *fakeDevice) {
+		t.Helper()
 
-		d.idle(4900 * time.Millisecond)
-		assert.False(t, ended(d.session))
+		m, err := d.session.Next(t.Context())
+		require.NoError(t, err)
+		m.Release()
+	}
 
-		time.Sleep(200 * time.Millisecond)
-		assert.True(t, ended(d.session), "one more is too many")
-		require.ErrorIs(t, d.session.Err(), roapi.ErrDeviceStalled)
-		assert.Equal(t, []bool{true, false}, n.connectedCalls())
+	t.Run("it takes nothing", func(t *testing.T) {
+		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+			d := &fakeDevice{t: t, session: open(t, e)}
 
-		for range mostControls {
+			d.idle(5*time.Second + almost) // the first heartbeat waits from 5 s on
+			assert.False(t, ended(d.session))
+
+			time.Sleep(past)
+			assert.True(t, ended(d.session))
+			require.ErrorIs(t, d.session.Err(), roapi.ErrDeviceStalled)
+			assert.Equal(t, []bool{true, false}, n.connectedCalls())
+
+			for range 3 {
+				takeOne(t, d) // what waited is still there
+			}
+
 			_, err := d.session.Next(t.Context())
-			require.NoError(t, err)
-		}
+			require.ErrorIs(t, err, roapi.ErrDeviceStalled)
 
-		_, err := d.session.Next(t.Context())
-		assert.ErrorIs(t, err, roapi.ErrDeviceStalled)
+			dial(t, e) // the slot is free again
+		})
+	})
+
+	// The longest it can take: the node has nothing to say until the next heartbeat.
+	t.Run("it took everything before", func(t *testing.T) {
+		runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
+			d := &fakeDevice{t: t, session: open(t, e)}
+			d.idle(5100 * time.Millisecond)
+			takeOne(t, d)
+
+			d.idle(5*time.Second + almost)
+			assert.False(t, ended(d.session))
+
+			time.Sleep(past)
+			assert.ErrorIs(t, d.session.Err(), roapi.ErrDeviceStalled)
+		})
+	})
+
+	// The shortest: the next message waits already.
+	t.Run("it takes a message now and then", func(t *testing.T) {
+		runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
+			d := &fakeDevice{t: t, session: open(t, e)}
+
+			for range 5 {
+				d.idle(14 * time.Second)
+				require.False(t, ended(d.session), "slow, but not gone")
+				takeOne(t, d)
+			}
+
+			d.idle(almost)
+			assert.False(t, ended(d.session))
+
+			time.Sleep(past)
+			assert.ErrorIs(t, d.session.Err(), roapi.ErrDeviceStalled)
+		})
+	})
+
+	// New audio pushes the oldest out, which does not mean that the device took it.
+	t.Run("in a talk", func(t *testing.T) {
+		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+			d := unread(t, e).between()
+
+			d.live(almost, n.mesh[0])
+			assert.False(t, ended(d.session))
+
+			d.live(past, n.mesh[0])
+			require.ErrorIs(t, d.session.Err(), roapi.ErrDeviceStalled)
+
+			d.read()
+			<-d.finished
+
+			got := d.heard()
+			assert.Equal(t, "end 1", got[len(got)-1], "the talk ends before the session")
+		})
+	})
+
+	t.Run("too many wait at once", func(t *testing.T) {
+		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+			d := &fakeDevice{t: t, session: open(t, e)}
+			fillQueue(t, d.session, n)
+
+			d.talkStart(mostControls + 1)
+			synctest.Wait()
+			assert.ErrorIs(t, d.session.Err(), roapi.ErrDeviceStalled)
+		})
 	})
 }
 
