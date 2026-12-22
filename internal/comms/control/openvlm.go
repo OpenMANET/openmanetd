@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -60,24 +62,79 @@ type HIDDevice interface {
 // unit (e.g., an OpenVLM confirmed via the GPIO1 hardware strap).
 type HIDOpener func(vendorID, productID uint16, serial string) (HIDDevice, error)
 
-// hidDeviceWrapper decorates a *hid.Device so that Close also calls hid.Exit,
-// keeping HIDAPI initialisation and teardown balanced.
-type hidDeviceWrapper struct {
-	inner *hid.Device
+// hidReadStep is how long a read waits for a report before it looks whether the device was
+// closed. It bounds how long Close takes, and wakes the reader of a silent device 5 times
+// per second.
+const hidReadStep = 200 * time.Millisecond
+
+// hidInterrupted is how HIDAPI reports that a signal ended its wait. The Go runtime signals
+// its own threads, for example to collect garbage, so this is no failure of the device.
+// HIDAPI passes on only the text of the error.
+const hidInterrupted = "Interrupted system call"
+
+var errHIDClosed = errors.New("HID device is closed")
+
+// hidHandle is the part of *hid.Device that hidDeviceWrapper uses.
+type hidHandle interface {
+	ReadWithTimeout(p []byte, timeout time.Duration) (int, error)
+	Close() error
 }
 
+// hidDeviceWrapper makes a *hid.Device safe to close while it is read, and has Close also
+// call hid.Exit, keeping HIDAPI initialisation and teardown balanced.
+//
+// Closing a device in HIDAPI neither ends a waiting read nor waits for it before the device
+// is freed. So Read waits in steps, and Close waits for Read.
+type hidDeviceWrapper struct {
+	inner hidHandle
+	exit  func() error
+	// inUse holds a value while Read or Close uses inner. It is not a mutex because a read
+	// can hold it for as long as the button is not touched.
+	inUse   chan struct{}
+	closing atomic.Bool // tells Read to leave
+	closed  bool        // only used while holding inUse
+}
+
+func newHIDDevice(inner hidHandle, exit func() error) *hidDeviceWrapper {
+	return &hidDeviceWrapper{inner: inner, exit: exit, inUse: make(chan struct{}, 1)}
+}
+
+// Read waits for the next report. It returns an error when the device fails or is closed.
 func (w *hidDeviceWrapper) Read(b []byte) (int, error) {
-	n, err := w.inner.Read(b)
-	if err != nil {
-		return 0, fmt.Errorf("hid read: %w", err)
+	w.inUse <- struct{}{}
+
+	defer func() { <-w.inUse }()
+
+	for !w.closing.Load() {
+		n, err := w.inner.ReadWithTimeout(b, hidReadStep)
+		if err == nil {
+			return n, nil
+		}
+
+		if !errors.Is(err, hid.ErrTimeout) && err.Error() != hidInterrupted {
+			return 0, fmt.Errorf("hid read: %w", err)
+		}
 	}
 
-	return n, nil
+	return 0, errHIDClosed
 }
 
+// Close ends a waiting Read and closes the device once Read has returned. Only the first
+// call does something.
 func (w *hidDeviceWrapper) Close() error {
+	w.closing.Store(true)
+
+	w.inUse <- struct{}{}
+
+	defer func() { <-w.inUse }()
+
+	if w.closed {
+		return nil
+	}
+
+	w.closed = true
 	err := w.inner.Close()
-	_ = hid.Exit()
+	_ = w.exit()
 
 	return err
 }
@@ -99,7 +156,7 @@ func DefaultHIDOpener(vendorID, productID uint16, serial string) (HIDDevice, err
 			vendorID, productID, serial, err)
 	}
 
-	return &hidDeviceWrapper{inner: dev}, nil
+	return newHIDDevice(dev, hid.Exit), nil
 }
 
 // preferredOpenVLMSerial returns the USB serial of the first descriptor
