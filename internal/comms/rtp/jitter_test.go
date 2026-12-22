@@ -876,6 +876,59 @@ func TestJitterBuffer_GapHistogram_SingleFrame(t *testing.T) {
 	}
 }
 
+// ─── Memory ──────────────────────────────────────────────────────────────────
+
+// Every talk group brings 50 packets a second. AllocsPerRun rounds down, so what the pool
+// loses to a garbage collection, or to the race detector, does not show here.
+func TestJitterBuffer_ZeroAllocPerPacket(t *testing.T) {
+	packet := make([]byte, 100)
+
+	for name, handle := range map[string]func(t *testing.T, jb *JitterBuffer){
+		"played": func(t *testing.T, jb *JitterBuffer) {
+			t.Helper()
+
+			payload, _, _ := jb.PopReady()
+			if len(payload) != len(packet) { // require.Len would allocate
+				t.Errorf("played %d bytes", len(payload))
+			}
+
+			jb.ReleasePayload(payload)
+		},
+		"replaced by a newer one": func(*testing.T, *JitterBuffer) {},
+		"dropped": func(t *testing.T, jb *JitterBuffer) {
+			t.Helper()
+			require.True(t, jb.Flush())
+		},
+		"passed over": func(_ *testing.T, jb *JitterBuffer) { jb.AdvancePast() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			jb := NewJitterBuffer(1, MaxDepth)
+			seq := uint16(0)
+
+			assert.Zero(t, testing.AllocsPerRun(1000, func() {
+				require.True(t, jb.Push(seq, packet))
+				handle(t, jb)
+
+				seq++
+			}))
+		})
+	}
+}
+
+// Slices that did not come from the pool must not get into it.
+func TestJitterBuffer_ReleaseForeignPayload(t *testing.T) {
+	jb := NewJitterBuffer(1, MaxDepth)
+
+	assert.NotPanics(t, func() {
+		jb.ReleasePayload(nil)
+		jb.ReleasePayload(make([]byte, 100))
+		jb.ReleasePayload(make([]byte, MaxOpusPayloadSize+1))
+	})
+
+	pushRun(t, jb, 0, 1)
+	assert.Equal(t, []int{0}, playRun(jb, 1))
+}
+
 // ─── Flush and CatchUp ───────────────────────────────────────────────────────
 
 // pushRun stores one packet for each of the n sequence numbers from first on. Every

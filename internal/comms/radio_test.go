@@ -1606,8 +1606,8 @@ func TestPlayout_WaitsForNobody(t *testing.T) {
 	rt.txMu.Unlock()
 }
 
-// The callback for the device's voice. No mesh packet arrives here. One that is played or
-// dropped costs an allocation in JitterBuffer.ReleasePayload, with ROAPI and without.
+// The callback for the device's voice, while a mesh packet arrives with every frame. During
+// the headset's talk the packets replace each other, and otherwise they are dropped.
 func TestPlayout_ZeroAlloc(t *testing.T) {
 	cfg, rt := newRadioNode(t, 3)
 	require.NoError(t, rt.Ports[2].stopPlayback())
@@ -1615,6 +1615,8 @@ func TestPlayout_ZeroAlloc(t *testing.T) {
 	speaker := cfg.headsetSpeaker(rt)
 	frame := deviceFrame()
 	out := make([]int16, audiopool.FrameSize)
+	packet := make([]byte, 100)
+	seq := uint16(0)
 
 	for _, tt := range []struct {
 		name   string
@@ -1638,6 +1640,9 @@ func TestPlayout_ZeroAlloc(t *testing.T) {
 
 			assert.Zero(t, testing.AllocsPerRun(100, func() {
 				speaker.Put(frame)
+				require.True(t, rt.Ports[0].Jitter.Push(seq, packet))
+
+				seq++
 
 				for _, pc := range rt.Ports {
 					cfg.playoutOneFrame(pc, rt, pc.Jitter, out)

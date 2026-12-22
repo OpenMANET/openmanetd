@@ -131,9 +131,7 @@ func NewJitterBuffer(prebuffer, maxDepth int) *JitterBuffer {
 	}
 
 	jb.payloadPool.New = func() any {
-		s := make([]byte, MaxOpusPayloadSize)
-
-		return &s
+		return new([MaxOpusPayloadSize]byte)
 	}
 
 	return jb
@@ -303,8 +301,7 @@ func (jb *JitterBuffer) pushLocked(seq uint16, payload []byte) bool {
 		jb.replaced++
 	}
 
-	bufPtr := jb.payloadPool.Get().(*[]byte) //nolint:forcetypeassert
-	buf := (*bufPtr)[:len(payload)]
+	buf := jb.payloadPool.Get().(*[MaxOpusPayloadSize]byte)[:len(payload)] //nolint:forcetypeassert
 	copy(buf, payload)
 
 	slot.seq = seq
@@ -614,12 +611,12 @@ func (jb *JitterBuffer) bucketGapRunLocked(n int) {
 
 // releasePayload returns a jitter-buffer payload slice back to the pool.
 // Only pool-allocated slices (cap == MaxOpusPayloadSize) are accepted;
-// anything else (test slices, nil) is silently ignored.
+// anything else (test slices, nil) is silently ignored. The pool holds pointers
+// to arrays: a pointer to the slice would be a new allocation for every packet.
 func (jb *JitterBuffer) ReleasePayload(p []byte) {
 	if cap(p) != MaxOpusPayloadSize {
 		return
 	}
 
-	full := p[:cap(p)]
-	jb.payloadPool.Put(&full)
+	jb.payloadPool.Put((*[MaxOpusPayloadSize]byte)(p[:cap(p)]))
 }
