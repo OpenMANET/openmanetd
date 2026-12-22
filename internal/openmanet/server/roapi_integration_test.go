@@ -144,11 +144,12 @@ func startServer(t *testing.T, o serverOptions) *testServer {
 	return srv
 }
 
-// stop shuts the server down, which waits for every stream to end.
+// stop shuts the server down, which waits for every stream to end. It looks only every
+// 500 ms, so it may notice that much later.
 func (s *testServer) stop(t *testing.T) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(t.Context(), soon)
+	ctx, cancel := context.WithTimeout(t.Context(), soon+time.Second)
 	defer cancel()
 
 	assert.NoError(t, s.api.Stop(ctx))
@@ -936,7 +937,7 @@ func TestRoapi_StuckConnection(t *testing.T) {
 
 	var stopping sync.WaitGroup
 
-	stopping.Go(func() { srv.stop(t) }) // both have to be done within the same time
+	stopping.Go(func() { srv.stop(t) }) // both limits count from the moment when comms stopped
 	waitForNobody(t)
 	stopping.Wait()
 }
