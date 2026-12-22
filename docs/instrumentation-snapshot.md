@@ -124,7 +124,7 @@ so reading them does not stall the TX or RX paths.
 | `enabled` | bool | `true` when the comms runtime is published. When `false`, every other field in this section is zero by construction and should be read as "subsystem off", not "subsystem broken". |
 | `broadcasting` | bool | `true` when the TX gate is currently open (mid-PTT). |
 | `remote_rx_active` | bool | `true` when the half-duplex cache reports a remote packet was received recently; TX is blocked while this is set. |
-| `control_source` | string | Active PTT control source: `openvlm`, `nanoptt`, `web`, or `roip`. |
+| `control_source` | string | Active PTT control source: `openvlm`, `nanoptt`, `web`, `roip`, or `none` (no headset: no PTT button and no sound card). |
 | `active_talkgroup` | int | 1-based talk group currently active; 0 = never selected or comms down. See **comms.talkgroup** below. |
 | `talkgroup_events_dropped` | uint64 | Talk group events shed by bounded-buffer stream subscribers. See **comms.talkgroup** below. |
 | `broadcast_encoder` | object | TX-side audio encoder counters. |

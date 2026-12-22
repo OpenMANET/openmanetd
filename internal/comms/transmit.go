@@ -511,11 +511,11 @@ func (cfg *CommsConfig) runEventLoop(ctx context.Context, rt *CommsRuntime, src 
 	}
 
 	// In-run audio recovery: when hardware audio failed at startup (or the
-	// dongle was absent), periodically re-attempt init. Disabled in web
-	// mode, when audio is already up, or when the interval is unset (<= 0,
-	// the zero value used by unit tests). recoverC stays nil when disabled;
-	// a receive from a nil channel blocks forever, so the extra case is
-	// inert. Single attempt per tick on this goroutine — bounded by design.
+	// dongle was absent), periodically re-attempt init. Disabled without
+	// local audio (web and none), when audio is already up, or when the
+	// interval is unset (<= 0, the zero value used by unit tests). recoverC
+	// stays nil when disabled; a receive from a nil channel blocks forever, so
+	// the extra case is inert. Single attempt per tick on this goroutine — bounded by design.
 	// Accepted tradeoff: tryAudioRecovery is not ctx-aware, so ctx
 	// cancellation during an in-flight ALSA open leaves shutdown waiting
 	// behind that one attempt before Run can return.
@@ -525,7 +525,7 @@ func (cfg *CommsConfig) runEventLoop(ctx context.Context, rt *CommsRuntime, src 
 		recoverAttempts int
 	)
 
-	if cfg.ControlSource != controlSourceWeb && cfg.audioRecoveryInterval > 0 && rt.Broadcast() == nil {
+	if cfg.hasLocalAudio() && cfg.audioRecoveryInterval > 0 && rt.Broadcast() == nil {
 		recoverTick = time.NewTicker(cfg.audioRecoveryInterval)
 		defer recoverTick.Stop()
 

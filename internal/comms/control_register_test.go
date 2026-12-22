@@ -3,8 +3,11 @@ package comms
 import (
 	"testing"
 
-	"github.com/openmanet/openmanetd/internal/comms/control"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/openmanet/openmanetd/internal/comms/control"
 )
 
 // TestControlRegistry_KnownSourcesRegistered ensures every control source name
@@ -18,6 +21,7 @@ func TestControlRegistry_KnownSourcesRegistered(t *testing.T) {
 		controlSourceROIP,
 		controlSourceWeb,
 		defaultControlSourceNanoPTT,
+		controlSourceNone,
 	} {
 		name := name
 		t.Run(name, func(t *testing.T) {
@@ -36,8 +40,22 @@ func TestCommsConfig_Validate(t *testing.T) {
 		assert.NoError(t, cfg.Validate())
 	})
 
+	t.Run("none", func(t *testing.T) {
+		cfg := &CommsConfig{ControlSource: " None "}
+		assert.NoError(t, cfg.Validate())
+	})
+
 	t.Run("unknown", func(t *testing.T) {
 		cfg := &CommsConfig{ControlSource: "unsupported-source"}
 		assert.Error(t, cfg.Validate())
 	})
+}
+
+func TestNone_EventSourceIsIdle(t *testing.T) {
+	cfg := &CommsConfig{Log: zerolog.Nop(), ControlSource: controlSourceNone}
+
+	src, err := cfg.buildEventSource(&CommsRuntime{})
+
+	require.NoError(t, err)
+	assert.IsType(t, control.NewIdleSource(), src)
 }

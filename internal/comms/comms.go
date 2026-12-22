@@ -109,11 +109,10 @@ func (cfg *CommsConfig) sendToAllPorts(rt *CommsRuntime, payload []byte) {
 // ─── buildEventSource ─────────────────────────────────────────────────────────
 
 // buildEventSource constructs the PTT EventSource for cfg.ControlSource by
-// looking the name up in the control-source registry. The four supported
-// backends — "openvlm", "roip", "web", "nanoptt" — register themselves via
-// init() in control_register.go. Validate() (called from CommsManager.Enable)
-// rejects unknown sources up front; this function returns an error if a
-// caller still reaches it with an unregistered source.
+// looking the name up in the control-source registry. The backends register
+// themselves via init() in control_register.go. Validate() (called from
+// CommsManager.Enable) rejects unknown sources up front; this function returns
+// an error if a caller still reaches it with an unregistered source.
 func (cfg *CommsConfig) buildEventSource(rt *CommsRuntime) (control.EventSource, error) {
 	factory, ok := controlLookup(cfg.ControlSource)
 	if !ok {

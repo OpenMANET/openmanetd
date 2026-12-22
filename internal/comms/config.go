@@ -360,10 +360,23 @@ func (cfg *CommsConfig) applyDefaults() {
 	}
 }
 
+// hasLocalAudio reports whether the node plays and captures audio on a sound
+// card of its own. With the web source the browser does, and with none there is
+// no headset at all.
+func (cfg *CommsConfig) hasLocalAudio() bool {
+	switch normalizeControlSource(cfg.ControlSource) {
+	case controlSourceWeb, controlSourceNone:
+		return false
+	default:
+		return true
+	}
+}
+
 // linkSettings returns the live link alert settings. Nil LinkAlerts means
 // both features off. ROIP forces both off whatever the config says: the
 // speaker output feeds the attached radio, so a cue would go out over the
-// air. Called on every PTT press and from the watcher goroutine; it reads
+// air. So does none, which has no speaker for a cue and no PTT button to
+// refuse. Called on every PTT press and from the watcher goroutine; it reads
 // only fields fixed before Start publishes the Service and does not allocate.
 func (cfg *CommsConfig) linkSettings() linkwatch.Settings {
 	if cfg.LinkAlerts == nil {
@@ -372,7 +385,7 @@ func (cfg *CommsConfig) linkSettings() linkwatch.Settings {
 
 	s := cfg.LinkAlerts()
 
-	if normalizeControlSource(cfg.ControlSource) == controlSourceROIP {
+	if src := normalizeControlSource(cfg.ControlSource); src == controlSourceROIP || src == controlSourceNone {
 		s.NoPeersBlock = false
 		s.RestoredTone = false
 	}

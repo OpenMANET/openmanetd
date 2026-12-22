@@ -3,6 +3,7 @@ package comms
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -430,3 +431,36 @@ func (f *fakeBluetoothSession) ObservePTT(pressed bool) {
 func (f *fakeBluetoothSession) ObserveAudioReady(bool)   {}
 func (f *fakeBluetoothSession) ObserveButtonsReady(bool) {}
 func (f *fakeBluetoothSession) ObserveHFPReady(bool)     {}
+
+// ─── fakeChanReader ──────────────────────────────────────────────────────────
+
+// fakeChanReader is a PacketReader fed through a channel. It parks on channels
+// while it has nothing to deliver, so it works inside a synctest bubble, where
+// mockReader's polling loop would never let the bubble settle.
+type fakeChanReader struct {
+	packets chan mockPacket
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func newFakeChanReader() *fakeChanReader {
+	return &fakeChanReader{
+		packets: make(chan mockPacket),
+		closed:  make(chan struct{}),
+	}
+}
+
+func (f *fakeChanReader) ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error) {
+	select {
+	case pkt := <-f.packets:
+		return copy(b, pkt.data), pkt.src, nil
+	case <-f.closed:
+		return 0, netip.AddrPort{}, net.ErrClosed
+	}
+}
+
+func (f *fakeChanReader) Close() error {
+	f.once.Do(func() { close(f.closed) })
+
+	return nil
+}

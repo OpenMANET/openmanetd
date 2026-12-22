@@ -104,6 +104,10 @@ func init() {
 		return ws, nil
 	})
 
+	control.Register(controlSourceNone, func(control.ControlDeps) (control.EventSource, error) {
+		return control.NewIdleSource(), nil
+	})
+
 	control.Register(defaultControlSourceNanoPTT, func(deps control.ControlDeps) (control.EventSource, error) {
 		b, ok := deps.Backend.(*nanopttBackend)
 		if !ok || b == nil {
@@ -141,6 +145,8 @@ func (cfg *CommsConfig) buildControlDeps(rt *CommsRuntime) (control.ControlDeps,
 		deps.Backend = &bs22Backend{path: dbus.ObjectPath(cfg.BluetoothDevicePath), readiness: cfg.BluetoothSession}
 	case controlSourceBlueALSAXEvent:
 		// Bluetooth event sources connect to BlueZ and BlueALSA directly.
+	case controlSourceNone:
+		// No PTT button, so there is nothing to hand the source.
 	case controlSourceROIP:
 		deps.Backend = &roipBackend{
 			COSGPIOMask:    cfg.ROIPCOSGPIOMask,

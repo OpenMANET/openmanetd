@@ -185,9 +185,10 @@ const (
 )
 
 // initAudioIO wires up the local audio path for cfg.ControlSource. In web
-// mode it constructs a webaudio bridge; in non-web modes (openvlm, nanoptt,
-// roip) it tries to open the malgo capture/playback streams, retrying up to
-// audioInitAttempts times with cfg.audioInitRetryDelay between attempts.
+// mode it constructs a webaudio bridge, and with the none source it does
+// nothing. Otherwise it tries to open the malgo capture/playback streams,
+// retrying up to audioInitAttempts times with cfg.audioInitRetryDelay between
+// attempts.
 //
 // A failure to bring up local audio is non-fatal: the comms subsystem stays
 // alive so RTP relay between mesh peers continues, and the WebUI's
@@ -212,6 +213,10 @@ func (cfg *CommsConfig) initAudioIO(ctx context.Context, rt *CommsRuntime) func(
 			cfg.sendToAllPorts(rt, payload)
 		})
 
+		return nil
+	}
+
+	if !cfg.hasLocalAudio() {
 		return nil
 	}
 
@@ -323,9 +328,11 @@ func (cfg *CommsConfig) tryAudioRecovery(rt *CommsRuntime, attempt int) bool {
 	return true
 }
 
-// applyMixerStartup invokes the wired startup mixer re-apply, if any.
+// applyMixerStartup invokes the wired startup mixer re-apply, if any. Not with
+// the none source: the re-apply detects a sound card and sets its levels. The
+// web source keeps it, although it opens no streams.
 func (cfg *CommsConfig) applyMixerStartup() {
-	if cfg.AudioMixerStartup != nil {
+	if cfg.AudioMixerStartup != nil && normalizeControlSource(cfg.ControlSource) != controlSourceNone {
 		cfg.AudioMixerStartup()
 	}
 }
@@ -342,6 +349,14 @@ func (cfg *CommsConfig) detectALSACard() {
 	}
 
 	control.DetectAndSetALSACard(cfg.Log)
+}
+
+// detectCardAtStart detects the OpenVLM's ALSA card for the sources that open
+// that device.
+func (cfg *CommsConfig) detectCardAtStart() {
+	if cfg.hasLocalAudio() && (cfg.ControlSource == defaultCtrlSrc || cfg.ControlSource == controlSourceROIP) {
+		cfg.detectALSACard()
+	}
 }
 
 // seedActiveChannel derives the boot-time active talk group from the
@@ -372,12 +387,12 @@ func (cfg *CommsConfig) seedActiveChannel(rt *CommsRuntime) {
 
 // startAnnouncer wires the announcement player to the event registry.
 // Best-effort: clip decode failure logs and disables announcements
-// (mirroring the audio-init posture). Web mode is skipped — the browser
-// owns the speaker; it gets the event stream instead. The registry
-// listener is never removed: registry and player share the runtime's
-// lifetime, and Run exits with ctx.
+// (mirroring the audio-init posture). Skipped without local audio: in web mode
+// the browser owns the speaker and gets the event stream instead, and with the
+// none source there is no speaker. The registry listener is never removed:
+// registry and player share the runtime's lifetime, and Run exits with ctx.
 func (cfg *CommsConfig) startAnnouncer(ctx context.Context, rt *CommsRuntime) {
-	if rt.WebBridge != nil {
+	if !cfg.hasLocalAudio() {
 		return
 	}
 
@@ -416,8 +431,8 @@ func (cfg *CommsConfig) startAnnouncer(ctx context.Context, rt *CommsRuntime) {
 // RestoredCues.
 //
 // Busy, LastRemoteRx and OnRestored run on the watcher goroutine. Busy and
-// LastRemoteRx read only atomics; OnRestored hands off to the announcer or
-// queues one beep frame, and neither blocks.
+// LastRemoteRx read only atomics; OnRestored (playRestoredCue) hands off to the
+// announcer or queues one beep frame, and neither blocks.
 func (cfg *CommsConfig) startLinkWatch(rt *CommsRuntime) {
 	rt.Link = linkwatch.New(cfg.Log, linkwatch.Deps{
 		Probe:        cfg.LinkProbe.Counts,
@@ -427,13 +442,17 @@ func (cfg *CommsConfig) startLinkWatch(rt *CommsRuntime) {
 		Busy: func() bool {
 			return rt.Broadcasting.Load() || cfg.isReceivingRemote(rt)
 		},
-		OnRestored: func() {
-			if rt.WebBridge == nil {
-				cfg.playCue(rt, announce.CueLinkRestored)
-			}
-		},
-		Now: cfg.linkNow,
+		OnRestored: func() { cfg.playRestoredCue(rt) },
+		Now:        cfg.linkNow,
 	})
+}
+
+// playRestoredCue plays the link-restored cue on the local speaker. A node
+// without one stays silent; in web mode the bridge relays the cue to browsers.
+func (cfg *CommsConfig) playRestoredCue(rt *CommsRuntime) {
+	if cfg.hasLocalAudio() && rt.WebBridge == nil {
+		cfg.playCue(rt, announce.CueLinkRestored)
+	}
 }
 
 // lastRemoteRx returns the newest peer RTP arrival across every port, muted
@@ -529,11 +548,7 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 		return err
 	}
 
-	if cfg.ControlSource != controlSourceWeb {
-		if cfg.ControlSource == defaultCtrlSrc || cfg.ControlSource == controlSourceROIP {
-			control.DetectAndSetALSACard(cfg.Log)
-		}
-	}
+	cfg.detectCardAtStart()
 
 	cfg.applyMixerStartup()
 
