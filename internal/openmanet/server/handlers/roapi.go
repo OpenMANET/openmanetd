@@ -16,7 +16,6 @@ import (
 	"github.com/openmanet/openmanetd/internal/comms"
 	"github.com/openmanet/openmanetd/internal/comms/roapi"
 	"github.com/openmanet/openmanetd/internal/comms/talkgroup"
-	"github.com/openmanet/openmanetd/internal/config"
 	"github.com/rs/zerolog"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
@@ -43,7 +42,6 @@ var (
 // translates between its messages and those of the RPC, and ends the stream.
 type RoapiService struct {
 	Log     zerolog.Logger
-	Cfg     *config.Config
 	Service func() *comms.Service // the running comms service, nil while comms is off
 }
 
@@ -128,6 +126,9 @@ func (c *streamControl) allowWrites() {
 // streamBody is a request body that reports a lost connection as a canceled context. The
 // server cancels the context only a moment after it breaks the body. For an error in
 // between, connect would blame a message of the device.
+//
+// The server also breaks the body when a device sends more or less than its Content-Length
+// says. That counts as a lost connection too, since the errors cannot be told apart.
 type streamBody struct{ io.ReadCloser }
 
 func (b streamBody) Read(p []byte) (int, error) {
@@ -166,7 +167,7 @@ func (s *RoapiService) StreamAudio(ctx context.Context, stream *audioStream) err
 
 	engine := service.Roapi()
 	if engine == nil {
-		return s.refuse(stream, s.notRunning(service))
+		return s.refuse(stream, notRunning(service))
 	}
 
 	session, err := engine.Connect(roapi.Device{Name: hello.GetName(), Version: hello.GetVersion(), Address: stream.Peer().Addr})
@@ -225,14 +226,15 @@ func (s *RoapiService) refuse(stream *audioStream, err error) error {
 	return err
 }
 
-// notRunning says why there is no engine.
-func (s *RoapiService) notRunning(service *comms.Service) error {
+// notRunning says why there is no engine. That depends on the settings that comms runs
+// with. The saved ones may differ, for example while a Bluetooth headset is being set up.
+func notRunning(service *comms.Service) error {
 	reason := "Radio over API is off"
 
 	switch {
 	case service == nil:
 		reason = "comms is off"
-	case s.Cfg.GetCommsRoapiEnable() && !comms.RoapiAvailable(s.Cfg.GetCommsControlSource(), s.Cfg.GetCommsBluetoothPttEnable()):
+	case service.Cfg.RoapiEnable && !comms.RoapiAvailable(service.Cfg.ControlSource, service.Cfg.EnableBluetoothPtt):
 		reason = "Radio over API is not available with this control source"
 	}
 

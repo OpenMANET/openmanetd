@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"math"
 	"math/rand"
 	"net/http"
 	"time"
@@ -295,9 +296,14 @@ func NewAPIServer(cfg APIServer) *APIServer {
 
 	roapiPath, roapiHandler := roapiconnect.NewRoapiServiceHandler(&handlers.RoapiService{
 		Log:     cfg.Log,
-		Cfg:     cfg.Cfg,
 		Service: comms.Default,
-	}, connect.WithInterceptors(validateInterceptor), connect.WithReadMaxBytes(roapiMaxMessage))
+	},
+		connect.WithInterceptors(validateInterceptor),
+		connect.WithReadMaxBytes(roapiMaxMessage),
+		// Never compress. Clients accept gzip by default, and to compress a frame of audio
+		// costs far more CPU than all else that is done with it.
+		connect.WithCompressMinBytes(math.MaxInt),
+	)
 	api.Handle(roapiPath, roapiHandler)
 
 	// Register auth endpoints. Login and logout are only available when

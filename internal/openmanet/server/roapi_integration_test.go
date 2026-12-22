@@ -86,7 +86,6 @@ type serverOptions struct {
 	listener    net.Listener  // a TCP port of 127.0.0.1 when nil
 	dial        dialFunc
 	clientHTTP2 *http.HTTP2Config
-	adjust      func(s *http.Server)
 }
 
 func startServer(t *testing.T, o serverOptions) *testServer {
@@ -119,9 +118,6 @@ func startServer(t *testing.T, o serverOptions) *testServer {
 	})
 
 	srv.api.ApiServer.ReadTimeout = max(o.readTimeout, time.Second)
-	if o.adjust != nil {
-		o.adjust(srv.api.ApiServer)
-	}
 
 	listener := o.listener
 	if listener == nil {
@@ -376,6 +372,16 @@ func (d *device) send(t *testing.T, m *roapiv1.StreamAudioRequest) {
 	require.NoError(t, d.stream.Send(m))
 }
 
+// sendLast sends a message for which the node ends the stream. The node may do that before
+// the client has written all of the message, and Send then fails with io.EOF.
+func (d *device) sendLast(t *testing.T, m *roapiv1.StreamAudioRequest) {
+	t.Helper()
+
+	if err := d.stream.Send(m); !errors.Is(err, io.EOF) {
+		require.NoError(t, err)
+	}
+}
+
 // receive returns the next message from the node that is not a heartbeat.
 func (d *device) receive(t *testing.T) *roapiv1.StreamAudioResponse {
 	t.Helper()
@@ -532,7 +538,7 @@ func TestRoapi_Refusals(t *testing.T) {
 
 		d := srv.open(t, bearer(srv.token))
 		if first != nil {
-			d.send(t, first)
+			d.sendLast(t, first)
 		}
 
 		before, err := d.receiveEnd(t)
@@ -547,17 +553,23 @@ func TestRoapi_Refusals(t *testing.T) {
 		assertRefused(t, connect.CodeFailedPrecondition, "comms is off", refuse(t, srv, hello("gateway")))
 	})
 
-	notRunning := map[string]struct{ settings, text string }{
-		"off":                  {"comms: {enable: true, controlSource: openvlm}", "Radio over API is off"},
-		"off and unavailable":  {"comms: {enable: true, controlSource: web}", "Radio over API is off"},
-		"unavailable":          {"comms: {enable: true, controlSource: web, roapi: {enable: true}}", "not available with this control source"},
-		"with a Bluetooth PTT": {"comms: {enable: true, bluetoothPtt: {enable: true}, roapi: {enable: true}}", "not available with this control source"},
+	// What counts is what comms runs with. The saved settings have ROAPI on in each case.
+	// The last one is a node on which a Bluetooth headset is being set up.
+	notRunning := map[string]struct {
+		cfg  comms.CommsConfig
+		text string
+	}{
+		"off":                            {comms.CommsConfig{ControlSource: "openvlm"}, "Radio over API is off"},
+		"off and unavailable":            {comms.CommsConfig{ControlSource: "web"}, "Radio over API is off"},
+		"unavailable":                    {comms.CommsConfig{ControlSource: "web", RoapiEnable: true}, "not available with this control source"},
+		"with a Bluetooth PTT":           {comms.CommsConfig{ControlSource: "openvlm", EnableBluetoothPtt: true, RoapiEnable: true}, "not available with this control source"},
+		"with other settings than saved": {comms.CommsConfig{ControlSource: "bs22", RoapiEnable: true}, "not available with this control source"},
 	}
 	for name, tt := range notRunning {
 		t.Run(name, func(t *testing.T) {
-			srv := startServer(t, serverOptions{settings: tt.settings, commsOff: true})
+			srv := startServer(t, serverOptions{commsOff: true})
 
-			comms.SetDefault(&comms.Service{Rt: &comms.CommsRuntime{}})
+			comms.SetDefault(&comms.Service{Cfg: &tt.cfg, Rt: &comms.CommsRuntime{}})
 			t.Cleanup(func() { comms.SetDefault(nil) })
 
 			assertRefused(t, connect.CodeFailedPrecondition, tt.text, refuse(t, srv, hello("gateway")))
@@ -886,12 +898,13 @@ func TestRoapi_StuckClient(t *testing.T) {
 
 // TestRoapi_StuckConnection has a device that stops reading from its socket, which is also
 // what one that lost its radio link looks like. The node can then not even send the frame
-// that ends the stream. The server has the settings of the daemon, and so has the shutdown.
+// that ends the stream. The server has the settings of the daemon.
 func TestRoapi_StuckConnection(t *testing.T) {
 	deaf := make(chan struct{})
 
 	srv := startServer(t, serverOptions{
-		listener: smallBuffers(t),
+		readTimeout: 30 * time.Second,
+		listener:    smallBuffers(t),
 		dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
 			if err != nil {
@@ -1092,6 +1105,128 @@ func TestRoapi_SettingsChange(t *testing.T) {
 	srv.connect(t, "gateway").startTalk(t, 1)
 }
 
+// TestRoapi_Compression checks that the node sends everything as it is. To compress costs a
+// small router much more than all else that it does with a frame. It still understands a
+// device that compresses. Every ConnectRPC client says that it accepts gzip.
+func TestRoapi_Compression(t *testing.T) {
+	const frames = 3
+
+	for name, tt := range map[string]struct {
+		options []connect.ClientOption
+		sends   string
+	}{
+		"a client with the defaults":    {nil, ""},
+		"a client that compresses, too": {[]connect.ClientOption{connect.WithSendGzip()}, "gzip"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := startServer(t, serverOptions{})
+			httpClient, _ := srv.transport(t)
+			spy := &spyTransport{RoundTripper: httpClient.Transport}
+
+			ctx, cancel := context.WithTimeout(t.Context(), tooLong)
+			defer cancel()
+
+			stream, err := roapiv1connect.NewRoapiServiceClient(&http.Client{Transport: spy}, srv.url, tt.options...).StreamAudio(ctx)
+			require.NoError(t, err)
+
+			d := &device{stream: stream}
+			d.send(t, hello("gateway"))
+			require.NotNil(t, d.receive(t).GetReady())
+			require.Contains(t, spy.request.Get("Connect-Accept-Encoding"), "gzip")
+			require.Equal(t, tt.sends, spy.request.Get("Connect-Content-Encoding"))
+			eventually(t, srv.node.hasDevice, "the node knows the device")
+
+			d.startTalk(t, 1)
+
+			for number := range frames {
+				d.send(t, audio(1, uint32(number), frame(number)))
+			}
+
+			d.send(t, talkEnd(1))
+			eventually(t, func() bool { return !srv.node.isTransmitting() }, "the talk ends")
+			assertFrames(t, frames, srv.node.sentFrames())
+
+			srv.node.mesh.say(frames)
+			require.NotNil(t, d.receive(t).GetTalkStart())
+
+			for number := range frames {
+				assert.True(t, bytes.Equal(frame(number), d.receive(t).GetAudio().GetData()))
+			}
+
+			require.NotNil(t, d.receive(t).GetTalkEnd())
+			srv.comms.Disable()
+
+			_, err = d.receiveEnd(t)
+			assertCode(t, connect.CodeUnavailable, err)
+
+			// Connect puts a byte of flags and the length before each message.
+			messages := 0
+
+			for rest := spy.response.Bytes(); len(rest) > 0; messages++ {
+				assert.Zero(t, rest[0]&1, "message %d is not compressed", messages)
+				rest = rest[5+binary.BigEndian.Uint32(rest[1:]):]
+			}
+
+			assert.GreaterOrEqual(t, messages, 1+1+1+frames+1+1, "Ready, the result, a talk and the reason")
+		})
+	}
+}
+
+// spyTransport keeps the headers of the last request and the body of its answer.
+type spyTransport struct {
+	http.RoundTripper
+
+	request  http.Header
+	response bytes.Buffer
+}
+
+func (s *spyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.request = r.Header.Clone()
+
+	response, err := s.RoundTripper.RoundTrip(r)
+	if err != nil {
+		return nil, fmt.Errorf("round trip: %w", err)
+	}
+
+	response.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.TeeReader(response.Body, &s.response), response.Body}
+
+	return response, nil
+}
+
+// TestRoapi_Preflight shows that the stream's own route leaves the preflight of a browser
+// as it is for every other call, which means before any token or login.
+func TestRoapi_Preflight(t *testing.T) {
+	const origin = "http://10.41.1.1:8081"
+
+	srv := startServer(t, serverOptions{auth: true})
+	client, _ := srv.transport(t)
+
+	preflight := func(path string) (int, http.Header) {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodOptions, srv.url+path, http.NoBody)
+		require.NoError(t, err)
+		request.Header.Set("Origin", origin)
+		request.Header.Set("Access-Control-Request-Method", http.MethodPost)
+
+		response, err := client.Do(request)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+		response.Header.Del("Date")
+
+		return response.StatusCode, response.Header
+	}
+
+	status, header := preflight(roapiv1connect.RoapiServiceStreamAudioProcedure)
+	assert.Equal(t, http.StatusNoContent, status)
+	assert.Equal(t, origin, header.Get("Access-Control-Allow-Origin"))
+
+	wantStatus, want := preflight(dashboardStatusPath)
+	assert.Equal(t, wantStatus, status)
+	assert.Equal(t, want, header)
+}
+
 // TestRoapi_IgnoredMessages sends what a node has to ignore.
 func TestRoapi_IgnoredMessages(t *testing.T) {
 	unknown := &roapiv1.StreamAudioRequest{}
@@ -1134,7 +1269,7 @@ func TestRoapi_MessageSize(t *testing.T) {
 	eventually(t, func() bool { return srv.comms.counters().DroppedSize == 1 }, "it is no frame, so the engine drops it")
 	require.True(t, srv.comms.status().Connected)
 
-	d.send(t, sized(limit+1))
+	d.sendLast(t, sized(limit+1))
 
 	_, err := d.receiveEnd(t)
 	assertCode(t, connect.CodeResourceExhausted, err)
@@ -1194,7 +1329,7 @@ func TestRoapi_CutOffMessage(t *testing.T) {
 // spyCodec is the codec for protobuf messages. It also shows each audio message to the
 // test, right before it is written out or after it was read.
 type spyCodec struct {
-	writing  func(m *roapiv1.StreamAudioResponse)
+	writing  func(m *roapiv1.StreamAudioResponse) error
 	read     func()
 	readyErr error // why Ready cannot be written
 }
@@ -1205,7 +1340,9 @@ func (c spyCodec) Marshal(v any) ([]byte, error) {
 	if m, ok := v.(*roapiv1.StreamAudioResponse); ok {
 		switch {
 		case m.GetAudio() != nil:
-			c.writing(m)
+			if err := c.writing(m); err != nil {
+				return nil, err
+			}
 		case m.GetReady() != nil && c.readyErr != nil:
 			return nil, c.readyErr
 		}
@@ -1237,7 +1374,7 @@ func startHandler(t *testing.T, codec connect.Codec, wrap func(http.Handler) htt
 	t.Cleanup(srv.comms.Disable)
 
 	_, handler := roapiv1connect.NewRoapiServiceHandler(
-		&handlers.RoapiService{Log: log, Cfg: newConfig(t, ""), Service: comms.Default}, connect.WithCodec(codec))
+		&handlers.RoapiService{Log: log, Service: comms.Default}, connect.WithCodec(codec))
 
 	listening := httptest.NewUnstartedServer(wrap(handler))
 	listening.Config.Protocols = new(http.Protocols)
@@ -1284,7 +1421,7 @@ func TestRoapi_LostHasOneName(t *testing.T) {
 	lose := func(t *testing.T, talk bool, before func(r *http.Request) *http.Request, after func()) {
 		t.Helper()
 
-		srv := startHandler(t, spyCodec{writing: func(*roapiv1.StreamAudioResponse) {}}, func(next http.Handler) http.Handler {
+		srv := startHandler(t, spyCodec{writing: func(*roapiv1.StreamAudioResponse) error { return nil }}, func(next http.Handler) http.Handler {
 			return handlers.WithResponseController(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				next.ServeHTTP(w, before(r))
 			}))
@@ -1393,6 +1530,36 @@ func TestRoapi_ReadyCannotBeSent(t *testing.T) {
 	assert.Empty(t, srv.log.entries(t), "the device was never connected")
 }
 
+// TestRoapi_BufferIsFreeAfterAFailedSend has a node that fails to write each frame. The
+// buffer of the frame has to come back all the same, for the next session to use.
+func TestRoapi_BufferIsFreeAfterAFailedSend(t *testing.T) {
+	const sessions = 20
+
+	// With one processor, the pool gives out the buffer that came back last.
+	processors := runtime.GOMAXPROCS(1)
+
+	t.Cleanup(func() { runtime.GOMAXPROCS(processors) })
+
+	pcm := make(map[*byte]bool)
+	srv := startHandler(t, spyCodec{writing: func(m *roapiv1.StreamAudioResponse) error {
+		pcm[&m.GetAudio().GetData()[0]] = true
+
+		return errors.New("no more memory")
+	}}, handlers.WithResponseController)
+
+	for range sessions {
+		d := srv.connect(t, "gateway")
+		srv.node.mesh.say(1)
+
+		_, err := d.receiveEnd(t)
+		assertRefused(t, connect.CodeInternal, "no more memory", err)
+		waitForNobody(t)
+		eventually(t, func() bool { return !srv.node.hasDevice() }, "the engine has cleaned up")
+	}
+
+	assert.Less(t, len(pcm), sessions, "the buffers are given back") // see the next test
+}
+
 // TestRoapi_BufferIsFreeOnlyAfterSend writes each frame of a talk out only when the engine
 // has filled the buffer of the next one. A buffer that was given back too early would hold
 // that next frame by then.
@@ -1410,7 +1577,7 @@ func TestRoapi_BufferIsFreeOnlyAfterSend(t *testing.T) {
 		written = make(map[*roapiv1.StreamAudioResponse]bool)
 	)
 
-	srv = startHandler(t, spyCodec{read: func() {}, writing: func(m *roapiv1.StreamAudioResponse) {
+	srv = startHandler(t, spyCodec{read: func() {}, writing: func(m *roapiv1.StreamAudioResponse) error {
 		pcm[&m.GetAudio().GetData()[0]] = true
 		written[m] = true
 
@@ -1421,6 +1588,8 @@ func TestRoapi_BufferIsFreeOnlyAfterSend(t *testing.T) {
 		for srv.comms.counters().FramesToDevice < next {
 			<-ticker.C
 		}
+
+		return nil
 	}}, handlers.WithResponseController)
 	d := srv.connect(t, "gateway")
 	srv.node.mesh.say(frames)
@@ -1434,8 +1603,10 @@ func TestRoapi_BufferIsFreeOnlyAfterSend(t *testing.T) {
 	assertFrames(t, frames, got)
 	require.NotNil(t, d.receive(t).GetTalkEnd())
 
-	// The end of the talk was written after the last frame, so the maps are complete.
-	assert.Less(t, len(pcm), frames/2, "the buffers are given back")
+	// The end of the talk was written after the last frame, so the maps are complete. If no
+	// buffer came back, there would be one for each frame. There is no lower limit to rely
+	// on: with the race detector, a sync.Pool drops every fourth buffer that it is given.
+	assert.Less(t, len(pcm), frames, "the buffers are given back")
 	assert.Len(t, written, 1, "one message serves for all frames")
 }
 
@@ -1482,7 +1653,7 @@ func TestRoapi_NeedsItsOwnRoute(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			srv := startHandler(t, spyCodec{}, wrap)
 			d := srv.open(t, nil)
-			_ = d.stream.Send(hello("gateway")) // fails if the node's answer is faster
+			d.sendLast(t, hello("gateway"))
 
 			before, err := d.receiveEnd(t)
 			assert.Empty(t, before)

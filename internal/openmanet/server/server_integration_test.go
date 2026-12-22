@@ -57,6 +57,16 @@ func sendPreflight(t *testing.T, srv *httptest.Server, origin string) *http.Resp
 	return resp
 }
 
+// The streams of ROAPI and of the web audio last for hours. A write timeout would end them.
+func TestAPIServer_HasNoWriteTimeout(t *testing.T) {
+	api := server.NewAPIServer(server.APIServer{
+		Cfg: config.NewWithoutWatch(viper.New()),
+		Log: zerolog.Nop(),
+	})
+
+	assert.Zero(t, api.ApiServer.WriteTimeout)
+}
+
 func TestAPIServerCORS_untrustedOriginPreflightRejected(t *testing.T) {
 	srv := newCORSTestServer(t)
 
