@@ -90,8 +90,10 @@ func (e *Engine) Run(ctx context.Context) {
 }
 
 // Stop ends the session, if there is one, with ErrStopped, and every later Connect fails
-// with it too. Run does that itself at its end. Stop is for an engine that may never have
-// run, so that no device waits for it.
+// with it too, so that no device waits for an engine that is not there. It is for an engine
+// whose Run has returned, where it finds nothing left to do, or never started. To stop one
+// that runs, end the ctx of Run: only then does the device get the end of a talk before
+// the end of its session.
 func (e *Engine) Stop() {
 	if last := e.refuseNew(); last != nil {
 		last.end(ErrStopped)
