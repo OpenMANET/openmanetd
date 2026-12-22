@@ -236,94 +236,121 @@ const (
 
 // Config holds the application configuration values with automatic reloading support.
 type Config struct {
-	v                                         *viper.Viper
-	rename                                    func(from, to string) error // os.Rename except in tests
-	OpenMANETFrontendTLSHostPort              string
-	CommsNanoPTTDeviceName                    string
-	AlfredMode                                string
-	AlfredBatInterface                        string
-	OpenMANETFrontendTLSCertFile              string
-	MeshNetInterface                          string
-	CommsNanoPTTDevicePath                    string
-	CommsBluetoothPttBluetoothOutputDevice    string
-	DBFile                                    string
-	CommsControlSource                        string
+	v      *viper.Viper
+	rename func(from, to string) error // os.Rename except in tests
+
+	// Network, API and frontend.
+	MeshNetInterface             string
+	OpenMANETAPIAddress          string
+	OpenMANETCommsAPIAddress     string
+	OpenMANETFrontendHostPort    string
+	OpenMANETFrontendTLSHostPort string
+	OpenMANETFrontendTLSCertFile string
+	OpenMANETFrontendTLSKeyFile  string
+
+	// Storage, runtime and debugging.
+	DBFile                     string
+	RuntimeMemLimit            string
+	DebugPprofAddress          string
+	InstrumentationSnapshotDir string
+
+	// Alfred, BLOS, GNSS, sign-in and the terminal.
+	AlfredMode               string
+	AlfredBatInterface       string
+	AlfredSocketPath         string
+	BLOSAdvertisedMeshSubnet string
+	GNSSSource               string
+	GNSSCoTUID               string
+	AuthPAMService           string
+	TerminalShell            string
+
+	// Comms.
 	CommsProtocol                             string
+	CommsControlSource                        string
+	CommsNanoPTTDeviceName                    string
+	CommsNanoPTTDevicePath                    string
 	CommsBluetoothPttBluetoothInputDevice     string
+	CommsBluetoothPttBluetoothOutputDevice    string
 	CommsBluetoothPttBluetoothAudioDeviceHint string
-	OpenMANETFrontendHostPort                 string
-	AlfredSocketPath                          string
-	OpenMANETFrontendTLSKeyFile               string
-	OpenMANETAPIAddress                       string
-	OpenMANETCommsAPIAddress                  string
-	RuntimeMemLimit                           string
-	DebugPprofAddress                         string
-	AuthPAMService                            string
-	GNSSCoTUID                                string
-	GNSSSource                                string
-	InstrumentationSnapshotDir                string
-	BLOSAdvertisedMeshSubnet                  string
-	TerminalShell                             string
 	CommsAudioSpeakerControl                  string
 	CommsAudioMicControl                      string
 	CommsAudioAGCControl                      string
-	onChangeCallbacks                         []func(*Config)
-	AlfredNodeExpiry                          time.Duration
-	BLOSStatusWorkerInterval                  int
-	MeshTopologyDeltaSampleInterval           int
-	MeshTopologyMaxDeltaSamples               int
-	InstrumentationIntervalSecs               int
-	OpenMANETWebsocketPort                    int
-	CommsEncoderComplexity                    int
-	CommsPacketLossPerc                       int
-	CommsDSCP                                 int
-	CommsPlaybackLatencyMs                    int
-	CommsCaptureLatencyMs                     int
-	CommsCaptureFramesPerBuffer               int
-	CommsAudioSpeakerVolume                   int
-	CommsAudioMicVolume                       int
-	RuntimeGoGC                               int
-	RuntimeGOMAXPROCS                         int
-	AuthSessionMaxAgeSecs                     int
-	AuthSessionMaxSize                        int
-	mu                                        sync.RWMutex
-	persistMu                                 sync.Mutex // serializes reads and writes of the config file; taken before mu
-	CommsMicGain                              float32
-	AlfredDataTypeAddressReserv               bool
-	AlfredDataTypeNode                        bool
-	BatmanMulticastForceflood                 bool
-	CommsDebug                                bool
-	CommsGPIOSelectorEnable                   bool
-	CommsEnable                               bool
-	CommsTrace                                bool
-	CommsNanoPTTEnable                        bool
-	CommsBluetoothPttEnable                   bool
-	CommsAudioAGC                             bool
-	CommsAudioAGCSet                          bool
-	CommsLinkAlertsNoPeersBlock               bool
-	CommsLinkAlertsRestoredTone               bool
-	CommsLinkAlertsRestoredAfter              time.Duration
-	CommsLinkAlertsPeerTimeout                time.Duration
-	CommsRoapiMaxTalk                         time.Duration
-	CommsRoapiTalkgroup                       int // 0 means unset
-	CommsRoapiEnable                          bool
-	BluetoothManaged                          bool
-	ResetDBOnStart                            bool
-	EnableGNSS                                bool
-	GNSSSendAsNMEA                            bool
-	GNSSSendAsCoT                             bool
-	DebugPprof                                bool
-	AlfredDataTypePosition                    bool
-	AlfredEnable                              bool
-	AlfredDataTypeGateway                     bool
-	AlfredDataTypeMeshNeighbors               bool
-	CommsLoopback                             bool
-	BLOSEnable                                bool
-	AuthEnable                                bool
-	SetupEnabled                              bool
-	SetupComplete                             bool
-	InstrumentationEnable                     bool
-	TerminalEnable                            bool
+
+	onChangeCallbacks []func(*Config)
+
+	// Times.
+	AlfredNodeExpiry             time.Duration
+	CommsLinkAlertsRestoredAfter time.Duration
+	CommsLinkAlertsPeerTimeout   time.Duration
+	CommsRoapiMaxTalk            time.Duration
+
+	// Numbers.
+	OpenMANETWebsocketPort          int
+	BLOSStatusWorkerInterval        int
+	MeshTopologyDeltaSampleInterval int
+	MeshTopologyMaxDeltaSamples     int
+	InstrumentationIntervalSecs     int
+	RuntimeGoGC                     int
+	RuntimeGOMAXPROCS               int
+	AuthSessionMaxAgeSecs           int
+	AuthSessionMaxSize              int
+
+	// Comms numbers. A CommsRoapiTalkgroup of 0 means unset.
+	CommsEncoderComplexity      int
+	CommsPacketLossPerc         int
+	CommsDSCP                   int
+	CommsPlaybackLatencyMs      int
+	CommsCaptureLatencyMs       int
+	CommsCaptureFramesPerBuffer int
+	CommsAudioSpeakerVolume     int
+	CommsAudioMicVolume         int
+	CommsRoapiTalkgroup         int
+
+	// mu protects the settings and v. persistMu serializes reads and writes of the
+	// config file and is taken before mu.
+	mu        sync.RWMutex
+	persistMu sync.Mutex
+
+	CommsMicGain float32
+
+	// Switches.
+	ResetDBOnStart            bool
+	DebugPprof                bool
+	InstrumentationEnable     bool
+	TerminalEnable            bool
+	AuthEnable                bool
+	SetupEnabled              bool
+	SetupComplete             bool
+	BLOSEnable                bool
+	BluetoothManaged          bool
+	BatmanMulticastForceflood bool
+
+	// Alfred switches.
+	AlfredEnable                bool
+	AlfredDataTypeGateway       bool
+	AlfredDataTypeNode          bool
+	AlfredDataTypePosition      bool
+	AlfredDataTypeAddressReserv bool
+	AlfredDataTypeMeshNeighbors bool
+
+	// GNSS switches.
+	EnableGNSS     bool
+	GNSSSendAsNMEA bool
+	GNSSSendAsCoT  bool
+
+	// Comms switches.
+	CommsEnable                 bool
+	CommsDebug                  bool
+	CommsTrace                  bool
+	CommsLoopback               bool
+	CommsGPIOSelectorEnable     bool
+	CommsNanoPTTEnable          bool
+	CommsBluetoothPttEnable     bool
+	CommsAudioAGC               bool
+	CommsAudioAGCSet            bool
+	CommsLinkAlertsNoPeersBlock bool
+	CommsLinkAlertsRestoredTone bool
+	CommsRoapiEnable            bool
 }
 
 // New creates a new Config instance with the given viper instance.

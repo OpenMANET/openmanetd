@@ -20,8 +20,10 @@ func setupTestConfigFromYAML(t *testing.T, yamlContent string) *Config {
 	tmpDir := t.TempDir()
 	cfgPath := filepath.Join(tmpDir, "config.yml")
 
-	err := os.WriteFile(cfgPath, []byte(yamlContent), 0644)
+	root, err := os.OpenRoot(tmpDir)
 	require.NoError(t, err)
+	require.NoError(t, root.WriteFile("config.yml", []byte(yamlContent), 0o600))
+	require.NoError(t, root.Close())
 
 	v := viper.New()
 	v.SetConfigFile(cfgPath)
