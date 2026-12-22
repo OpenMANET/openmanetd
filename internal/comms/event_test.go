@@ -57,6 +57,8 @@ func TestNormalizeControlSource(t *testing.T) {
 		{"  web  ", "web"},
 		{"", "openvlm"},
 		{"unknown", "openvlm"},
+		{"none", "none"},
+		{" NONE ", "none"},
 	}
 	for _, tc := range cases {
 		got := normalizeControlSource(tc.input)

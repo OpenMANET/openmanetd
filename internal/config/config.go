@@ -69,6 +69,11 @@ const (
 	DefaultCommsLinkAlertsPeerTimeout   time.Duration = 10 * time.Second
 	CommsLinkAlertsPeerTimeoutMin       time.Duration = 8 * time.Second
 	CommsLinkAlertsPeerTimeoutMax       time.Duration = 60 * time.Second
+	// Longest single talk by a ROAPI device, default and clamp bounds. Key
+	// comms.roapi.maxTalkSeconds.
+	DefaultCommsRoapiMaxTalk time.Duration = 60 * time.Second
+	CommsRoapiMaxTalkMin     time.Duration = 10 * time.Second
+	CommsRoapiMaxTalkMax     time.Duration = 600 * time.Second
 	// DefaultCommsAudioSpeakerVolume is the hardware speaker (DAC) volume
 	// percent applied when comms.audio.speakerVolume is unset. 100% maps to
 	// the CM108B DAC maximum of 0 dB — the chip has no positive playback
@@ -89,6 +94,8 @@ const (
 	DefaultCommsNanoPTTDevicePath                    string = "/dev/hidraw0/*"
 	DefaultCommsNanoPTTDeviceName                    string = ""
 	DefaultCommsBluetoothPttEnable                   bool   = false
+	DefaultCommsRoapiEnable                          bool   = false
+	DefaultBluetoothManaged                          bool   = true
 	DefaultCommsBluetoothPttBluetoothAudioDeviceHint string = ""
 	DefaultCommsBluetoothPttBluetoothInputDevice     string = ""
 	DefaultCommsBluetoothPttBluetoothOutputDevice    string = ""
@@ -291,6 +298,10 @@ type Config struct {
 	CommsLinkAlertsRestoredTone               bool
 	CommsLinkAlertsRestoredAfter              time.Duration
 	CommsLinkAlertsPeerTimeout                time.Duration
+	CommsRoapiMaxTalk                         time.Duration
+	CommsRoapiTalkgroup                       int // 0 means unset
+	CommsRoapiEnable                          bool
+	BluetoothManaged                          bool
 	ResetDBOnStart                            bool
 	EnableGNSS                                bool
 	GNSSSendAsNMEA                            bool
@@ -789,7 +800,7 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 
 	// Load comms link alert settings. Booleans default to true when unset;
 	// durations are whole seconds, silently clamped to their bounds, and a
-	// non-numeric value falls back to the default (see linkAlertSeconds).
+	// non-numeric value falls back to the default (see clampedSeconds).
 	c.CommsLinkAlertsNoPeersBlock = true
 	if c.v.IsSet("comms.linkAlerts.noPeersBlock") {
 		c.CommsLinkAlertsNoPeersBlock = c.v.GetBool("comms.linkAlerts.noPeersBlock")
@@ -800,10 +811,30 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 		c.CommsLinkAlertsRestoredTone = c.v.GetBool("comms.linkAlerts.restoredTone")
 	}
 
-	c.CommsLinkAlertsRestoredAfter = c.linkAlertSeconds("comms.linkAlerts.restoredAfterSeconds",
+	c.CommsLinkAlertsRestoredAfter = c.clampedSeconds("comms.linkAlerts.restoredAfterSeconds",
 		DefaultCommsLinkAlertsRestoredAfter, CommsLinkAlertsRestoredAfterMin, CommsLinkAlertsRestoredAfterMax)
-	c.CommsLinkAlertsPeerTimeout = c.linkAlertSeconds("comms.linkAlerts.peerTimeoutSeconds",
+	c.CommsLinkAlertsPeerTimeout = c.clampedSeconds("comms.linkAlerts.peerTimeoutSeconds",
 		DefaultCommsLinkAlertsPeerTimeout, CommsLinkAlertsPeerTimeoutMin, CommsLinkAlertsPeerTimeoutMax)
+
+	// Load ROAPI configuration. A talk group that is out of range or not a
+	// number reads as unset.
+	c.CommsRoapiEnable = DefaultCommsRoapiEnable
+	if c.v.IsSet("comms.roapi.enable") {
+		c.CommsRoapiEnable = c.v.GetBool("comms.roapi.enable")
+	}
+
+	c.CommsRoapiTalkgroup = 0
+	if val := c.v.GetInt("comms.roapi.talkgroup"); val >= 1 && val <= talkGroupMaxChannel {
+		c.CommsRoapiTalkgroup = val
+	}
+
+	c.CommsRoapiMaxTalk = c.clampedSeconds("comms.roapi.maxTalkSeconds",
+		DefaultCommsRoapiMaxTalk, CommsRoapiMaxTalkMin, CommsRoapiMaxTalkMax)
+
+	c.BluetoothManaged = DefaultBluetoothManaged
+	if c.v.IsSet("bluetooth.managed") {
+		c.BluetoothManaged = c.v.GetBool("bluetooth.managed")
+	}
 
 	// Load auth configuration
 	if c.v.IsSet("auth.enable") {
@@ -1517,6 +1548,42 @@ func (c *Config) GetCommsLinkAlertsPeerTimeout() time.Duration {
 	return c.CommsLinkAlertsPeerTimeout
 }
 
+// GetCommsRoapiEnable reports whether ROAPI (Radio over API) is switched on.
+// Defaults to false.
+func (c *Config) GetCommsRoapiEnable() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.CommsRoapiEnable
+}
+
+// GetCommsRoapiTalkgroup returns the talk group saved for ROAPI, 1 to 32, or
+// 0 when none is saved.
+func (c *Config) GetCommsRoapiTalkgroup() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.CommsRoapiTalkgroup
+}
+
+// GetCommsRoapiMaxTalk returns the longest single talk by a ROAPI device,
+// clamped to [10s, 600s].
+func (c *Config) GetCommsRoapiMaxTalk() time.Duration {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.CommsRoapiMaxTalk
+}
+
+// GetBluetoothManaged reports whether the daemon manages the node's Bluetooth
+// adapters. Defaults to true.
+func (c *Config) GetBluetoothManaged() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.BluetoothManaged
+}
+
 // GetCommsAudioSpeakerControl returns the raw ALSA element-name override
 // for the playback volume control, or "" to use the built-in candidates.
 func (c *Config) GetCommsAudioSpeakerControl() string {
@@ -1662,14 +1729,13 @@ func clampDuration(d, lo, hi time.Duration) time.Duration {
 	return min(max(d, lo), hi)
 }
 
-// linkAlertSeconds reads a whole-seconds comms.linkAlerts key and clamps it
-// to [lo, hi]. An unset or non-numeric value (such as "10s" or abc) returns
+// clampedSeconds reads a whole-seconds key and clamps it to [lo, hi]. An unset or non-numeric value (such as "10s" or abc) returns
 // def, not lo. The config package has no logger, so that fallback is silent.
 //
 // The clamp runs on the bare number, before any conversion to an integer or a
 // time.Duration, so an absurd value cannot wrap on the way (int is 32 bits on
 // mipsle, and Duration overflows above about 9.2e9 seconds).
-func (c *Config) linkAlertSeconds(key string, def, lo, hi time.Duration) time.Duration {
+func (c *Config) clampedSeconds(key string, def, lo, hi time.Duration) time.Duration {
 	if !c.v.IsSet(key) {
 		return def
 	}

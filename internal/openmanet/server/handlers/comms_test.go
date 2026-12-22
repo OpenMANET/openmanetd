@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,6 +87,7 @@ func TestGetCommsConfig_AllControlSources(t *testing.T) {
 		{"bs22", commsv1.ControlSource_CONTROL_SOURCE_BS22},
 		{"bluealsa_xevent", commsv1.ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT},
 		{"roip", commsv1.ControlSource_CONTROL_SOURCE_ROIP},
+		{"none", commsv1.ControlSource_CONTROL_SOURCE_NONE},
 		{" ROIP ", commsv1.ControlSource_CONTROL_SOURCE_ROIP},     // the daemon trims and ignores case too
 		{"", commsv1.ControlSource_CONTROL_SOURCE_OPENVLM},        // empty defaults to openvlm
 		{"unknown", commsv1.ControlSource_CONTROL_SOURCE_OPENVLM}, // unknown defaults to openvlm
@@ -119,7 +121,7 @@ comms:
 	assert.Equal(t, commsv1.ControlSource_CONTROL_SOURCE_OPENVLM, resp.GetControlSource())
 
 	// Persist a change and verify GetCommsConfig picks it up
-	require.NoError(t, cfg.PersistCommsConfig(true, "web"))
+	require.NoError(t, cfg.PersistCommsConfig(true, "web", nil))
 
 	resp, err = svc.GetCommsConfig(context.Background(), &emptypb.Empty{})
 	require.NoError(t, err)
@@ -127,7 +129,7 @@ comms:
 	assert.Equal(t, commsv1.ControlSource_CONTROL_SOURCE_WEB, resp.GetControlSource())
 
 	// Persist another change
-	require.NoError(t, cfg.PersistCommsConfig(false, "nanoptt"))
+	require.NoError(t, cfg.PersistCommsConfig(false, "nanoptt", nil))
 
 	resp, err = svc.GetCommsConfig(context.Background(), &emptypb.Empty{})
 	require.NoError(t, err)
@@ -140,7 +142,7 @@ comms:
 // Settings sends back the control source it was given when comms is switched
 // off or on, so a source the API cannot name is replaced in the config file.
 func TestCommsConfig_savingWhatWasReadKeepsControlSource(t *testing.T) {
-	for _, src := range []string{"openvlm", "roip", "nanoptt", "web", "bs22", "bluealsa_xevent"} {
+	for _, src := range []string{"openvlm", "roip", "nanoptt", "web", "bs22", "bluealsa_xevent", "none"} {
 		t.Run(src, func(t *testing.T) {
 			cfg := setupCommsTestConfig(t, "comms:\n  enable: true\n  controlSource: "+src+"\n")
 			svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop()}
@@ -230,6 +232,7 @@ func TestUpdateCommsConfig_AllControlSources(t *testing.T) {
 		{commsv1.ControlSource_CONTROL_SOURCE_BS22, "bs22"},
 		{commsv1.ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT, "bluealsa_xevent"},
 		{commsv1.ControlSource_CONTROL_SOURCE_ROIP, "roip"},
+		{commsv1.ControlSource_CONTROL_SOURCE_NONE, "none"},
 	}
 
 	for _, tt := range tests {
@@ -308,6 +311,62 @@ func TestUpdateCommsConfig_NilManagerOK(t *testing.T) {
 	require.NoError(t, err, "should not panic with nil CommsManager")
 }
 
+func TestCommsConfig_Roapi(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("update without roapi_enabled keeps the saved value", func(t *testing.T) {
+		cfg := setupCommsTestConfig(t, "comms:\n  controlSource: openvlm\n  roapi:\n    enable: true\n")
+		svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop()}
+
+		_, err := svc.UpdateCommsConfig(ctx, &commsv1.UpdateCommsConfigRequest{
+			EnableComms:   true,
+			ControlSource: commsv1.ControlSource_CONTROL_SOURCE_OPENVLM,
+		})
+		require.NoError(t, err)
+
+		resp, err := svc.GetCommsConfig(ctx, &emptypb.Empty{})
+		require.NoError(t, err)
+		assert.True(t, resp.GetRoapiEnabled())
+		assert.True(t, resp.GetRoapiAvailable())
+	})
+
+	t.Run("update with false turns it off", func(t *testing.T) {
+		cfg := setupCommsTestConfig(t, "comms:\n  controlSource: openvlm\n  roapi:\n    enable: true\n")
+		svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop()}
+		off := false
+
+		_, err := svc.UpdateCommsConfig(ctx, &commsv1.UpdateCommsConfigRequest{
+			EnableComms:   true,
+			ControlSource: commsv1.ControlSource_CONTROL_SOURCE_OPENVLM,
+			RoapiEnabled:  &off,
+		})
+		require.NoError(t, err)
+
+		resp, err := svc.GetCommsConfig(ctx, &emptypb.Empty{})
+		require.NoError(t, err)
+		assert.False(t, resp.GetRoapiEnabled())
+	})
+
+	availability := []struct {
+		name, yaml string
+		want       bool
+	}{
+		{"openvlm", "comms:\n  controlSource: openvlm\n  roapi:\n    enable: true\n", true},
+		{"roip", "comms:\n  controlSource: roip\n  roapi:\n    enable: true\n", false},
+		{"bluetooth ptt", "comms:\n  controlSource: openvlm\n  bluetoothPtt:\n    enable: true\n  roapi:\n    enable: true\n", false},
+	}
+	for _, tt := range availability {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := &handlers.CommsService{Cfg: setupCommsTestConfig(t, tt.yaml), Log: zerolog.Nop()}
+
+			resp, err := svc.GetCommsConfig(ctx, &emptypb.Empty{})
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, resp.GetRoapiAvailable())
+			assert.True(t, resp.GetRoapiEnabled())
+		})
+	}
+}
+
 // ── GetCommsStatus ────────────────────────────────────────────────────────────
 
 func TestGetCommsStatus_Disabled(t *testing.T) {
@@ -357,7 +416,7 @@ comms:
 	assert.Contains(t, err.Error(), "not enabled")
 
 	// Enable via persist and verify guard passes
-	require.NoError(t, cfg.PersistCommsConfig(true, "openvlm"))
+	require.NoError(t, cfg.PersistCommsConfig(true, "openvlm", nil))
 
 	_, err = svc.GetCommsStatus(context.Background(), &emptypb.Empty{})
 	// Should no longer return "not enabled" (may return other errors since
@@ -790,6 +849,14 @@ func TestGetLinkAlertsConfig_ROIPSuppressed(t *testing.T) {
 		{name: "padded upper case roip", src: `" ROIP "`, want: true},
 		{name: "web", src: "web", want: false},
 		{name: "openvlm", src: "openvlm", want: false},
+		{name: "none", src: "none", want: true},
+	}
+
+	controlSources := map[string]commsv1.ControlSource{
+		"roip":    commsv1.ControlSource_CONTROL_SOURCE_ROIP,
+		"web":     commsv1.ControlSource_CONTROL_SOURCE_WEB,
+		"openvlm": commsv1.ControlSource_CONTROL_SOURCE_OPENVLM,
+		"none":    commsv1.ControlSource_CONTROL_SOURCE_NONE,
 	}
 
 	for _, tt := range tests {
@@ -802,6 +869,7 @@ func TestGetLinkAlertsConfig_ROIPSuppressed(t *testing.T) {
 			resp, err := svc.GetLinkAlertsConfig(context.Background(), &commsv1.GetLinkAlertsConfigRequest{})
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, resp.GetAlertsSuppressed())
+			assert.Equal(t, controlSources[strings.ToLower(strings.Trim(tt.src, `" `))], resp.GetControlSource())
 		})
 	}
 }

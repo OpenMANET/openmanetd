@@ -140,10 +140,11 @@ func setScalarWithTag(mapping *yaml.Node, key string, value string, tag string) 
 	mapping.Content = append(mapping.Content, keyNode, valueNode)
 }
 
-// PersistCommsConfig updates the comms.enable and comms.controlSource values
-// in the YAML config file and refreshes the in-memory config state. It
+// PersistCommsConfig updates the comms.enable, comms.controlSource and
+// comms.roapi.enable values in the YAML config file and refreshes the
+// in-memory config state. A nil roapi leaves comms.roapi.enable alone. It
 // preserves comments and key ordering by operating on the yaml.Node tree.
-func (c *Config) PersistCommsConfig(enable bool, controlSource string) error {
+func (c *Config) PersistCommsConfig(enable bool, controlSource string, roapi *bool) error {
 	c.persistMu.Lock()
 	defer c.persistMu.Unlock()
 
@@ -164,7 +165,7 @@ func (c *Config) PersistCommsConfig(enable bool, controlSource string) error {
 		return fmt.Errorf("parsing config file: %w", err)
 	}
 
-	if err = setCommsConfig(&doc, enable, controlSource); err != nil {
+	if err = setCommsConfig(&doc, enable, controlSource, roapi); err != nil {
 		return fmt.Errorf("updating comms config: %w", err)
 	}
 
@@ -182,14 +183,19 @@ func (c *Config) PersistCommsConfig(enable bool, controlSource string) error {
 	// Update in-memory state immediately without waiting for fsnotify.
 	c.v.Set("comms.enable", enable)
 	c.v.Set("comms.controlSource", controlSource)
+
+	if roapi != nil {
+		c.v.Set("comms.roapi.enable", *roapi)
+	}
+
 	c.reload()
 
 	return nil
 }
 
 // setCommsConfig finds or creates the comms section in the YAML document and
-// sets the enable and controlSource keys.
-func setCommsConfig(doc *yaml.Node, enable bool, controlSource string) error {
+// sets the enable and controlSource keys, and roapi.enable when roapi is set.
+func setCommsConfig(doc *yaml.Node, enable bool, controlSource string, roapi *bool) error {
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
 		return fmt.Errorf("unexpected YAML structure: expected document node")
 	}
@@ -202,6 +208,74 @@ func setCommsConfig(doc *yaml.Node, enable bool, controlSource string) error {
 	commsMapping := findOrCreateMapping(root, "comms")
 	setScalarValue(commsMapping, "enable", fmt.Sprintf("%t", enable))
 	setScalarWithTag(commsMapping, "controlSource", controlSource, "!!str")
+
+	if roapi != nil {
+		setScalarValue(findOrCreateMapping(commsMapping, "roapi"), "enable", strconv.FormatBool(*roapi))
+	}
+
+	return nil
+}
+
+// PersistCommsRoapiTalkgroup updates comms.roapi.talkgroup in the YAML config
+// file and refreshes the in-memory config state. It preserves comments and key
+// ordering by operating on the yaml.Node tree.
+func (c *Config) PersistCommsRoapiTalkgroup(talkgroup int) error {
+	c.persistMu.Lock()
+	defer c.persistMu.Unlock()
+
+	filePath := c.v.ConfigFileUsed()
+	if filePath == "" {
+		return errors.New("no config file path configured")
+	}
+
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return fmt.Errorf("reading config file: %w", err)
+	}
+
+	var doc yaml.Node
+
+	err = yaml.Unmarshal(data, &doc)
+	if err != nil {
+		return fmt.Errorf("parsing config file: %w", err)
+	}
+
+	if err = setCommsRoapiTalkgroup(&doc, talkgroup); err != nil {
+		return fmt.Errorf("updating comms.roapi config: %w", err)
+	}
+
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return fmt.Errorf("marshaling config: %w", err)
+	}
+
+	//nolint:gosec // config file permissions match the original file
+	err = os.WriteFile(filePath, out, 0644)
+	if err != nil {
+		return fmt.Errorf("writing config file: %w", err)
+	}
+
+	// Update in-memory state immediately without waiting for fsnotify.
+	c.v.Set("comms.roapi.talkgroup", talkgroup)
+	c.reload()
+
+	return nil
+}
+
+// setCommsRoapiTalkgroup finds or creates the comms.roapi mapping in the YAML
+// document node tree and sets the talkgroup key.
+func setCommsRoapiTalkgroup(doc *yaml.Node, talkgroup int) error {
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
+		return errors.New("unexpected YAML structure: expected document node")
+	}
+
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return errors.New("unexpected YAML structure: expected mapping node at root")
+	}
+
+	roapiMapping := findOrCreateMapping(findOrCreateMapping(root, "comms"), "roapi")
+	setScalarWithTag(roapiMapping, "talkgroup", strconv.Itoa(talkgroup), "!!int")
 
 	return nil
 }

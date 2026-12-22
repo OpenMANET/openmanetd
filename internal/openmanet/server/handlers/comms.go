@@ -64,6 +64,9 @@ func (c *CommsService) commsService() *comms.Service {
 	return c.Service()
 }
 
+// controlSourceNone is the config value of the source with no local audio.
+const controlSourceNone = "none"
+
 // controlSourceToProto maps a config string to the proto ControlSource enum.
 func controlSourceToProto(src string) commsv1.ControlSource {
 	switch strings.ToLower(strings.TrimSpace(src)) {
@@ -77,6 +80,8 @@ func controlSourceToProto(src string) commsv1.ControlSource {
 		return commsv1.ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT
 	case "roip":
 		return commsv1.ControlSource_CONTROL_SOURCE_ROIP
+	case controlSourceNone:
+		return commsv1.ControlSource_CONTROL_SOURCE_NONE
 	default:
 		return commsv1.ControlSource_CONTROL_SOURCE_OPENVLM
 	}
@@ -95,6 +100,8 @@ func protoToControlSource(src commsv1.ControlSource) string {
 		return "bluealsa_xevent"
 	case commsv1.ControlSource_CONTROL_SOURCE_ROIP:
 		return "roip"
+	case commsv1.ControlSource_CONTROL_SOURCE_NONE:
+		return controlSourceNone
 	case commsv1.ControlSource_CONTROL_SOURCE_OPENVLM:
 		return "openvlm"
 	default:
@@ -107,15 +114,18 @@ func (c *CommsService) GetCommsConfig(_ context.Context, _ *emptypb.Empty) (*com
 	return &commsv1.GetCommsConfigResponse{
 		CommsEnabled:  c.Cfg.GetCommsEnable(),
 		ControlSource: controlSourceToProto(c.Cfg.GetCommsControlSource()),
+		RoapiEnabled:  c.Cfg.GetCommsRoapiEnable(),
+		RoapiAvailable: comms.RoapiAvailable(c.Cfg.GetCommsControlSource(),
+			c.Cfg.GetCommsBluetoothPttEnable()),
 	}, nil
 }
 
-// UpdateCommsConfig updates the EnableComms and ControlSource settings,
-// persisting them to the config file and applying changes at runtime.
+// UpdateCommsConfig updates the EnableComms, ControlSource and, when given,
+// RoapiEnabled settings, persisting them to the config file and applying changes at runtime.
 func (c *CommsService) UpdateCommsConfig(_ context.Context, req *commsv1.UpdateCommsConfigRequest) (*commsv1.UpdateCommsConfigResponse, error) {
 	ctrlSrc := protoToControlSource(req.GetControlSource())
 
-	if err := c.Cfg.PersistCommsConfig(req.GetEnableComms(), ctrlSrc); err != nil {
+	if err := c.Cfg.PersistCommsConfig(req.GetEnableComms(), ctrlSrc, req.RoapiEnabled); err != nil {
 		c.Log.Error().Err(err).Msg("Failed to persist comms config")
 
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to persist comms config: %w", err))
@@ -675,11 +685,15 @@ func linkStateToProto(st linkwatch.Status) *commsv1.LinkState {
 func (c *CommsService) GetLinkAlertsConfig(_ context.Context, _ *commsv1.GetLinkAlertsConfigRequest) (*commsv1.GetLinkAlertsConfigResponse, error) {
 	st, _ := c.commsService().LinkStatus()
 
+	source := controlSourceToProto(c.Cfg.GetCommsControlSource())
+
 	return &commsv1.GetLinkAlertsConfigResponse{
-		Config:           linkAlertsConfigToProto(c.Cfg),
-		Link:             linkStateToProto(st),
-		AlertsSuppressed: strings.EqualFold(strings.TrimSpace(c.Cfg.GetCommsControlSource()), "roip"),
-		PeerTimeout:      durationpb.New(c.Cfg.GetCommsLinkAlertsPeerTimeout()),
+		Config:        linkAlertsConfigToProto(c.Cfg),
+		Link:          linkStateToProto(st),
+		ControlSource: source,
+		AlertsSuppressed: source == commsv1.ControlSource_CONTROL_SOURCE_ROIP ||
+			source == commsv1.ControlSource_CONTROL_SOURCE_NONE,
+		PeerTimeout: durationpb.New(c.Cfg.GetCommsLinkAlertsPeerTimeout()),
 	}, nil
 }
 

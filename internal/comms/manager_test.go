@@ -163,7 +163,7 @@ func TestCommsManager_DisableEnablePicksUpConfigChange(t *testing.T) {
 	// Disable, change config, re-enable.
 	m.Disable()
 
-	require.NoError(t, cfg.PersistCommsConfig(true, "web"))
+	require.NoError(t, cfg.PersistCommsConfig(true, "web", nil))
 
 	require.NoError(t, m.Enable())
 	time.Sleep(20 * time.Millisecond)
