@@ -967,13 +967,15 @@ func TestForgetDetectedALSACard(t *testing.T) {
 		name  string
 		steps []func(t *testing.T)
 		want  string // "" means not set
+		empty bool   // set, but to nothing
 	}{
-		{"found in sysfs", []func(t *testing.T){fromSys}, ""},
-		{"found in procfs", []func(t *testing.T){fromRoot}, ""},
-		{"nothing set", nil, ""},
-		{"set by the operator", []func(t *testing.T){setenv("7")}, "7"},
-		{"set by the operator before detection", []func(t *testing.T){setenv("7"), fromSys, fromRoot}, "7"},
-		{"changed after detection", []func(t *testing.T){fromSys, setenv("7")}, "7"},
+		{name: "found in sysfs", steps: []func(t *testing.T){fromSys}},
+		{name: "found in procfs", steps: []func(t *testing.T){fromRoot}},
+		{name: "nothing set"},
+		{name: "set by the operator", steps: []func(t *testing.T){setenv("7")}, want: "7"},
+		{name: "set by the operator before detection", steps: []func(t *testing.T){setenv("7"), fromSys, fromRoot}, want: "7"},
+		{name: "changed after detection", steps: []func(t *testing.T){fromSys, setenv("7")}, want: "7"},
+		{name: "set to nothing by the operator", steps: []func(t *testing.T){setenv("")}, empty: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -986,11 +988,31 @@ func TestForgetDetectedALSACard(t *testing.T) {
 
 			ForgetDetectedALSACard()
 
-			if got, set := os.LookupEnv("ALSA_CARD"); got != tc.want || set != (tc.want != "") {
+			if got, set := os.LookupEnv("ALSA_CARD"); got != tc.want || set != (tc.want != "" || tc.empty) {
 				t.Errorf("ALSA_CARD = %q (set: %t), want %q", got, set, tc.want)
 			}
 		})
 	}
+
+	// A number that could not be set was not detected. The one before it still is.
+	t.Run("a second number cannot be set", func(t *testing.T) {
+		t.Setenv("ALSA_CARD", "")
+		fromSys(t)
+
+		if err := setDetectedALSACard("5\x00"); err == nil || !strings.HasPrefix(err.Error(), "set ALSA_CARD: ") {
+			t.Errorf("got error %v", err)
+		}
+
+		if got := os.Getenv("ALSA_CARD"); got != "4" {
+			t.Errorf("ALSA_CARD = %q, want 4", got)
+		}
+
+		ForgetDetectedALSACard()
+
+		if got, set := os.LookupEnv("ALSA_CARD"); set {
+			t.Errorf("ALSA_CARD is still %q", got)
+		}
+	})
 
 	// What was forgotten once is not forgotten again: the operator may set the number that
 	// detection had found.
