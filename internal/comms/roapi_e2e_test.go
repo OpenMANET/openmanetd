@@ -45,7 +45,7 @@ import (
 // config file, with real Opus. Only the edges are fakes: the radio, the headset, the other
 // nodes on the mesh, and the network cable.
 //
-// They run on fake time, so a slow machine does not change what they measure.
+// All but one run on fake time, so a slow machine does not change what they measure.
 
 const (
 	frameTime = 20 * time.Millisecond
@@ -1287,5 +1287,59 @@ func TestRoapiE2E_TalkgroupOfHelloSurvivesARestart(t *testing.T) {
 				assert.EqualValues(t, 3, again.Ready().GetActiveTalkgroup())
 			})
 		})
+	}
+}
+
+// ─── A real clock and a real connection ──────────────────────────────────────
+
+// This test runs comms, the API server and the device on the real clock, over TCP. A busy
+// machine delays all of them, so it only asks that voice gets through each way, however
+// long that takes and however much of it is lost.
+func TestRoapiE2E_RealClock(t *testing.T) {
+	const (
+		patience = 30 * time.Second
+		enough   = 10 // frames
+	)
+
+	// frames returns how many frames of pcm hold the tone.
+	frames := func(pcm []int16) int {
+		found := 0
+
+		for _, hz := range sounds(pcm) {
+			for i := range talkFrames {
+				if isPitch(hz, roapidevice.Pitch(i)) {
+					found++
+
+					break
+				}
+			}
+		}
+
+		return found
+	}
+
+	n, cfg := newNode(t, withHeadset)
+	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	n.serve(t, cfg, listener)
+	require.Eventually(t, n.mesh.connected, patience, frameTime, "comms does not start")
+
+	d, err := roapidevice.Dial(t.Context(), "http://"+listener.Addr().String(), n.token.Token())
+	require.NoError(t, err)
+	t.Cleanup(d.Close)
+
+	// The node stops a talk whose audio is late, so the device may have to talk again.
+	for began := time.Now(); frames(n.mesh.heard(1)) < enough; {
+		require.Less(t, time.Since(began), patience, "the mesh does not hear the device")
+
+		_ = d.SendTone(talkFrames)
+
+		require.NoError(t, d.Err())
+	}
+
+	for began := time.Now(); frames(d.Received()) < enough; {
+		require.Less(t, time.Since(began), patience, "the device does not hear the mesh")
+		require.NoError(t, d.Err())
+		n.mesh.talk(1, talkFrames)
 	}
 }
