@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -36,8 +37,35 @@ func requireOnly(t *testing.T, dir, name, content string) {
 	require.Equal(t, content, string(data))
 }
 
+// childTest tells a process which test it is the child of.
+const childTest = "OPENMANET_CONFIG_CHILD_TEST"
+
+// inChild runs the calling test once more in a process of its own, for a test
+// that limits what its whole process may do: here that would hit go test too,
+// which writes its log from this process. It reports whether this is the child.
+// The child gets none of the flags that make it write a log or a coverage file.
+func inChild(t *testing.T) bool {
+	t.Helper()
+
+	if os.Getenv(childTest) == t.Name() {
+		return true
+	}
+
+	program, err := os.Executable()
+	require.NoError(t, err)
+
+	command := exec.CommandContext(t.Context(), program, "-test.run=^"+t.Name()+"$", "-test.v")
+	command.Env = append(os.Environ(), childTest+"="+t.Name())
+
+	out, err := command.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.Contains(t, string(out), "--- PASS: "+t.Name(), "the child ran no test")
+
+	return false
+}
+
 // lowerLimit sets the soft limit of a resource for this process until the
-// returned function is called.
+// returned function is called. Only a test that runs inChild may use it.
 func lowerLimit(t *testing.T, resource int, limit uint64) (restore func()) {
 	t.Helper()
 
@@ -159,16 +187,6 @@ func TestReplaceFile_FailureKeepsTheOldFile(t *testing.T) {
 			want:   os.ErrPermission,
 		},
 		{
-			name: "no room for the new file",
-			prepare: func(t *testing.T, _ string) {
-				signal.Ignore(syscall.SIGXFSZ)
-				t.Cleanup(func() { signal.Reset(syscall.SIGXFSZ) })
-				t.Cleanup(lowerLimit(t, syscall.RLIMIT_FSIZE, 1000))
-			},
-			rename: os.Rename,
-			want:   syscall.EFBIG,
-		},
-		{
 			name:    "rename fails",
 			prepare: func(*testing.T, string) {},
 			rename:  func(string, string) error { return refused },
@@ -186,6 +204,26 @@ func TestReplaceFile_FailureKeepsTheOldFile(t *testing.T) {
 			requireOnly(t, filepath.Dir(path), "config.yml", "old\n")
 		})
 	}
+}
+
+// A disk without room for the new file leaves the old one whole, and nothing
+// beside it. A limit on the size of files stands in for the full disk.
+func TestReplaceFile_NoRoomKeepsTheOldFile(t *testing.T) {
+	if !inChild(t) {
+		return
+	}
+
+	path := writeYAML(t, "old\n")
+
+	signal.Ignore(syscall.SIGXFSZ) // without this the signal ends the process
+
+	restore := lowerLimit(t, syscall.RLIMIT_FSIZE, 1000)
+	err := replaceFile(path, bytes.Repeat([]byte("new\n"), 1000), os.Rename)
+
+	restore()
+
+	require.ErrorIs(t, err, syscall.EFBIG)
+	requireOnly(t, filepath.Dir(path), "config.yml", "old\n")
 }
 
 func TestReplaceFile_NoFile(t *testing.T) {
@@ -484,9 +522,14 @@ func TestPersist_FailedWriteChangesNothing(t *testing.T) {
 // viper ends the process when it cannot create a watcher, so nothing may try to
 // without a file to watch.
 func TestNew_NoConfigFileStartsNothing(t *testing.T) {
-	t.Cleanup(lowerLimit(t, syscall.RLIMIT_NOFILE, 0))
+	if !inChild(t) {
+		return
+	}
 
+	restore := lowerLimit(t, syscall.RLIMIT_NOFILE, 0)
 	c := New(viper.New())
+
+	restore()
 
 	assert.Empty(t, c.GetConfigFilePath())
 	assert.Equal(t, DefaultMeshNetInterface, c.GetMeshNetInterface())
