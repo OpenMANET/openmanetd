@@ -112,8 +112,8 @@ func setBLOSEnable(doc *yaml.Node, enable bool) error {
 // which is always a mapping. A missing key is created. A key with no value
 // becomes an empty mapping in place, keeping its comments: children appended to
 // a null node are dropped on marshal. A comment beside the empty value moves to
-// the key, because yaml.v3 would write it after the mapping's last entry. A key that holds a value or a list is an
-// error, because that is somebody's data.
+// the key, because yaml.v3 would write it after the mapping's last entry. A key
+// that holds a value or a list is an error, because that is somebody's data.
 func findOrCreateMapping(mapping *yaml.Node, key string) (*yaml.Node, error) {
 	for i := 0; i < len(mapping.Content)-1; i += 2 {
 		if mapping.Content[i].Value != key {
