@@ -348,3 +348,41 @@ func TestBearerMiddleware_RefusalClosesHTTP1(t *testing.T) {
 		assert.Equal(t, want, rr.Header().Get("Connection"), "HTTP/%d", major)
 	}
 }
+
+// Two holders of one path, as two processes would be. Whoever makes the file
+// first, nobody may replace it: everybody ends up with the token in the file.
+func TestTokenFile_CreationNeverReplaces(t *testing.T) {
+	const rounds, holders = 100, 8
+
+	for range rounds {
+		path := filepath.Join(t.TempDir(), "roapi.token")
+		tokens := make([]string, holders)
+		start := make(chan struct{})
+
+		var wg sync.WaitGroup
+
+		for i := range tokens {
+			wg.Go(func() {
+				<-start
+
+				f := &auth.TokenFile{Path: path}
+				assert.NoError(t, f.Ensure())
+				tokens[i] = f.Token()
+			})
+		}
+
+		close(start)
+		wg.Wait()
+
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+
+		for _, got := range tokens {
+			require.True(t, got == strings.TrimSpace(string(data)), "a token that is not in the file")
+		}
+
+		entries, err := os.ReadDir(filepath.Dir(path))
+		require.NoError(t, err)
+		require.Len(t, entries, 1, "temporary file left behind")
+	}
+}

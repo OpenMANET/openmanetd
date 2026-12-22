@@ -8,9 +8,10 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/openmanet/openmanetd/internal/util/atomicfile"
 )
 
 const (
@@ -102,7 +103,13 @@ func loadOrCreateToken(path string) (string, error) {
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return createToken(path)
+		token, createErr := createToken(path)
+		if !errors.Is(createErr, fs.ErrExist) {
+			return token, createErr
+		}
+
+		// Somebody else made the file in this instant, so theirs is the token.
+		return loadOrCreateToken(path)
 	case err != nil:
 		return "", fmt.Errorf("inspect: %w", err)
 	case !info.Mode().IsRegular():
@@ -114,10 +121,8 @@ func loadOrCreateToken(path string) (string, error) {
 		return "", err
 	}
 
-	if info.Mode().Perm() != tokenFileMode {
-		if err := os.Chmod(path, tokenFileMode); err != nil {
-			return "", fmt.Errorf("restrict permissions: %w", err)
-		}
+	if err := restrictPermissions(path, info.Mode().Perm()); err != nil {
+		return "", err
 	}
 
 	return token, nil
@@ -153,45 +158,28 @@ func notTokenRune(r rune) bool {
 	return r < '!' || r > '~'
 }
 
-// createToken writes a new token to path. It writes a temporary file in the same
-// directory and renames it, so a power cut cannot leave half a token.
-func createToken(path string) (token string, err error) {
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return "", fmt.Errorf("create temporary file for %s: %w", path, err)
-	}
+// createToken writes a new token to path. A power cut cannot leave half a token,
+// and a file that is already there stays; the error is then fs.ErrExist.
+func createToken(path string) (string, error) {
+	token := generateToken()
 
-	defer func() {
-		if err != nil {
-			// Best effort: the file may already be closed, and the first
-			// error is the one worth reporting.
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-
-	token = generateToken()
-
-	// CreateTemp's mode is narrowed by the umask, so set it outright.
-	if err = tmp.Chmod(tokenFileMode); err != nil {
-		return "", fmt.Errorf("restrict permissions: %w", err)
-	}
-
-	if _, err = tmp.WriteString(token + "\n"); err != nil {
-		return "", fmt.Errorf("write: %w", err)
-	}
-
-	if err = tmp.Sync(); err != nil {
-		return "", fmt.Errorf("sync: %w", err)
-	}
-
-	if err = tmp.Close(); err != nil {
-		return "", fmt.Errorf("close: %w", err)
-	}
-
-	if err = os.Rename(tmp.Name(), path); err != nil {
-		return "", fmt.Errorf("rename: %w", err)
+	if err := atomicfile.Create(path, []byte(token+"\n"), tokenFileMode); err != nil {
+		return "", fmt.Errorf("create %s: %w", path, err)
 	}
 
 	return token, nil
+}
+
+// restrictPermissions takes the rights of others away from a token file that
+// has mode.
+func restrictPermissions(path string, mode os.FileMode) error {
+	if mode == tokenFileMode {
+		return nil
+	}
+
+	if err := os.Chmod(path, tokenFileMode); err != nil {
+		return fmt.Errorf("restrict permissions: %w", err)
+	}
+
+	return nil
 }
