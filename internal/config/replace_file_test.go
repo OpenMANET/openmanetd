@@ -10,6 +10,7 @@ import (
 	"slices"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/openmanet/openmanetd/internal/util/atomicfile"
@@ -388,7 +389,7 @@ func TestRemoveLeftovers_FailureIsOnlyLogged(t *testing.T) {
 
 			var log bytes.Buffer
 
-			removeLeftovers(path, zerolog.New(&log))
+			removeLeftovers(path, os.Remove, zerolog.New(&log))
 
 			assert.Equal(t, 1, bytes.Count(log.Bytes(), []byte("\n")), log.String())
 			assert.Contains(t, log.String(), `"level":"debug"`)
@@ -398,6 +399,58 @@ func TestRemoveLeftovers_FailureIsOnlyLogged(t *testing.T) {
 			assert.Equal(t, []string{"config.yml", "config.yml.tmp-1"}, names(t, dir))
 		})
 	}
+}
+
+// A save takes far less than a minute, so only a file older than that is left
+// over. The clock of the bubble stands still, which makes the limit exact.
+func TestRemoveLeftovers_AgeLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := writeYAML(t, savedYAML)
+
+		for name, old := range map[string]time.Duration{
+			".tmp-below": time.Minute - time.Microsecond,
+			".tmp-at":    time.Minute,
+			".tmp-above": time.Minute + time.Microsecond,
+		} {
+			require.NoError(t, os.WriteFile(path+name, nil, 0o600))
+
+			mtime := unix.NsecToTimeval(time.Now().Add(-old).UnixNano())
+			require.NoError(t, unix.Lutimes(path+name, []unix.Timeval{mtime, mtime}))
+		}
+
+		removeLeftovers(path, os.Remove, zerolog.Nop())
+
+		assert.Equal(t, []string{"config.yml", "config.yml.tmp-at", "config.yml.tmp-below"},
+			names(t, filepath.Dir(path)))
+	})
+}
+
+func TestRemoveLeftovers_GoesOnAfterAFailure(t *testing.T) {
+	path := writeYAML(t, savedYAML)
+
+	for _, name := range []string{".tmp-1", ".tmp-2", ".tmp-3"} {
+		require.NoError(t, os.WriteFile(path+name, nil, 0o600))
+		age(t, path+name)
+	}
+
+	var (
+		log   bytes.Buffer
+		tried []string
+	)
+
+	removeLeftovers(path, func(name string) error {
+		tried = append(tried, filepath.Base(name))
+		if len(tried) == 1 {
+			return errors.New("refused")
+		}
+
+		return os.Remove(name)
+	}, zerolog.New(&log))
+
+	assert.Equal(t, []string{"config.yml.tmp-1", "config.yml.tmp-2", "config.yml.tmp-3"}, tried)
+	assert.Equal(t, []string{"config.yml", "config.yml.tmp-1"}, names(t, filepath.Dir(path)))
+	assert.Equal(t, 1, bytes.Count(log.Bytes(), []byte("\n")), log.String())
+	assert.Contains(t, log.String(), "refused")
 }
 
 // A save that fails says so and leaves the settings in memory as the file has them.

@@ -112,8 +112,9 @@ func takeOver(file *os.File, info os.FileInfo) error {
 
 // removeLeftovers removes the temporary files of the file at path that stayed
 // behind because a process ended during a save. They do no harm except for the
-// room that they take, so an error is only logged.
-func removeLeftovers(path string, log zerolog.Logger) {
+// room that they take, so an error is only logged, and the others are removed all
+// the same. remove is os.Remove except in tests.
+func removeLeftovers(path string, remove func(name string) error, log zerolog.Logger) {
 	if path == "" {
 		return
 	}
@@ -142,7 +143,7 @@ func removeLeftovers(path string, log zerolog.Logger) {
 		// Another process may finish its save meanwhile, so the file can be gone.
 		info, err := entry.Info()
 		if err == nil && time.Since(info.ModTime()) > leftoverAge {
-			err = os.Remove(filepath.Join(filepath.Dir(target), entry.Name()))
+			err = remove(filepath.Join(filepath.Dir(target), entry.Name()))
 		}
 
 		if err != nil {

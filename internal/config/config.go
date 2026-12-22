@@ -366,7 +366,7 @@ func New(v *viper.Viper) *Config {
 	c := NewWithoutWatch(v)
 	log := logger.GetLogger("config")
 
-	removeLeftovers(c.GetConfigFilePath(), log)
+	removeLeftovers(c.GetConfigFilePath(), os.Remove, log)
 	c.watch(log)
 
 	return c
