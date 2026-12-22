@@ -93,7 +93,8 @@ type CommsRuntime struct { //nolint:govet // fieldalignment: mu must sit directl
 
 	// selectMu serializes SelectTalkGroup's multi-port flip so two
 	// concurrent selections cannot interleave partial port states. Never
-	// taken on the audio or packet hot paths.
+	// taken on the audio or packet hot paths, except by the engine of ROAPI, once
+	// per 20 ms of the device's talk: see deviceMaySend.
 	selectMu sync.Mutex
 
 	// txMu protects txHolder, the talker that holds the transmission, and is held for

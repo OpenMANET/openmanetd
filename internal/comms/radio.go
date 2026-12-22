@@ -80,7 +80,7 @@ func (cfg *CommsConfig) setUpRoapi(rt *CommsRuntime) error {
 		Speaker:   cfg.headsetSpeaker(rt),
 		Mesh:      cfg.meshSources(rt),
 		MeshBusy:  func() bool { return cfg.isReceivingRemote(rt) },
-		CanSend:   func() bool { return cfg.canSend(rt) },
+		CanSend:   func() bool { return cfg.deviceMaySend(rt) },
 		Claim:     func() bool { return rt.claimTx(talkerDevice) },
 		Release:   func() { rt.releaseTx(talkerDevice) },
 		Send:      func(pcm []int16) error { return cfg.sendDeviceFrame(rt, pcm) },
@@ -154,6 +154,16 @@ func (cfg *CommsConfig) canSend(rt *CommsRuntime) bool {
 	}
 
 	return false
+}
+
+// deviceMaySend is canSend for the engine, which ends the device's talk when it turns
+// false. SelectTalkGroup turns every other talk group off before it turns the new one on.
+// With selectMu held that moment cannot be seen, so a talk goes on in the new group.
+func (cfg *CommsConfig) deviceMaySend(rt *CommsRuntime) bool {
+	rt.selectMu.Lock()
+	defer rt.selectMu.Unlock()
+
+	return cfg.canSend(rt)
 }
 
 // ─── Mesh to device ──────────────────────────────────────────────────────────

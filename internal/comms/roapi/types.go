@@ -104,7 +104,7 @@ type Deps struct {
 	Headset   Source                  // nil without one
 	Speaker   Speaker                 // nil without one
 	MeshBusy  func() bool             // someone on the mesh is talking
-	CanSend   func() bool             // at least one talk group has sending turned on
+	CanSend   func() bool             // at least one talk group has sending turned on; also asked during a talk
 	Claim     func() bool             // take the transmission for the device
 	Release   func()                  // give it back; no-op when not held
 	Send      func(pcm []int16) error // encode and multicast one frame; must not keep pcm

@@ -135,7 +135,7 @@ func TestUplink_NotPermitted(t *testing.T) {
 	})
 }
 
-// TestUplink_GoesOnOnceGranted: what would refuse a new talk does not end this one.
+// TestUplink_GoesOnOnceGranted: a busy mesh refuses a new talk, but does not end this one.
 func TestUplink_GoesOnOnceGranted(t *testing.T) {
 	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
 		d := dial(t, e)
@@ -143,7 +143,6 @@ func TestUplink_GoesOnOnceGranted(t *testing.T) {
 		d.audio(1, 5)
 
 		n.setBusy(true)
-		n.setCanSend(false)
 		d.audio(1, 50)
 		d.talkStart(2)
 		d.audio(2, 50)
@@ -152,6 +151,82 @@ func TestUplink_GoesOnOnceGranted(t *testing.T) {
 		assert.True(t, n.deviceTransmits())
 		assert.Equal(t, 105, n.sentFrames())
 	})
+}
+
+// TestUplink_SendingTurnedOff: from now on nobody hears the device, and it learns that
+// with the next tick.
+func TestUplink_SendingTurnedOff(t *testing.T) {
+	t.Run("just before a tick", func(t *testing.T) {
+		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+			d := dial(t, e).between()
+			d.talkStart(1)
+			d.audio(1, 5)
+			time.Sleep(9 * time.Millisecond)
+
+			n.setCanSend(false)
+			synctest.Wait()
+			assert.True(t, n.deviceTransmits())
+			assert.Equal(t, []roapi.NodeMessage{granted(1)}, d.answers())
+
+			time.Sleep(time.Millisecond)
+			assert.Equal(t, []roapi.NodeMessage{stopped(1, roapi.ReasonNotPermitted)}, d.answers())
+			assert.False(t, n.deviceTransmits())
+			assert.Equal(t, each(1), n.talkTotals())
+			assert.Equal(t, roapi.TalkerNobody, e.Status().Talker)
+			assert.Zero(t, snapshot(e).RefusedNotPermitted, "nothing was refused")
+
+			d.talkStart(2)
+			assert.Equal(t, []roapi.NodeMessage{refused(2, roapi.ReasonNotPermitted)}, d.answers())
+
+			n.setCanSend(true)
+			d.audio(1, 1)
+			assert.Equal(t, 5, n.sentFrames(), "the stopped talk stays stopped")
+
+			d.talkStart(3) // no TalkEnd in between
+			assert.Equal(t, []roapi.NodeMessage{granted(3)}, d.answers())
+		})
+	})
+
+	t.Run("just after a tick", func(t *testing.T) {
+		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+			d := dial(t, e).between()
+			d.talkStart(1)
+			d.audio(1, 5)
+			time.Sleep(11 * time.Millisecond)
+
+			n.setCanSend(false)
+			time.Sleep(18 * time.Millisecond)
+			synctest.Wait()
+			assert.True(t, n.deviceTransmits(), "18 ms")
+
+			time.Sleep(time.Millisecond)
+			assert.Equal(t, []roapi.NodeMessage{granted(1), stopped(1, roapi.ReasonNotPermitted)}, d.answers())
+		})
+	})
+
+	// The time limit also blocks the next talk, so nothing may hide it. That the audio
+	// stopped is the lesser reason: the device cannot help the other one.
+	for name, tc := range map[string]struct {
+		talk func(d *fakeDevice) // ends 10 ms before the tick that finds both
+		want roapi.Reason
+	}{
+		"at the time limit":    {talk: func(d *fakeDevice) { d.audio(1, 3000) }, want: roapi.ReasonTimeLimit},
+		"when the audio stops": {talk: func(*fakeDevice) { time.Sleep(500 * time.Millisecond) }, want: roapi.ReasonNotPermitted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+				d := dial(t, e).between()
+				d.talkStart(1)
+				tc.talk(d)
+				synctest.Wait()
+				require.True(t, n.deviceTransmits())
+
+				n.setCanSend(false)
+				time.Sleep(tick)
+				assert.Equal(t, []roapi.NodeMessage{granted(1), stopped(1, tc.want)}, d.answers())
+			})
+		})
+	}
 }
 
 func TestUplink_AudioStops(t *testing.T) {

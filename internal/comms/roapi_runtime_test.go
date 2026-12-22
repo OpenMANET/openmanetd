@@ -779,6 +779,109 @@ func TestRoapi_CanSend(t *testing.T) {
 	})
 }
 
+// Sending is turned off for one talk group after the other while someone talks.
+func TestRoapi_SendingTurnedOff(t *testing.T) {
+	// Without the last group nobody hears the device, so its talk ends.
+	t.Run("the device talks", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			n := startNode(t, newRoapiHeadset(t), nil)
+			device := n.connect()
+
+			require.NoError(t, n.svc.EnableTalkGroupSend(4, true))
+			require.True(t, device.ask(t, 1).Granted)
+
+			require.NoError(t, n.svc.EnableTalkGroupSend(0, false))
+			device.speak(t, 1, 5)
+			assert.Equal(t, []int{0, 0, 0, 0, 5}, n.sent())
+			assert.Empty(t, device.take())
+
+			require.NoError(t, n.svc.EnableTalkGroupSend(4, false))
+			time.Sleep(frameDuration)
+			assert.Equal(t, []roapi.NodeMessage{
+				{Kind: roapi.KindTalkStopped, TalkID: 1, Reason: roapi.ReasonNotPermitted},
+			}, device.take())
+			assert.Equal(t, talkerNobody, n.svc.Rt.transmitting())
+			assert.False(t, n.svc.Rt.Broadcasting.Load())
+
+			assert.Equal(t, roapi.ReasonNotPermitted, device.ask(t, 2).Reason)
+		})
+	})
+
+	// The headset keeps its transmission until the button is released, as without ROAPI.
+	// The device is on the radio and hears it only while the mesh could.
+	t.Run("the headset talks", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := newRoapiHeadset(t)
+			h.useRealAudio()
+			n := startNode(t, h, nil)
+			h.requirePresent()
+
+			device := n.connect()
+			mic := n.svc.Rt.Broadcast()
+
+			say := func() { // every Start of the microphone captures one frame
+				for range 15 {
+					require.NoError(t, mic.Start())
+					time.Sleep(frameDuration)
+				}
+			}
+
+			h.press(control.PTTDown)
+			say()
+			require.Equal(t, 15, count(device.take(), roapi.KindAudio))
+
+			sent := n.sent()
+
+			require.NoError(t, n.svc.EnableTalkGroupSend(0, false))
+			say()
+
+			assert.Equal(t, talkerHeadset, n.svc.Rt.transmitting())
+			assert.True(t, n.svc.Rt.Broadcasting.Load())
+			assert.Equal(t, sent, n.sent())
+
+			log := device.take()
+			require.Len(t, log, 1)
+			assert.Equal(t, roapi.KindTalkEnd, log[0].Kind)
+
+			require.NoError(t, n.svc.EnableTalkGroupSend(0, true))
+			say()
+
+			log = device.take()
+			assert.Equal(t, 1, count(log, roapi.KindTalkStart), "it goes on as a new talk")
+			assert.Equal(t, 15, count(log, roapi.KindAudio))
+
+			h.press(control.PTTUp)
+			assert.Equal(t, talkerNobody, n.svc.Rt.transmitting())
+		})
+	})
+}
+
+// SelectTalkGroup turns the old talk group off before it turns the new one on. If the engine
+// saw the moment in between, it would refuse a talk, or end the one that goes on.
+func TestRoapi_WaitsForAGroupChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := startNode(t, newRoapiHeadset(t), nil)
+		device := n.connect()
+
+		// What SelectTalkGroup does, only slower. No timer runs while the engine waits for
+		// a mutex, so the test cannot sleep here.
+		n.svc.Rt.selectMu.Lock()
+		n.svc.Rt.Ports[0].SendEnabled.Store(false)
+		device.deliver(t, roapi.DeviceMessage{Kind: roapi.KindTalkStart, TalkID: 1})
+
+		for range 100000 {
+			runtime.Gosched()
+		}
+
+		n.svc.Rt.Ports[1].SendEnabled.Store(true)
+		n.svc.Rt.selectMu.Unlock()
+
+		log := device.take()
+		require.Len(t, log, 1)
+		assert.True(t, log[0].Granted)
+	})
+}
+
 // The device hears each talk group, and cannot talk meanwhile.
 func TestRoapi_MeshToDevice(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
