@@ -49,7 +49,7 @@
 .settings-banner.crit { border-left-color: var(--crit); color: var(--crit); }
 
 .settings-grid {
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
 }
 .settings-grid .lat-panel.col-span-all { grid-column: 1 / -1; }
 
@@ -66,6 +66,15 @@
   gap: 16px;
   align-items: start;
 }
+
+.settings-source {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+/* A 44px touch target on phones. */
+.settings-roapi-toggle { min-height: 44px; }
 
 .settings-save-row {
   display: flex;

@@ -9,11 +9,12 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 // Mock the ConnectRPC transport and dashboard client used by Settings.jsx
 // for the restart button. vi.hoisted ensures the fn is available when
 // vi.mock factories execute (they are hoisted above imports).
-const { mockExecuteQuickAction, mockGetCommsConfig, mockUpdateCommsConfig, mockChangePassword, authEnabledRef } = vi.hoisted(() => ({
+const { mockExecuteQuickAction, mockGetCommsConfig, mockUpdateCommsConfig, mockChangePassword, mockGetRoapiStatus, authEnabledRef } = vi.hoisted(() => ({
   mockExecuteQuickAction: vi.fn().mockResolvedValue({ success: true, message: '' }),
   mockGetCommsConfig: vi.fn().mockResolvedValue({ commsEnabled: true, controlSource: 3 }),
   mockUpdateCommsConfig: vi.fn().mockResolvedValue({}),
   mockChangePassword: vi.fn().mockResolvedValue(undefined),
+  mockGetRoapiStatus: vi.fn().mockResolvedValue({ connected: false, name: '', version: '' }),
   authEnabledRef: { current: true },
 }));
 vi.mock('@connectrpc/connect', () => ({
@@ -21,6 +22,7 @@ vi.mock('@connectrpc/connect', () => ({
     executeQuickAction: mockExecuteQuickAction,
     getCommsConfig: mockGetCommsConfig,
     updateCommsConfig: mockUpdateCommsConfig,
+    getRoapiStatus: mockGetRoapiStatus,
   }),
 }));
 vi.mock('../../services/connectClient.js', () => ({ transport: {} }));
@@ -44,6 +46,7 @@ afterEach(() => {
   mockGetCommsConfig.mockReset().mockResolvedValue({ commsEnabled: true, controlSource: 3 });
   mockUpdateCommsConfig.mockReset().mockResolvedValue({});
   mockChangePassword.mockReset().mockResolvedValue(undefined);
+  mockGetRoapiStatus.mockReset().mockResolvedValue({ connected: false, name: '', version: '' });
   authEnabledRef.current = true;
 });
 
@@ -463,5 +466,360 @@ describe('TestSettingsPassphrasePanel', () => {
       expect(screen.getByText('invalid credentials')).toBeTruthy();
     });
     expect(mockChangePassword).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Radio over API
+// ---------------------------------------------------------------------------
+
+const LABELS = {
+  openvlm: 'OpenVLM (default)',
+  web: 'Web UI',
+  nanoptt: 'nanoPTT',
+  bs22: 'BTECH BS-22 (native Bluetooth)',
+  bluealsa_xevent: 'BlueALSA XEVENT (Bluetooth audio)',
+  roip: 'ROIP (wired radio bridge)',
+  none: 'None (no headset)',
+};
+const UNAVAILABLE = 'Not available with this control source.';
+
+/** The node's saved comms settings, as GetCommsConfig answers them. */
+function saved(overrides = {}) {
+  return {
+    commsEnabled: true,
+    controlSource: ControlSource.OPENVLM,
+    roapiEnabled: false,
+    roapiAvailable: true,
+    ...overrides,
+  };
+}
+
+async function renderSaved(overrides = {}) {
+  mockFetchSuccess();
+  mockGetCommsConfig.mockResolvedValue(saved(overrides));
+  const view = render(<SettingsPage />);
+  await screen.findByText('OpenMANETd Configuration');
+  return view;
+}
+
+const roapiSwitch = () => screen.getByRole('switch', { name: 'Radio over API' });
+const sourceList = () => screen.getByRole('button', { name: 'Control Source' });
+const statusLine = () => screen.queryByRole('group', { name: 'Radio over API device' });
+
+function pickSource(name) {
+  fireEvent.click(sourceList());
+  fireEvent.click(screen.getByRole('option', { name: LABELS[name] }));
+}
+
+async function save() {
+  fireEvent.click(screen.getByText('Save Configuration'));
+  await screen.findByText('Configuration saved.');
+  return mockUpdateCommsConfig.mock.calls.at(-1)[0];
+}
+
+describe('TestSettingsNoHeadset', () => {
+  it('loads none and keeps it when another setting is saved', async () => {
+    const { container } = await renderSaved({ controlSource: ControlSource.NONE });
+    expect(sourceList()).toHaveTextContent('None (no headset)');
+
+    clickCommsToggle(container);
+
+    expect(await save()).toEqual({ enableComms: false, controlSource: ControlSource.NONE });
+  });
+
+  it('saves none when it is picked', async () => {
+    await renderSaved();
+
+    pickSource('none');
+
+    expect(await save()).toEqual({ enableComms: true, controlSource: ControlSource.NONE });
+  });
+});
+
+describe('TestSettingsRoapiSwitch', () => {
+  it.each([[false], [true]])('loads roapiEnabled %s', async (roapiEnabled) => {
+    await renderSaved({ roapiEnabled });
+
+    expect(roapiSwitch()).toHaveAttribute('aria-checked', String(roapiEnabled));
+    expect(roapiSwitch()).toBeEnabled();
+    expect(screen.queryByText(UNAVAILABLE)).toBeNull();
+    expect(screen.getByText('Save Configuration')).toBeDisabled();
+  });
+
+  it.each([[false, true], [true, false]])('saves a change from %s to %s', async (from, to) => {
+    await renderSaved({ roapiEnabled: from, controlSource: ControlSource.NANOPTT });
+
+    fireEvent.click(roapiSwitch());
+
+    expect(await save()).toEqual({
+      enableComms: true, controlSource: ControlSource.NANOPTT, roapiEnabled: to,
+    });
+  });
+
+  it.each([[false], [true]])('leaves roapiEnabled %s out when it did not change', async (roapiEnabled) => {
+    const { container } = await renderSaved({ roapiEnabled });
+
+    clickCommsToggle(container);
+
+    expect(await save()).not.toHaveProperty('roapiEnabled');
+  });
+
+  it('leaves roapiEnabled out after it was changed back', async () => {
+    const { container } = await renderSaved();
+
+    fireEvent.click(roapiSwitch());
+    fireEvent.click(roapiSwitch());
+    expect(screen.getByText('Save Configuration')).toBeDisabled();
+    clickCommsToggle(container);
+
+    expect(await save()).not.toHaveProperty('roapiEnabled');
+  });
+
+  // Another tab or the API may have changed a setting since this page loaded.
+  it('sends the node\'s current value for every setting the user did not change', async () => {
+    await renderSaved({ controlSource: ControlSource.WEB, commsEnabled: true });
+    mockGetCommsConfig.mockResolvedValue(saved({
+      controlSource: ControlSource.ROIP, commsEnabled: false, roapiEnabled: true,
+    }));
+
+    pickSource('openvlm');
+
+    expect(await save()).toEqual({ enableComms: false, controlSource: ControlSource.OPENVLM });
+  });
+
+  it('keeps a control source changed elsewhere when only the switch is saved', async () => {
+    await renderSaved();
+    mockGetCommsConfig.mockResolvedValue(saved({ controlSource: ControlSource.NANOPTT }));
+
+    fireEvent.click(roapiSwitch());
+
+    expect(await save()).toEqual({
+      enableComms: true, controlSource: ControlSource.NANOPTT, roapiEnabled: true,
+    });
+  });
+
+  it('saves nothing when the node\'s settings cannot be read first', async () => {
+    await renderSaved();
+    mockGetCommsConfig.mockRejectedValue(new Error('rpc unavailable'));
+
+    fireEvent.click(roapiSwitch());
+    fireEvent.click(screen.getByText('Save Configuration'));
+
+    await screen.findByText(/Failed to save config/);
+    expect(mockUpdateCommsConfig).not.toHaveBeenCalled();
+    expect(screen.getByText('Save Configuration')).toBeEnabled();
+  });
+
+  // The node keeps the settings even when comms then fails to start.
+  it('can switch ROAPI off again after a save that was kept but failed', async () => {
+    await renderSaved();
+    mockUpdateCommsConfig.mockImplementationOnce(() => {
+      mockGetCommsConfig.mockResolvedValue(saved({ roapiEnabled: true }));
+      return Promise.reject(new Error('failed to enable comms'));
+    });
+
+    fireEvent.click(roapiSwitch());
+    fireEvent.click(screen.getByText('Save Configuration'));
+    await screen.findByText(/Failed to save config/);
+    await waitFor(() => expect(screen.getByText('Save Configuration')).toBeDisabled());
+    expect(roapiSwitch()).toHaveAttribute('aria-checked', 'true');
+
+    fireEvent.click(roapiSwitch());
+
+    expect(await save()).toEqual({
+      enableComms: true, controlSource: ControlSource.OPENVLM, roapiEnabled: false,
+    });
+  });
+
+  it('is clean after a save that follows a failed load', async () => {
+    mockFetchSuccess();
+    mockGetCommsConfig.mockRejectedValueOnce(new Error('rpc unavailable'));
+    mockGetCommsConfig.mockResolvedValue(saved({ commsEnabled: false }));
+    const { container } = render(<SettingsPage />);
+    await screen.findByText('OpenMANETd Configuration');
+
+    clickCommsToggle(container);
+    await save();
+
+    await waitFor(() => expect(roapiSwitch()).toBeEnabled());
+    expect(screen.getByText('Save Configuration')).toBeDisabled();
+  });
+
+  it('can switch ROAPI off again when only the debug write failed', async () => {
+    await renderSaved();
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ ok: false, status: 500 })));
+    mockUpdateCommsConfig.mockImplementationOnce(() => {
+      mockGetCommsConfig.mockResolvedValue(saved({ roapiEnabled: true }));
+      return Promise.resolve({});
+    });
+    fireEvent.click(roapiSwitch());
+    fireEvent.click(screen.getAllByRole('button', { name: 'Off' })[0]);
+    fireEvent.click(screen.getByText('Save Configuration'));
+    await screen.findByText(/Failed to save config/);
+
+    fireEvent.click(roapiSwitch());
+    fireEvent.click(screen.getByText('Save Configuration'));
+
+    await waitFor(() => expect(mockUpdateCommsConfig).toHaveBeenCalledTimes(2));
+    expect(mockUpdateCommsConfig.mock.calls[1][0].roapiEnabled).toBe(false);
+  });
+
+  it('hides the switch when the node\'s comms settings could not be read', async () => {
+    mockFetchSuccess();
+    mockGetCommsConfig.mockRejectedValue(new Error('rpc unavailable'));
+    render(<SettingsPage />);
+    await screen.findByText('OpenMANETd Configuration');
+
+    expect(screen.queryByRole('switch', { name: 'Radio over API' })).toBeNull();
+    expect(screen.queryByText('Radio over API')).toBeNull();
+  });
+});
+
+describe('TestSettingsRoapiAvailability', () => {
+  const expectUnavailable = () => {
+    expect(roapiSwitch()).toBeDisabled();
+    expect(roapiSwitch()).toHaveAccessibleDescription(UNAVAILABLE);
+    expect(screen.getByText(UNAVAILABLE)).toBeTruthy();
+  };
+  const expectAvailable = () => {
+    expect(roapiSwitch()).toBeEnabled();
+    expect(screen.queryByText(UNAVAILABLE)).toBeNull();
+  };
+
+  it('is disabled when the saved settings say it is not available', async () => {
+    await renderSaved({ roapiAvailable: false, roapiEnabled: true });
+
+    expectUnavailable();
+    expect(statusLine()).toBeNull();
+  });
+
+  it.each(['web', 'roip', 'bs22', 'bluealsa_xevent'])('is disabled when %s is picked', async (source) => {
+    await renderSaved({ roapiEnabled: true });
+
+    pickSource(source);
+
+    expectUnavailable();
+    expect(statusLine()).toBeNull();
+  });
+
+  it.each(['openvlm', 'nanoptt', 'none'])('is enabled when %s is picked over a saved roip', async (source) => {
+    await renderSaved({ controlSource: ControlSource.ROIP, roapiAvailable: false });
+    expectUnavailable();
+
+    pickSource(source);
+
+    expectAvailable();
+  });
+
+  // Bluetooth PTT is on: the node says no although the source would allow it.
+  it.each(['nanoptt', 'none'])('stays disabled when %s is picked over a saved openvlm', async (source) => {
+    await renderSaved({ roapiAvailable: false });
+
+    pickSource(source);
+
+    expectUnavailable();
+  });
+
+  it('asks the node again after a save', async () => {
+    await renderSaved({ controlSource: ControlSource.ROIP, roapiAvailable: false, roapiEnabled: true });
+    pickSource('openvlm');
+    mockUpdateCommsConfig.mockImplementationOnce(() => {
+      // Bluetooth PTT is on, which the page could not know before.
+      mockGetCommsConfig.mockResolvedValue(saved({ roapiAvailable: false, roapiEnabled: true }));
+      return Promise.resolve({});
+    });
+
+    await save();
+
+    await waitFor(expectUnavailable);
+  });
+
+  it('shows the device after a save made it available', async () => {
+    await renderSaved();
+    mockUpdateCommsConfig.mockImplementationOnce(() => {
+      mockGetCommsConfig.mockResolvedValue(saved({ roapiEnabled: true }));
+      return Promise.resolve({});
+    });
+    fireEvent.click(roapiSwitch());
+
+    await save();
+
+    await waitFor(() => expect(statusLine()).toBeTruthy());
+    expect(screen.getByText('Save Configuration')).toBeDisabled();
+  });
+
+  it('hides the switch when the settings cannot be read after a save', async () => {
+    await renderSaved();
+    mockUpdateCommsConfig.mockImplementationOnce(() => {
+      mockGetCommsConfig.mockRejectedValue(new Error('gone'));
+      return Promise.resolve({});
+    });
+    fireEvent.click(roapiSwitch());
+
+    await save();
+
+    await waitFor(() => expect(screen.queryByRole('switch', { name: 'Radio over API' })).toBeNull());
+    expect(screen.getByText('Save Configuration')).toBeDisabled();
+  });
+});
+
+describe('TestSettingsRoapiStatusLine', () => {
+  it('shows the device when ROAPI is on, saved, available and comms is on', async () => {
+    mockGetRoapiStatus.mockResolvedValue({
+      connected: true, name: 'gw', version: '', connectedFor: { seconds: 60n },
+    });
+    await renderSaved({ roapiEnabled: true });
+
+    await waitFor(() => expect(statusLine()).toHaveTextContent('gw, connected 1 min'));
+  });
+
+  it.each([
+    ['ROAPI is off', { roapiEnabled: false }],
+    ['ROAPI is not available', { roapiEnabled: true, roapiAvailable: false }],
+    ['comms is off', { roapiEnabled: true, commsEnabled: false }],
+  ])('is not shown when %s', async (_, overrides) => {
+    await renderSaved(overrides);
+
+    expect(statusLine()).toBeNull();
+    expect(mockGetRoapiStatus).not.toHaveBeenCalled();
+  });
+
+  // The pick makes the switch usable, but the node has not said it is available.
+  it('is not shown for a pick that is not saved yet', async () => {
+    await renderSaved({ controlSource: ControlSource.ROIP, roapiEnabled: true, roapiAvailable: false });
+
+    pickSource('openvlm');
+
+    expect(roapiSwitch()).toBeEnabled();
+    expect(statusLine()).toBeNull();
+  });
+
+  it('follows the saved settings, not the unsaved ones', async () => {
+    await renderSaved();
+    fireEvent.click(roapiSwitch());
+    expect(statusLine()).toBeNull();
+    cleanup();
+
+    await renderSaved({ roapiEnabled: true });
+    fireEvent.click(roapiSwitch());
+    expect(statusLine()).toBeTruthy();
+    cleanup();
+
+    const off = await renderSaved({ roapiEnabled: true, commsEnabled: false });
+    clickCommsToggle(off.container);
+    expect(statusLine()).toBeNull();
+  });
+});
+
+describe('TestSettingsRoapiYaml', () => {
+  it('previews a changed switch', async () => {
+    const { container } = await renderSaved();
+    fireEvent.click(screen.getByText('Raw Configuration (YAML)'));
+    expect(container.querySelector('pre').textContent).not.toContain('roapi');
+
+    fireEvent.click(roapiSwitch());
+
+    expect(container.querySelector('pre').textContent).toContain('  roapi:\n    enable: true\n');
   });
 });

@@ -15,6 +15,7 @@ import { CommsService } from "../gen/openmanet/comms/v1/comms_service_pb.js";
 import { ControlSource } from "../gen/openmanet/comms/v1/config_pb.js";
 import WhisperManager from "../components/WhisperManager.jsx";
 import LatSelect from "../components/LatSelect.jsx";
+import RoapiStatus from "./RoapiStatus.jsx";
 import { useAuth } from '../contexts/useAuth.js';
 import './Settings.css';
 
@@ -28,6 +29,7 @@ function controlSourceToString(cs) {
     case ControlSource.BS22: return 'bs22';
     case ControlSource.BLUEALSA_XEVENT: return 'bluealsa_xevent';
     case ControlSource.ROIP: return 'roip';
+    case ControlSource.NONE: return 'none';
     default:                    return 'web';
   }
 }
@@ -39,8 +41,40 @@ function stringToControlSource(s) {
     case 'bs22': return ControlSource.BS22;
     case 'bluealsa_xevent': return ControlSource.BLUEALSA_XEVENT;
     case 'roip': return ControlSource.ROIP;
+    case 'none': return ControlSource.NONE;
     default:        return ControlSource.WEB;
   }
+}
+
+// The GetCommsConfig answer as the page's form fields.
+function savedComms(resp) {
+  return {
+    comms_enabled: resp.commsEnabled,
+    control_source: controlSourceToString(resp.controlSource),
+    roapi_enabled: resp.roapiEnabled,
+    roapi_available: resp.roapiAvailable,
+  };
+}
+
+// What the node holds now, or null when it cannot be read.
+async function readSavedComms() {
+  try {
+    return savedComms(await commsClient.getCommsConfig({}));
+  } catch {
+    return null;
+  }
+}
+
+const ROAPI_SOURCES = ['openvlm', 'nanoptt', 'none'];
+
+// Whether the Radio over API switch can be used with the picked control source.
+// The real rule is RoapiAvailable in internal/comms/device.go, and the node's
+// roapi_available is its answer for the saved settings. This repeats only what a
+// pick that is not saved yet needs. A saved source that would allow ROAPI but is
+// reported unavailable means Bluetooth PTT is on, which no pick changes.
+function roapiSelectable(picked, saved) {
+  if (!ROAPI_SOURCES.includes(picked)) return false;
+  return !ROAPI_SOURCES.includes(saved?.control_source) || saved.roapi_available === true;
 }
 
 // Simple YAML formatter for preview display (no external library needed).
@@ -63,11 +97,13 @@ function formatYaml(obj, indent) {
   return out;
 }
 
-function LatToggle({ checked, onChange, labelOn = 'On', labelOff = 'Off' }) {
+// Extra props go to the button, for toggles that need a role or a label.
+function LatToggle({ checked, onChange, labelOn = 'On', labelOff = 'Off', className = '', ...props }) {
   return (
     <button
+      {...props}
       type="button"
-      className={`lat-toggle${checked ? ' on' : ''}`}
+      className={`lat-toggle${checked ? ' on' : ''}${className ? ` ${className}` : ''}`}
       onClick={() => onChange(!checked)}
     >
       <span className="track"><span className="thumb" /></span>
@@ -125,8 +161,7 @@ export default function SettingsPage() {
       if (results[2].status === 'fulfilled') {
         const commsResp = results[2].value;
         cfg = {
-          comms_enabled: commsResp.commsEnabled,
-          control_source: controlSourceToString(commsResp.controlSource),
+          ...savedComms(commsResp),
           debug: results[1].status === 'fulfilled' ? (results[1].value.comms?.debug ?? false) : false,
         };
       } else if (results[1].status === 'fulfilled') {
@@ -165,6 +200,9 @@ export default function SettingsPage() {
     merged.comms.enable = config.comms_enabled;
     merged.comms.controlSource = config.control_source;
     merged.comms.debug = config.debug;
+    if (config.roapi_enabled || (merged.comms.roapi && config.roapi_enabled !== undefined)) {
+      merged.comms.roapi = { ...merged.comms.roapi, enable: config.roapi_enabled };
+    }
     return formatYaml(merged, 0);
   }, [fullConfig, config]);
 
@@ -196,15 +234,50 @@ export default function SettingsPage() {
       const enableChanged = config.comms_enabled !== originalConfig?.comms_enabled;
       const sourceChanged = config.control_source !== originalConfig?.control_source;
       const debugChanged = config.debug !== originalConfig?.debug;
+      const roapiChanged = config.roapi_enabled !== originalConfig?.roapi_enabled;
+      let next = { ...config };
 
-      // Live-apply enable + control source via the comms RPC. The handler
-      // persists to YAML and bounces only the comms subsystem — no daemon
-      // restart needed.
-      if (enableChanged || sourceChanged) {
-        await commsClient.updateCommsConfig({
-          enableComms: config.comms_enabled,
-          controlSource: stringToControlSource(config.control_source),
-        });
+      // Live-apply enable, control source and ROAPI via the comms RPC. The
+      // handler persists to YAML and bounces only the comms subsystem — no
+      // daemon restart needed.
+      if (enableChanged || sourceChanged || roapiChanged) {
+        // The RPC always writes enable and control source. Read them first, so
+        // that one the user did not change goes back as the node has it now,
+        // not as it was when this page loaded.
+        const now = await commsClient.getCommsConfig({});
+        const req = {
+          enableComms: enableChanged ? config.comms_enabled : now.commsEnabled,
+          controlSource: sourceChanged ? stringToControlSource(config.control_source) : now.controlSource,
+        };
+        // Left out means unchanged.
+        if (roapiChanged) req.roapiEnabled = config.roapi_enabled;
+
+        try {
+          await commsClient.updateCommsConfig(req);
+        } catch (e) {
+          // The node may have kept the settings and failed to start comms.
+          // Show what it holds for ROAPI, so that it can be switched back.
+          const kept = await readSavedComms();
+          if (kept) {
+            setOriginalConfig((o) => ({
+              ...o, roapi_enabled: kept.roapi_enabled, roapi_available: kept.roapi_available,
+            }));
+          }
+          throw e;
+        }
+
+        // Only the node knows whether ROAPI is available with what it saved.
+        // Without an answer the switch is hidden rather than guessed.
+        const kept = await readSavedComms();
+        next = { ...next, ...(kept ?? { roapi_enabled: undefined, roapi_available: undefined }) };
+        // Leave alone what the user changed while this was running.
+        // The keys of next, because a form filled from the YAML fallback has no
+        // ROAPI fields yet.
+        setConfig((c) => Object.fromEntries(
+          Object.keys(next).map((k) => [k, c[k] === config[k] ? next[k] : c[k]]),
+        ));
+        // These are saved even if the debug write below fails.
+        setOriginalConfig((o) => ({ ...next, debug: o.debug }));
       }
 
       // Debug has no live-apply path; written to YAML and takes effect
@@ -222,7 +295,7 @@ export default function SettingsPage() {
         if (!res.ok) throw new Error('HTTP ' + res.status);
       }
 
-      setOriginalConfig({ ...config });
+      setOriginalConfig(next);
       setSuccess('Configuration saved.');
     } catch (e) {
       setError('Failed to save config: ' + e.message);
@@ -291,8 +364,17 @@ export default function SettingsPage() {
   const configChanged = originalConfig && (
     config.comms_enabled !== originalConfig.comms_enabled ||
     config.control_source !== originalConfig.control_source ||
+    config.roapi_enabled !== originalConfig.roapi_enabled ||
     config.debug !== originalConfig.debug
   );
+
+  // Undefined when the node's comms settings could not be read.
+  const roapiKnown = config.roapi_enabled !== undefined;
+  const roapiUsable = roapiSelectable(config.control_source, originalConfig);
+  const showRoapiStatus = roapiUsable
+    && originalConfig?.roapi_enabled === true
+    && originalConfig.roapi_available === true
+    && originalConfig.comms_enabled === true;
 
   return (
     <div className="settings-wrapper">
@@ -428,21 +510,46 @@ export default function SettingsPage() {
               />
             </div>
 
-            <div className="lat-field">
-              <label>Control Source</label>
-              <LatSelect
-                ariaLabel="Control Source"
-                value={config.control_source}
-                onChange={(v) => setConfig(c => ({ ...c, control_source: v }))}
-                options={[
-                  { value: 'openvlm', label: 'OpenVLM (default)' },
-                  { value: 'web',     label: 'Web UI' },
-                  { value: 'nanoptt', label: 'nanoPTT' },
-                  { value: 'bs22', label: 'BTECH BS-22 (native Bluetooth)' },
-                  { value: 'bluealsa_xevent', label: 'BlueALSA XEVENT (Bluetooth audio)' },
-                  { value: 'roip', label: 'ROIP (wired radio bridge)' },
-                ]}
-              />
+            <div className="settings-source">
+              <div className="lat-field">
+                <label>Control Source</label>
+                <LatSelect
+                  ariaLabel="Control Source"
+                  value={config.control_source}
+                  onChange={(v) => setConfig(c => ({ ...c, control_source: v }))}
+                  options={[
+                    { value: 'openvlm', label: 'OpenVLM (default)' },
+                    { value: 'web',     label: 'Web UI' },
+                    { value: 'nanoptt', label: 'nanoPTT' },
+                    { value: 'bs22', label: 'BTECH BS-22 (native Bluetooth)' },
+                    { value: 'bluealsa_xevent', label: 'BlueALSA XEVENT (Bluetooth audio)' },
+                    { value: 'roip', label: 'ROIP (wired radio bridge)' },
+                    { value: 'none', label: 'None (no headset)' },
+                  ]}
+                />
+              </div>
+
+              {roapiKnown && (
+                <div className="lat-field">
+                  <label htmlFor="roapi-enabled">Radio over API</label>
+                  <LatToggle
+                    id="roapi-enabled"
+                    className="settings-roapi-toggle"
+                    role="switch"
+                    aria-checked={config.roapi_enabled}
+                    aria-describedby={roapiUsable ? undefined : 'roapi-unavailable'}
+                    disabled={!roapiUsable}
+                    checked={config.roapi_enabled}
+                    onChange={(v) => setConfig(c => ({ ...c, roapi_enabled: v }))}
+                  />
+                  {!roapiUsable && (
+                    <span id="roapi-unavailable" className="lat-hint">
+                      Not available with this control source.
+                    </span>
+                  )}
+                </div>
+              )}
+              {showRoapiStatus && <RoapiStatus />}
             </div>
 
             <div className="lat-field">
