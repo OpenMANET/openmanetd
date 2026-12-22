@@ -218,6 +218,7 @@ func (n *fakeNode) noteConnected(on bool) time.Duration {
 	for _, s := range append([]*fakeSource{n.headset}, n.mesh...) {
 		s.readable = on && s.discarded > s.discardedBefore
 		s.discardedBefore = s.discarded
+		s.carried = false // a new session knows nothing of the last one's talks
 	}
 
 	return n.connectDelay
@@ -342,22 +343,35 @@ func (n *fakeNode) talkTotals() talkTotals {
 
 // fakeSource plays a script: each Next consumes one entry; an empty script gives
 // FrameNone. The script is what the source has queued, so Discard empties it.
+//
 // Reading a source that was not discarded at activation, or while no device is
-// active, fails the test.
+// active, fails the test. So does a second talk that begins although the source has
+// not been without voice for 200 ms since the first.
 type fakeSource struct {
 	node *fakeNode // its mutex guards the fields below
 
 	script          []roapi.FrameKind
 	delay           time.Duration // how long the next call of Next or Discard takes
+	prebuffer       int           // after a Discard, nothing plays until this many frames wait
 	tg              int
+	quiet           int  // frames without voice that Next gave in a row, while no voice waited
 	discarded       int  // Discard calls
 	discardedBefore int  // discarded at the last Connected call
 	readable        bool // Connected(true) came after a Discard
+	playing         bool // enough has waited since the last Discard
+	carried         bool // a talk began, and since then quiet has not come to 200 ms
 }
 
+// Talkgroup is read when a talk opens, and only then.
 func (s *fakeSource) Talkgroup() int {
 	s.node.mu.Lock()
 	defer s.node.mu.Unlock()
+
+	if s.carried {
+		s.node.misuse = append(s.node.misuse, "a new talk for the rest of an old one")
+	}
+
+	s.carried = true
 
 	return s.tg
 }
@@ -387,8 +401,16 @@ func (s *fakeSource) play() (kind roapi.FrameKind, sample int16, delay time.Dura
 	}
 
 	delay = s.takeDelay()
+	s.playing = s.playing || len(s.script) >= s.prebuffer
+
+	if !s.playing && len(s.script) > 0 {
+		// Not quiet: there is something to hear, only not yet.
+		return roapi.FrameNone, 0, delay
+	}
 
 	if len(s.script) == 0 {
+		s.beQuiet()
+
 		return roapi.FrameNone, 0, delay
 	}
 
@@ -396,11 +418,23 @@ func (s *fakeSource) play() (kind roapi.FrameKind, sample int16, delay time.Dura
 	s.script = s.script[1:]
 	sample = int16(s.tg)
 
+	if kind == roapi.FrameVoice {
+		s.quiet = 0
+	} else {
+		s.beQuiet()
+	}
+
 	if kind == roapi.FrameConcealed {
 		sample = -sample
 	}
 
 	return kind, sample, delay
+}
+
+// beQuiet counts a frame without voice. The caller holds the node's mu.
+func (s *fakeSource) beQuiet() {
+	s.quiet++
+	s.carried = s.carried && s.quiet < 10
 }
 
 func (s *fakeSource) Discard() { time.Sleep(s.empty()) }
@@ -410,7 +444,12 @@ func (s *fakeSource) empty() time.Duration {
 	s.node.mu.Lock()
 	defer s.node.mu.Unlock()
 
+	if slices.Contains(s.script, roapi.FrameVoice) {
+		s.quiet = 0
+	}
+
 	s.script = nil
+	s.playing = false
 	s.discarded++
 
 	return s.takeDelay()
@@ -440,6 +479,15 @@ func (s *fakeSource) stall(d time.Duration) {
 	defer s.node.mu.Unlock()
 
 	s.delay = d
+}
+
+// likeJitterBuffer gives s the prebuffer of a talk group's jitter buffer, see
+// rtp.PrebufferPackets. From then on it plays what was said four frames ago.
+func (s *fakeSource) likeJitterBuffer() {
+	s.node.mu.Lock()
+	defer s.node.mu.Unlock()
+
+	s.prebuffer = 5
 }
 
 func (s *fakeSource) setTalkgroup(tg int) {
@@ -564,6 +612,28 @@ func (d *fakeDevice) live(total time.Duration, talking ...*fakeSource) {
 		}
 
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// loses lets time pass while the packets of s are lost: a concealed frame in every
+// 20 ms.
+func (d *fakeDevice) loses(total time.Duration, s *fakeSource) {
+	d.t.Helper()
+
+	for range total / (20 * time.Millisecond) {
+		s.say(roapi.FrameConcealed, 1)
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// shortTalks lets s talk for one frame, again and again. Each talk leaves two messages
+// besides its audio, the TalkStart and the TalkEnd.
+func (d *fakeDevice) shortTalks(count int, s *fakeSource) {
+	d.t.Helper()
+
+	for range count {
+		d.live(20*time.Millisecond, s)
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 

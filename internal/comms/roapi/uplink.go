@@ -170,7 +170,7 @@ func (l *loop) closeDeviceTalk() {
 	}
 
 	l.uplink.granted = false
-	l.downlink.discardAll() // the ticks did this so far, but the last one was up to 20 ms ago
+	l.downlink.discardWaiting() // the ticks did this so far, but the last one was up to 20 ms ago
 	l.engine.deps.Release()
 
 	if l.engine.deps.Speaker != nil {

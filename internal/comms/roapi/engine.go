@@ -200,6 +200,7 @@ type loop struct {
 	uplink   uplink       // the device's talk
 	downlink downlink     // the node's talk; there is none while the device's is granted
 	active   bool         // the session is activated, and Connected(true) was called for it
+	stalled  bool         // a message did not fit: the session has ended, and its device gets nothing more
 }
 
 func newLoop(e *Engine) *loop {
@@ -249,7 +250,7 @@ func (l *loop) activate() {
 
 	// Whatever the sources hold is from before the device was there. Nothing fills
 	// them while no device is connected, so once is enough.
-	l.downlink.discardAll()
+	l.downlink.discardWaiting()
 	l.engine.deps.Connected(true)
 
 	l.downlink.asked = time.Now() // before the ticker starts, so that its first tick finds a frame due
@@ -332,16 +333,21 @@ func (l *loop) tick(now time.Time) {
 // send queues any message but audio for the device. If the device has stopped
 // reading, its session ends, and the next follow cleans up after it.
 func (l *loop) send(m NodeMessage) {
-	if !l.session.out.push(m) {
-		l.session.end(ErrDeviceStalled)
+	if l.stalled || l.session.out.push(m) {
+		return
 	}
+
+	l.stalled = true
+	l.session.end(ErrDeviceStalled)
 }
 
 // leave finishes the session that the loop serves. The reason only counts if the
 // session is still open.
 func (l *loop) leave(reason error) {
 	// Talks end before the session does. For a talk from the node the order matters:
-	// its TalkEnd reaches the device only if it is queued before the session ends.
+	// its TalkEnd reaches the device only if it is queued before the session ends. If it
+	// does not fit, the reason is ErrDeviceStalled and not the one given, which is right:
+	// the device has not read maxControls messages.
 	l.closeDeviceTalk()
 	l.closeNodeTalk(ReasonNone)
 	l.session.end(reason)
@@ -358,6 +364,7 @@ func (l *loop) leave(reason error) {
 	l.session = nil
 	l.uplink = uplink{} // the next device starts with a clean slate
 	l.downlink = newDownlink(&l.engine.deps)
+	l.stalled = false
 }
 
 // stop is the end of Run.

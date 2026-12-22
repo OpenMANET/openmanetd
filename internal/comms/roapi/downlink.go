@@ -3,8 +3,8 @@ package roapi
 import "time"
 
 const (
-	// quietAfter is how long a source must go without voice to count as quiet. That
-	// ends its talk, and it ends its mute.
+	// quietAfter is how long a source must go without voice for its talk to be over.
+	// That ends the talk, or the mute if the talk was cut off before.
 	quietAfter = 200 * time.Millisecond
 	// maxCatchUp is how many frames one tick takes from each source at most.
 	maxCatchUp = 5
@@ -26,14 +26,18 @@ type downlink struct {
 type voice struct {
 	source Source
 	// quiet adds up the frames without voice since the last one with voice. A frame
-	// that was not asked for does not count, so a stall of the engine cannot make a
-	// source look quiet.
+	// that was not asked for does not count, so the time that the engine stalls is not
+	// taken for quiet.
 	quiet  time.Duration
 	talker Talker
 	// muted keeps a source from opening a talk. It is set when a talk is cut off, by
-	// the time limit or by the headset, and lasts until the source has been quiet: the
-	// device should not get the rest of a sentence as a talk of its own, and a source
-	// that never stops should not hold the radio.
+	// the time limit or by the headset, and lasts until that talk is over: the device
+	// should not get the rest of a sentence as a talk of its own, and a source that
+	// never stops should not hold the radio.
+	//
+	// A muted source is asked for every frame that is due, whoever else talks, and it is
+	// never told to drop what it holds. After a Discard a source has no voice for a
+	// while, which would look like the end of the talk.
 	muted bool
 }
 
@@ -55,12 +59,6 @@ func newDownlink(deps *Deps) downlink {
 // voice of one of them on.
 func (l *loop) carryNodeVoice(now time.Time) {
 	due := l.downlink.framesDue(now)
-
-	if l.uplink.granted {
-		l.downlink.discardAll()
-
-		return
-	}
 
 	l.limitNodeTalk(now)
 
@@ -88,12 +86,12 @@ func (d *downlink) framesDue(now time.Time) int {
 	return int(due)
 }
 
-// discardAll drops everything that the sources hold. What a muted source did in the
-// meantime is not known, so its wait for quiet begins again.
-func (d *downlink) discardAll() {
+// discardWaiting drops everything that the sources hold, except for muted ones.
+func (d *downlink) discardWaiting() {
 	for i := range d.voices {
-		d.voices[i].source.Discard()
-		d.voices[i].quiet = 0
+		if !d.voices[i].muted {
+			d.voices[i].source.Discard()
+		}
 	}
 }
 
@@ -101,9 +99,11 @@ func (d *downlink) discardAll() {
 func (l *loop) listen(v *voice, now time.Time) {
 	d := &l.downlink
 
-	// A talk group that has to wait for the end of someone else's talk. Asking it for
-	// the frame would decode sound that nobody is going to hear.
-	if d.talking != nil && d.talking != v && v.talker != TalkerHeadset && !v.muted {
+	// Everyone waits for the end of the device's talk, and a talk group for the end of
+	// any other talk too. Asking for the frame would decode sound that nobody is going
+	// to hear, so only a muted source is asked.
+	waits := l.uplink.granted || d.talking != nil && d.talking != v && v.talker != TalkerHeadset
+	if waits && !v.muted {
 		v.source.Discard()
 
 		return
@@ -118,7 +118,10 @@ func (l *loop) listen(v *voice, now time.Time) {
 
 	switch {
 	case v.muted:
-		v.muted = v.quiet < quietAfter
+		if v.quiet >= quietAfter {
+			v.muted = false
+			v.source.Discard() // as at any end of a talk, see closeNodeTalk
+		}
 	case d.talking == v && v.quiet >= quietAfter:
 		l.closeNodeTalk(ReasonNone)
 	case d.talking == v:
@@ -151,6 +154,10 @@ func (l *loop) openNodeTalk(v *voice, now time.Time) {
 
 // sendNodeAudio queues the frame in pcm for the device.
 func (l *loop) sendNodeAudio() {
+	if l.stalled {
+		return // the device may not know of the talk
+	}
+
 	d, counters := &l.downlink, &l.engine.counters
 
 	if l.session.out.pushAudio(d.id, d.sequence, &d.pcm) {
@@ -175,7 +182,7 @@ func (l *loop) limitNodeTalk(now time.Time) {
 	l.cutNodeTalk(ReasonTimeLimit)
 }
 
-// cutNodeTalk ends a talk that would have gone on, and mutes its source.
+// cutNodeTalk ends a talk that would have gone on, if there is one, and mutes its source.
 func (l *loop) cutNodeTalk(reason Reason) {
 	if l.downlink.talking != nil {
 		l.downlink.talking.muted = true
@@ -192,8 +199,12 @@ func (l *loop) closeNodeTalk(reason Reason) {
 	}
 
 	// Concealment has moved the source past the end of the talk. Without this, it would
-	// take the first frames of a quick reply for old ones.
-	d.talking.source.Discard()
+	// take the first frames of a quick reply for old ones. If the talk was cut off, it
+	// goes on, and its source has to wait for this until the mute ends.
+	if !d.talking.muted {
+		d.talking.source.Discard()
+	}
+
 	d.talking = nil
 
 	l.send(NodeMessage{Kind: KindTalkEnd, TalkID: d.id, Reason: reason})
