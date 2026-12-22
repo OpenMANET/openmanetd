@@ -1258,6 +1258,41 @@ func TestJitterBuffer_CountsGaps(t *testing.T) {
 		assert.Equal(t, JitterBufferSnapshot{GapRuns2to5: 1}, gapCounters(jb))
 	})
 
+	// So much is lost that the ring is not even half full, although it has replaced packets.
+	// No cut passes over them then. The reader does, and they hide nothing after that.
+	t.Run("the reader passes the replaced packets", func(t *testing.T) {
+		jb := behind(t, NewCatchUpBuffer(PrebufferPackets, MaxDepth), 0, 0, 12) // 5 to 16
+		pushRun(t, jb, heard+MaxDepth, 12)                                      // 37 to 48, in their place
+
+		for range MaxDepth + 12 {
+			require.Zero(t, jb.CatchUp())
+			playRun(jb, 1)
+		}
+
+		require.Equal(t, JitterBufferSnapshot{GapRuns21to50: 1}, gapCounters(jb))
+
+		pushRun(t, jb, 49+3, limit+1)
+		require.Positive(t, jb.CatchUp())
+		assert.Equal(t, JitterBufferSnapshot{GapRuns21to50: 1, GapRuns2to5: 1}, gapCounters(jb))
+	})
+
+	// The reader passes 6, which was lost, while 9 waits to be passed, which was replaced.
+	// The two are not the same.
+	t.Run("a lost packet before a replaced one", func(t *testing.T) {
+		jb := behind(t, NewCatchUpBuffer(PrebufferPackets, MaxDepth), 0, 0, 1) // 5
+		pushRun(t, jb, 7, 14)                                                  // up to 20
+		pushRun(t, jb, 9+MaxDepth, 1)                                          // 41, in the place of 9
+
+		require.Zero(t, jb.CatchUp())
+		require.Equal(t, []int{5, -1, 7, 8}, playRun(jb, 4))
+		require.Equal(t, JitterBufferSnapshot{GapRuns1: 1}, gapCounters(jb))
+
+		pushRun(t, jb, 53, 10)
+		require.Positive(t, jb.CatchUp())
+		assert.Equal(t, JitterBufferSnapshot{GapRuns1: 1, GapRuns11to20: 2}, gapCounters(jb),
+			"21 to 40 and 42 to 52 were lost, 9 was not")
+	})
+
 	// What was replaced in one stream hides nothing in the next.
 	t.Run("gap in a new stream after an overflow", func(t *testing.T) {
 		jb := NewCatchUpBuffer(PrebufferPackets, MaxDepth)

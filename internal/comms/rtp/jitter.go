@@ -108,9 +108,9 @@ type JitterBuffer struct {
 	inGap bool
 	// cut is true once CatchUp has dropped packets of this stream.
 	cut bool
-	// replaced counts the packets of this stream that had to make room for newer ones. The
-	// reader never sees them, but the network did not lose them. passGapLocked takes off
-	// the ones that it passes.
+	// replaced counts the packets of this stream that had to make room for newer ones and
+	// that the cursor has not passed yet. The reader never sees them, but the network did
+	// not lose them.
 	replaced int
 }
 
@@ -362,6 +362,12 @@ func (jb *JitterBuffer) popReadyLocked() (payload []byte, ready bool, skippedMis
 		if !jb.inGap {
 			jb.bucketGapRunLocked(jb.measureGapRunLocked())
 			jb.inGap = true
+		}
+
+		// A newer packet in the slot may have replaced the missing one. A later gap must not
+		// be taken for it.
+		if slot.valid && jb.replaced > 0 {
+			jb.replaced--
 		}
 
 		jb.expected++
