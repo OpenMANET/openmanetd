@@ -33,7 +33,11 @@ func TestFindEvdev_ClosesTheOthers(t *testing.T) {
 				devs = append(devs, &evdev.InputDevice{Name: name, File: f})
 			}
 
-			found := keepNamed(devs, "button")
+			found := findEvdev(func(path ...string) ([]*evdev.InputDevice, error) {
+				assert.Equal(t, []string{"/dev/input/event*"}, path)
+
+				return devs, nil
+			}, "/dev/input/event*", "button")
 
 			if tc.want < 0 {
 				assert.Nil(t, found)

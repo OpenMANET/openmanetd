@@ -180,22 +180,35 @@ var hidMu sync.Mutex //nolint:gochecknoglobals // it guards a variable of the C 
 // it so that Close() performs cleanup. Pass serial=="" for "any matching
 // device"; pass a non-empty serial to pin the open to a specific unit.
 func DefaultHIDOpener(vendorID, productID uint16, serial string) (HIDDevice, error) {
+	return openHID(hid.Init, func() (hidHandle, error) {
+		dev, err := hid.Open(vendorID, productID, serial)
+		if err != nil {
+			return nil, fmt.Errorf("hid.Open VID=0x%04X PID=0x%04X serial=%q: %w",
+				vendorID, productID, serial, err)
+		}
+
+		return dev, nil
+	}, hid.Exit)
+}
+
+// openHID opens a device between init and exit. An open that fails has to call exit itself,
+// because no device is left whose Close would do it.
+func openHID(init func() error, open func() (hidHandle, error), exit func() error) (HIDDevice, error) {
 	hidMu.Lock()
 	defer hidMu.Unlock()
 
-	if err := hid.Init(); err != nil {
+	if err := init(); err != nil {
 		return nil, fmt.Errorf("hid.Init: %w", err)
 	}
 
-	dev, err := hid.Open(vendorID, productID, serial)
+	dev, err := open()
 	if err != nil {
-		_ = hid.Exit()
+		_ = exit()
 
-		return nil, fmt.Errorf("hid.Open VID=0x%04X PID=0x%04X serial=%q: %w",
-			vendorID, productID, serial, err)
+		return nil, err
 	}
 
-	return newHIDDevice(dev, hid.Exit), nil
+	return newHIDDevice(dev, exit), nil
 }
 
 // preferredOpenVLMSerial returns the USB serial of the first descriptor

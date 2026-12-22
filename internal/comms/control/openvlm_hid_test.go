@@ -122,13 +122,18 @@ func (f *fakeHIDHandle) Close() error {
 }
 
 func (f *fakeHIDHandle) exit() error {
+	return f.call("hid_exit", errors.New("hid_exit failed")) // which nobody hears about
+}
+
+// call notes a call that has to run with hidMu, and returns err.
+func (f *fakeHIDHandle) call(name string, err error) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.calls = append(f.calls, "hid_exit")
-	f.requireHIDMu(true, "hid_exit")
+	f.calls = append(f.calls, name)
+	f.requireHIDMu(true, name)
 
-	return errors.New("hid_exit failed") // which nobody hears about
+	return err
 }
 
 // requireHIDMu notes when call runs without hidMu, or with it although it must not. The
@@ -345,6 +350,56 @@ func TestDefaultHIDOpener_Guarded(t *testing.T) {
 		_, err := DefaultHIDOpener(0xFFFF, 0xFFFF, "")
 		assert.Error(t, err)
 	})
+}
+
+// Every init of HIDAPI gets its exit, and both run while hidMu is held.
+func TestOpenHID(t *testing.T) {
+	broken := errors.New("broken")
+
+	tests := map[string]struct {
+		initErr, openErr error
+		wantErr          string
+		want             []string // the calls until openHID returns
+	}{
+		"opened":     {want: []string{"hid_init", "hid_open"}},
+		"init fails": {initErr: broken, wantErr: "hid.Init: broken", want: []string{"hid_init"}},
+		"open fails": {openErr: broken, wantErr: "broken", want: []string{"hid_init", "hid_open", "hid_exit"}},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			handle := &fakeHIDHandle{}
+
+			dev, err := openHID(
+				func() error { return handle.call("hid_init", tc.initErr) },
+				func() (hidHandle, error) { return handle, handle.call("hid_open", tc.openErr) },
+				handle.exit,
+			)
+			assert.Equal(t, tc.want, handle.takeCalls())
+
+			if tc.wantErr != "" {
+				require.ErrorIs(t, err, broken)
+				require.EqualError(t, err, tc.wantErr)
+				assert.Nil(t, dev)
+
+				return
+			}
+
+			require.NoError(t, err)
+			require.NoError(t, dev.Close())
+			assert.Equal(t, ends, handle.takeCalls())
+		})
+	}
+}
+
+// HIDAPI keeps the text of its last error until hid_exit.
+func TestDefaultHIDOpener_FailedOpen(t *testing.T) {
+	noError := hid.Error()
+
+	// No machine has a device with this ID.
+	dev, err := DefaultHIDOpener(0xFFFF, 0xFFFF, "17")
+	require.ErrorContains(t, err, `hid.Open VID=0xFFFF PID=0xFFFF serial="17": `)
+	assert.Nil(t, dev)
+	assert.Equal(t, noError, hid.Error(), "hid_exit was not called")
 }
 
 func TestDetectedALSACard_Guarded(t *testing.T) {
