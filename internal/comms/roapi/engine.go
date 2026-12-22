@@ -1,0 +1,315 @@
+package roapi
+
+import (
+	"context"
+	"sync"
+	"time"
+)
+
+const (
+	// frameInterval is the length of one frame, and the engine's tick.
+	frameInterval = 20 * time.Millisecond
+	// heartbeatAfter is how long the node sends nothing before it sends a heartbeat.
+	heartbeatAfter = 5 * time.Second
+	// silentAfter is how long the engine waits for any message from the device
+	// before it gives the device up.
+	silentAfter = 15 * time.Second
+	// inboundDepth is how many messages from the device may wait for the engine.
+	// It is short on purpose: a slow engine then holds the device's stream back
+	// instead of collecting old audio.
+	inboundDepth = 16
+)
+
+// Engine carries voice between one device, the mesh and the headset. Run does the
+// work; every other method may be called from any goroutine at any time, also
+// before Run started and after it returned.
+//
+// What the goroutines share is small: the current session, the closed flag and
+// each session's end, all under mu, plus the two channels and the counters. mu is
+// never held during a call into Deps or a channel operation. Everything else
+// belongs to Run and lives in loop.
+type Engine struct {
+	inbound  chan delivery
+	wake     chan struct{} // tells Run to call follow; one slot covers any number of changes
+	current  *Session      // the device that holds the slot, nil without one; protected by mu
+	deps     Deps
+	counters counters
+
+	mu      sync.Mutex // protects current and stopped, and err and activated of every Session
+	stopped bool       // Run is over or about to be; no new session
+}
+
+// delivery is one message from a device, with the session it came in on.
+type delivery struct {
+	session *Session
+	message DeviceMessage
+}
+
+// New returns an engine that does nothing until Run is called.
+func New(d Deps) *Engine {
+	return &Engine{
+		deps:    d,
+		inbound: make(chan delivery, inboundDepth),
+		wake:    make(chan struct{}, 1),
+	}
+}
+
+// Run serves devices until ctx is done. It blocks. When it returns, the session has
+// ended with ErrStopped, Connected(false) was called if Connected(true) was, and
+// every later Connect fails with ErrStopped. Call it once.
+func (e *Engine) Run(ctx context.Context) {
+	l := newLoop(e)
+	defer l.stop()
+
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case <-e.wake:
+			l.follow()
+		case d := <-e.inbound:
+			l.follow()
+			l.hear(d)
+		case <-l.ticker.C:
+			l.follow()
+			l.tick()
+		case <-l.silence.C:
+			// No follow here: the timer ran out for the session that the loop
+			// serves, not for one that may have replaced it since.
+			l.leave(ErrDeviceSilent)
+		}
+	}
+}
+
+// Connect gives the slot to a device. It fails with an *InUseError while another
+// device holds it, and with ErrStopped once the engine stopped. The caller must
+// Close the session when the device's stream ends.
+func (e *Engine) Connect(d Device) (*Session, error) {
+	s := &Session{engine: e, out: newOutbox(), done: make(chan struct{}), since: time.Now(), device: d}
+
+	if err := e.occupy(s); err != nil {
+		e.deps.Log.Debug().Err(err).Str("device", d.Name).Str("address", d.Address).Msg("roapi: device refused")
+
+		return nil, err
+	}
+
+	e.wakeUp()
+
+	return s, nil
+}
+
+// Status reports who is connected.
+func (e *Engine) Status() Status {
+	s, _ := e.serving()
+	if s == nil {
+		return Status{}
+	}
+
+	return Status{Device: s.device, ConnectedFor: time.Since(s.since), Connected: true}
+}
+
+// MaxTalk is the longest one talk may last, in either direction.
+func (e *Engine) MaxTalk() time.Duration { return e.deps.MaxTalk }
+
+// occupy makes s the current session if the slot is free.
+func (e *Engine) occupy(s *Session) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if e.stopped {
+		return ErrStopped
+	}
+
+	if e.current != nil {
+		e.counters.sessionsRefused.Add(1)
+
+		return &InUseError{Name: e.current.device.Name}
+	}
+
+	e.current = s
+	e.counters.sessions.Add(1)
+
+	return nil
+}
+
+// vacate records why s ended and frees the slot. It returns false when s had
+// ended before.
+func (e *Engine) vacate(s *Session, reason error) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if s.err != nil {
+		return false
+	}
+
+	s.err = reason
+	e.current = nil // an open session is always the current one
+
+	return true
+}
+
+func (e *Engine) markActivated(s *Session) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	s.activated = true
+}
+
+// serving returns the current session, nil without one, and whether it is activated.
+func (e *Engine) serving() (s *Session, activated bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	return e.current, e.current != nil && e.current.activated
+}
+
+// refuseNew lets no new session in and returns the last one, nil without one.
+func (e *Engine) refuseNew() *Session {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	e.stopped = true
+
+	return e.current
+}
+
+func (e *Engine) wakeUp() {
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
+}
+
+// loop is the state that belongs to the goroutine in Run. Nothing else touches it,
+// so it needs no lock.
+type loop struct {
+	engine  *Engine
+	session *Session     // the session being served; may have ended or been replaced already
+	ticker  *time.Ticker // runs only while active, so an idle node does not wake 50 times a second
+	silence *time.Timer  // runs while there is a session; restarts with every message from it
+	active  bool         // the session is activated, and Connected(true) was called for it
+}
+
+func newLoop(e *Engine) *loop {
+	l := &loop{engine: e, ticker: time.NewTicker(frameInterval), silence: time.NewTimer(silentAfter)}
+	l.ticker.Stop()
+	l.silence.Stop()
+
+	return l
+}
+
+// follow catches up with Connect, Activate and Close. The old session is finished
+// completely before anything of the new one is looked at, so a device that
+// reconnects at once cannot get mixed up with its own past.
+func (l *loop) follow() {
+	current, activated := l.engine.serving()
+
+	if l.session != current {
+		if l.session != nil {
+			l.leave(errClosed)
+		}
+
+		l.enter(current)
+	}
+
+	if activated && !l.active {
+		l.activate()
+	}
+}
+
+// enter starts serving s, which may be nil.
+func (l *loop) enter(s *Session) {
+	l.session = s
+
+	if s != nil {
+		l.silence.Reset(silentAfter)
+	}
+}
+
+// activate lets the session's talks begin.
+func (l *loop) activate() {
+	l.active = true
+
+	// Whatever the sources hold is from before the device was there. Nothing fills
+	// them while no device is connected, so once is enough.
+	for _, s := range l.engine.deps.Mesh {
+		s.Discard()
+	}
+
+	if l.engine.deps.Headset != nil {
+		l.engine.deps.Headset.Discard()
+	}
+
+	l.engine.deps.Connected(true)
+	l.ticker.Reset(frameInterval)
+
+	d := l.session.device
+	l.engine.deps.Log.Info().Str("device", d.Name).Str("version", d.Version).Str("address", d.Address).
+		Msg("roapi: device connected")
+}
+
+// hear takes one message from a device.
+func (l *loop) hear(d delivery) {
+	if d.session != l.session {
+		return // left over from a session that has ended
+	}
+
+	// Any message shows that the device is alive, whatever it says.
+	l.silence.Reset(silentAfter)
+
+	// The talk rules for KindTalkStart, KindAudio and KindTalkEnd belong here, and
+	// only while l.active. Until they exist, those messages do nothing more.
+}
+
+// tick runs every 20 ms while a device is active.
+func (l *loop) tick() {
+	if !l.active {
+		return // the session ended between the tick and follow
+	}
+
+	// The talk rules for the time limits and for voice to the device belong here,
+	// before the heartbeat: what they send makes it unnecessary.
+
+	if l.session.out.quietFor() >= heartbeatAfter {
+		l.send(NodeMessage{Kind: KindHeartbeat})
+	}
+}
+
+// send queues any message but audio for the device. If the device has stopped
+// reading, its session ends, and the next follow cleans up after it.
+func (l *loop) send(m NodeMessage) {
+	if !l.session.out.push(m) {
+		l.session.end(ErrDeviceStalled)
+	}
+}
+
+// leave finishes the session that the loop serves. The reason only counts if the
+// session is still open.
+func (l *loop) leave(reason error) {
+	// The talk rules end their talks here, before end: a TalkEnd reaches the device
+	// only if it is queued before the session ends.
+	l.session.end(reason)
+	l.silence.Stop()
+
+	if l.active {
+		l.active = false
+		l.ticker.Stop()
+		l.engine.deps.Connected(false)
+		l.engine.deps.Log.Info().Str("device", l.session.device.Name).AnErr("reason", l.session.Err()).
+			Msg("roapi: device left")
+	}
+
+	l.session = nil
+}
+
+// stop is the end of Run.
+func (l *loop) stop() {
+	last := l.engine.refuseNew()
+
+	if l.session != nil {
+		l.leave(ErrStopped)
+	}
+
+	if last != nil {
+		last.end(ErrStopped) // it connected, but the loop never got to serve it
+	}
+}

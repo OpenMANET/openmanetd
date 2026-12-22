@@ -1,0 +1,452 @@
+package roapi_test
+
+import (
+	"bytes"
+	"context"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/openmanet/openmanetd/internal/comms/roapi"
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// maxTalk is the time limit the rig gives the engine.
+const maxTalk = 60 * time.Second
+
+// headsetGroup is the talk group the fake headset reports. On a node it is the
+// active group; here it differs from the mesh groups so a test can tell them apart.
+const headsetGroup = 3
+
+// runEngine starts an engine (MaxTalk 60 s, mesh groups 1 and 2, a headset and a
+// speaker) in a synctest bubble and stops it when fn returns. Time inside is fake:
+// time.Sleep returns at once and moves the clock. A goroutine left behind fails
+// the test.
+func runEngine(t *testing.T, fn func(t *testing.T, e *roapi.Engine, n *fakeNode)) {
+	t.Helper()
+
+	synctest.Test(t, func(t *testing.T) {
+		n := newFakeNode()
+		e := roapi.New(n.deps())
+		n.start(t, e)
+		fn(t, e, n)
+	})
+}
+
+// fakeNode stands in for the comms runtime: it answers the engine's questions
+// and records what the engine does.
+type fakeNode struct {
+	headset *fakeSource
+	stop    func() // ends Run and waits until it has returned; may be called again
+	mesh    []*fakeSource
+
+	mu           sync.Mutex // protects the fields below and those of the sources
+	sendErr      error
+	connects     []bool        // every Connected call
+	misuse       []string      // broken rules; any entry fails the test
+	connectDelay time.Duration // how long each Connected call takes
+	sent         int           // frames that went to the mesh
+	spoken       int           // frames that went to the speaker
+	finished     int           // Finish calls on the speaker
+	busy         bool
+	canSend      bool
+	headsetHolds bool
+	deviceHolds  bool
+	speakerFull  bool
+}
+
+func newFakeNode() *fakeNode {
+	n := &fakeNode{canSend: true}
+	n.mesh = []*fakeSource{{node: n, tg: 1}, {node: n, tg: 2}}
+	n.headset = &fakeSource{node: n, tg: headsetGroup}
+
+	return n
+}
+
+func (n *fakeNode) deps() roapi.Deps {
+	return roapi.Deps{
+		Log:       zerolog.Nop(),
+		Mesh:      []roapi.Source{n.mesh[0], n.mesh[1]},
+		Headset:   n.headset,
+		Speaker:   fakeSpeaker{node: n},
+		MaxTalk:   maxTalk,
+		MeshBusy:  n.meshBusy,
+		CanSend:   n.maySend,
+		Claim:     n.claim,
+		Release:   n.release,
+		Send:      n.send,
+		Connected: n.setConnected,
+	}
+}
+
+// start runs the engine until the test ends or n.stop is called.
+func (n *fakeNode) start(t *testing.T, e *roapi.Engine) {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	returned := make(chan struct{})
+
+	go func() {
+		defer close(returned)
+
+		e.Run(ctx)
+	}()
+
+	n.stop = func() {
+		cancel()
+		<-returned
+	}
+
+	t.Cleanup(func() {
+		n.stop()
+
+		n.mu.Lock()
+		defer n.mu.Unlock()
+
+		assert.Empty(t, n.misuse)
+	})
+}
+
+func (n *fakeNode) meshBusy() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.busy
+}
+
+func (n *fakeNode) maySend() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.canSend
+}
+
+// claim succeeds only when neither side holds the transmission.
+func (n *fakeNode) claim() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	if n.headsetHolds || n.deviceHolds {
+		return false
+	}
+
+	n.deviceHolds = true
+
+	return true
+}
+
+func (n *fakeNode) release() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.deviceHolds = false
+}
+
+func (n *fakeNode) send(_ []int16) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	if n.sendErr != nil {
+		return n.sendErr
+	}
+
+	n.sent++
+
+	return nil
+}
+
+func (n *fakeNode) setConnected(on bool) {
+	time.Sleep(n.noteConnected(on))
+}
+
+// noteConnected records a Connected call and returns how long it should take.
+func (n *fakeNode) noteConnected(on bool) time.Duration {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.connects = append(n.connects, on)
+
+	for _, s := range append([]*fakeSource{n.headset}, n.mesh...) {
+		s.readable = on && s.discarded > s.discardedBefore
+		s.discardedBefore = s.discarded
+	}
+
+	return n.connectDelay
+}
+
+// connectedCalls lists the arguments of every Connected call so far.
+func (n *fakeNode) connectedCalls() []bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return append([]bool{}, n.connects...)
+}
+
+func (n *fakeNode) slowConnected(d time.Duration) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.connectDelay = d
+}
+
+func (n *fakeNode) deviceTransmits() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.deviceHolds
+}
+
+func (n *fakeNode) sentFrames() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.sent
+}
+
+func (n *fakeNode) speakerFrames() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.spoken
+}
+
+// fakeSource plays a script: each Next consumes one entry; an empty script gives
+// FrameNone. The script is what the source has queued, so Discard empties it.
+// Reading a source that was not discarded at activation, or while no device is
+// active, fails the test.
+type fakeSource struct {
+	node *fakeNode // its mutex guards the fields below
+
+	script          []roapi.FrameKind
+	tg              int
+	discarded       int  // Discard calls
+	discardedBefore int  // discarded at the last Connected call
+	readable        bool // Connected(true) came after a Discard
+}
+
+func (s *fakeSource) Talkgroup() int { return s.tg }
+
+func (s *fakeSource) Next(pcm []int16) roapi.FrameKind {
+	s.node.mu.Lock()
+	defer s.node.mu.Unlock()
+
+	if !s.readable {
+		s.node.misuse = append(s.node.misuse, "Next on a source that was not discarded, or with no device active")
+	}
+
+	if len(s.script) == 0 {
+		return roapi.FrameNone
+	}
+
+	kind := s.script[0]
+	s.script = s.script[1:]
+
+	for i := range pcm {
+		pcm[i] = int16(s.tg)
+	}
+
+	return kind
+}
+
+func (s *fakeSource) Discard() {
+	s.node.mu.Lock()
+	defer s.node.mu.Unlock()
+
+	s.script = nil
+	s.discarded++
+}
+
+// say queues frames of one kind.
+func (s *fakeSource) say(kind roapi.FrameKind, frames int) {
+	s.node.mu.Lock()
+	defer s.node.mu.Unlock()
+
+	for range frames {
+		s.script = append(s.script, kind)
+	}
+}
+
+func (s *fakeSource) waiting() int {
+	s.node.mu.Lock()
+	defer s.node.mu.Unlock()
+
+	return len(s.script)
+}
+
+func (s *fakeSource) discards() int {
+	s.node.mu.Lock()
+	defer s.node.mu.Unlock()
+
+	return s.discarded
+}
+
+type fakeSpeaker struct{ node *fakeNode }
+
+func (s fakeSpeaker) Put(_ []int16) bool {
+	s.node.mu.Lock()
+	defer s.node.mu.Unlock()
+
+	s.node.spoken++
+
+	return s.node.speakerFull
+}
+
+func (s fakeSpeaker) Finish() {
+	s.node.mu.Lock()
+	defer s.node.mu.Unlock()
+
+	s.node.finished++
+}
+
+// fakeDevice is a connected device. Its methods are for the test goroutine.
+type fakeDevice struct {
+	t        *testing.T
+	session  *roapi.Session
+	finished chan struct{} // closed once the session ended and its last message is in the log
+	sequence uint32        // next frame of the current talk
+
+	mu  sync.Mutex // protects log
+	log []roapi.NodeMessage
+}
+
+func devDevice() roapi.Device {
+	return roapi.Device{Name: "dev", Version: "1.2.3", Address: "192.0.2.7:40001"}
+}
+
+// open connects "dev" and activates the session. Nobody reads its messages.
+func open(t *testing.T, e *roapi.Engine) *roapi.Session {
+	t.Helper()
+
+	s, err := e.Connect(devDevice())
+	require.NoError(t, err)
+	s.Activate()
+
+	return s
+}
+
+// dial connects "dev", activates the session and collects its messages into a
+// log. The device sends nothing by itself, so the engine drops it after 15 s
+// unless the test sends something: see idle.
+func dial(t *testing.T, e *roapi.Engine) *fakeDevice {
+	t.Helper()
+
+	d := &fakeDevice{t: t, session: open(t, e), finished: make(chan struct{})}
+
+	go d.collect()
+
+	t.Cleanup(func() {
+		d.session.Close()
+		<-d.finished
+	})
+
+	return d
+}
+
+func (d *fakeDevice) collect() {
+	defer close(d.finished)
+
+	for {
+		m, err := d.session.Next(context.Background())
+		if err != nil {
+			return
+		}
+
+		// The PCM goes back to the engine with Release, so the log keeps a copy.
+		kept := roapi.NodeMessage{
+			PCM:       bytes.Clone(m.PCM),
+			TalkID:    m.TalkID,
+			Sequence:  m.Sequence,
+			Talkgroup: m.Talkgroup,
+			Kind:      m.Kind,
+			Reason:    m.Reason,
+			Granted:   m.Granted,
+		}
+		m.Release()
+		d.keep(kept)
+	}
+}
+
+func (d *fakeDevice) keep(m roapi.NodeMessage) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	d.log = append(d.log, m)
+}
+
+// take waits until every goroutine is idle, then drains the log.
+func (d *fakeDevice) take() []roapi.NodeMessage {
+	synctest.Wait()
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	log := d.log
+	d.log = nil
+
+	return log
+}
+
+func (d *fakeDevice) deliver(m roapi.DeviceMessage) {
+	d.t.Helper()
+	require.NoError(d.t, d.session.Deliver(d.t.Context(), m))
+}
+
+func (d *fakeDevice) heartbeat() {
+	d.t.Helper()
+	d.deliver(roapi.DeviceMessage{Kind: roapi.KindHeartbeat})
+}
+
+// idle lets time pass the way a healthy, quiet device does: with a heartbeat
+// every 5 s.
+func (d *fakeDevice) idle(total time.Duration) {
+	d.t.Helper()
+
+	for total > 0 {
+		step := min(total, 5*time.Second)
+		total -= step
+
+		time.Sleep(step)
+		d.heartbeat()
+	}
+}
+
+func (d *fakeDevice) talkStart(id uint32) {
+	d.t.Helper()
+	d.sequence = 0
+	d.deliver(roapi.DeviceMessage{Kind: roapi.KindTalkStart, TalkID: id})
+}
+
+func (d *fakeDevice) frame(id uint32, size int) {
+	d.t.Helper()
+	d.deliver(roapi.DeviceMessage{
+		Kind: roapi.KindAudio, TalkID: id, Sequence: d.sequence, PCM: make([]byte, size),
+	})
+	d.sequence++
+}
+
+// audio sends good frames spaced 20 ms apart, and returns 20 ms after the last.
+func (d *fakeDevice) audio(id uint32, frames int) {
+	d.t.Helper()
+
+	for range frames {
+		d.frame(id, roapi.FrameBytes)
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// burst sends frames of size bytes all at once.
+func (d *fakeDevice) burst(id uint32, frames, size int) {
+	d.t.Helper()
+
+	for range frames {
+		d.frame(id, size)
+	}
+}
+
+func (d *fakeDevice) talkEnd(id uint32) {
+	d.t.Helper()
+	d.deliver(roapi.DeviceMessage{Kind: roapi.KindTalkEnd, TalkID: id})
+}

@@ -1,0 +1,577 @@
+package roapi_test
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/openmanet/openmanetd/internal/comms/roapi"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// ended reports whether Done is closed, once every goroutine is idle.
+func ended(s *roapi.Session) bool {
+	synctest.Wait()
+
+	select {
+	case <-s.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+func snapshot(e *roapi.Engine) roapi.Snapshot {
+	var s roapi.Snapshot
+
+	e.Snapshot(&s)
+
+	return s
+}
+
+func TestConnect_OneDeviceAtATime(t *testing.T) {
+	runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
+		first := open(t, e)
+
+		_, err := e.Connect(roapi.Device{Name: "other"})
+
+		var inUse *roapi.InUseError
+
+		require.ErrorAs(t, err, &inUse)
+		assert.Equal(t, "dev", inUse.Name)
+		assert.EqualError(t, err, "in use by dev")
+
+		// Nothing waits for the engine here: Close alone frees the slot.
+		first.Close()
+
+		third, err := e.Connect(devDevice())
+		require.NoError(t, err)
+		assert.NotSame(t, first, third)
+
+		got := snapshot(e)
+		assert.EqualValues(t, 2, got.Sessions)
+		assert.EqualValues(t, 1, got.SessionsRefused)
+	})
+}
+
+func TestConnect_Concurrent(t *testing.T) {
+	runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
+		const devices = 20
+
+		var (
+			wg       sync.WaitGroup
+			accepted atomic.Int32
+		)
+
+		for range devices {
+			wg.Go(func() {
+				if _, err := e.Connect(devDevice()); err == nil {
+					accepted.Add(1)
+				}
+			})
+		}
+
+		wg.Wait()
+
+		assert.EqualValues(t, 1, accepted.Load())
+		assert.EqualValues(t, devices-1, snapshot(e).SessionsRefused)
+	})
+}
+
+func TestConnect_AfterStop(t *testing.T) {
+	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+		n.stop()
+
+		s, err := e.Connect(devDevice())
+		require.ErrorIs(t, err, roapi.ErrStopped)
+		assert.Nil(t, s)
+		assert.Equal(t, roapi.Status{}, e.Status())
+		assert.Equal(t, roapi.Snapshot{Enabled: true}, snapshot(e))
+	})
+}
+
+func TestConnect_BeforeRun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newFakeNode()
+		e := roapi.New(n.deps())
+
+		s := open(t, e)
+		require.NoError(t, s.Deliver(t.Context(), roapi.DeviceMessage{Kind: roapi.KindHeartbeat}))
+		assert.True(t, e.Status().Connected)
+		assert.Empty(t, n.connectedCalls())
+
+		n.start(t, e)
+		assert.False(t, ended(s))
+		assert.Equal(t, []bool{true}, n.connectedCalls())
+	})
+}
+
+func TestRun_ContextAlreadyCancelled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newFakeNode()
+		e := roapi.New(n.deps())
+		s := open(t, e)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		e.Run(ctx)
+
+		assert.True(t, ended(s))
+		require.ErrorIs(t, s.Err(), roapi.ErrStopped)
+		assert.Empty(t, n.connectedCalls(), "the session was never served")
+
+		_, err := e.Connect(devDevice())
+		assert.ErrorIs(t, err, roapi.ErrStopped)
+	})
+}
+
+func TestConnected_Hook(t *testing.T) {
+	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+		waiting, err := e.Connect(devDevice())
+		require.NoError(t, err)
+		time.Sleep(time.Second)
+		waiting.Close()
+		synctest.Wait()
+		assert.Empty(t, n.connectedCalls(), "a session that never activates calls neither")
+
+		d := dial(t, e)
+		d.idle(time.Second)
+		d.session.Activate() // again: no second call
+		synctest.Wait()
+		assert.Equal(t, []bool{true}, n.connectedCalls())
+
+		d.session.Close()
+		d.session.Close()
+		synctest.Wait()
+		assert.Equal(t, []bool{true, false}, n.connectedCalls())
+
+		n.stop()
+		assert.Equal(t, []bool{true, false}, n.connectedCalls())
+	})
+}
+
+// TestConnected_QuickReconnect: the slot is free before the engine cleaned up,
+// and the engine still finishes the old session before it starts on the new one.
+func TestConnected_QuickReconnect(t *testing.T) {
+	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+		n.slowConnected(time.Second)
+
+		first := open(t, e)
+
+		synctest.Wait() // the engine is now busy inside Connected(true)
+		first.Close()
+
+		second := open(t, e)
+
+		assert.Equal(t, []bool{true}, n.connectedCalls())
+
+		time.Sleep(5 * time.Second)
+		assert.Equal(t, []bool{true, false, true}, n.connectedCalls())
+		assert.False(t, ended(second))
+	})
+}
+
+// TestActivate_DiscardsSources: sound from before the device was there must not
+// reach it. The rig also fails any test in which a source is read without this.
+func TestActivate_DiscardsSources(t *testing.T) {
+	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+		sources := append([]*fakeSource{n.headset}, n.mesh...)
+		for _, s := range sources {
+			s.say(roapi.FrameVoice, 3)
+		}
+
+		time.Sleep(10 * time.Second)
+
+		for _, s := range sources {
+			assert.Zero(t, s.discards(), "an idle engine leaves the sources alone")
+		}
+
+		open(t, e)
+		synctest.Wait()
+
+		for _, s := range sources {
+			assert.Equal(t, 1, s.discards())
+			assert.Zero(t, s.waiting())
+		}
+	})
+}
+
+func TestActivate_WithoutHeadset(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newFakeNode()
+		deps := n.deps()
+		deps.Headset = nil
+		deps.Speaker = nil
+		e := roapi.New(deps)
+		n.start(t, e)
+
+		d := dial(t, e)
+		d.idle(time.Second)
+		assert.Equal(t, []bool{true}, n.connectedCalls())
+	})
+}
+
+func TestActivate_NoTalkBeforeIt(t *testing.T) {
+	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+		s, err := e.Connect(devDevice())
+		require.NoError(t, err)
+
+		d := &fakeDevice{t: t, session: s}
+		d.talkStart(1)
+		d.burst(1, 3, roapi.FrameBytes)
+		synctest.Wait()
+
+		assert.False(t, n.deviceTransmits())
+		assert.Zero(t, n.sentFrames())
+		assert.Zero(t, n.speakerFrames())
+		assert.Equal(t, roapi.TalkerNobody, e.Status().Talker)
+	})
+}
+
+func TestSession_StopEndsIt(t *testing.T) {
+	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+		s := open(t, e)
+
+		time.Sleep(6 * time.Second) // long enough for one heartbeat, which nobody reads
+		assert.False(t, ended(s))
+		require.NoError(t, s.Err())
+
+		n.stop()
+		assert.True(t, ended(s))
+		assert.Equal(t, []bool{true, false}, n.connectedCalls())
+
+		m, err := s.Next(t.Context())
+		require.NoError(t, err, "what was queued comes first")
+		assert.Equal(t, roapi.KindHeartbeat, m.Kind)
+		m.Release()
+
+		_, err = s.Next(t.Context())
+		require.ErrorIs(t, err, roapi.ErrStopped)
+		assert.ErrorIs(t, s.Err(), roapi.ErrStopped)
+		assert.ErrorIs(t, s.Deliver(t.Context(), roapi.DeviceMessage{Kind: roapi.KindHeartbeat}), roapi.ErrStopped)
+	})
+}
+
+func TestSession_StopEndsOneThatWasNotActivated(t *testing.T) {
+	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+		s, err := e.Connect(devDevice())
+		require.NoError(t, err)
+
+		n.stop()
+		assert.True(t, ended(s))
+		require.ErrorIs(t, s.Err(), roapi.ErrStopped)
+		assert.Empty(t, n.connectedCalls())
+	})
+}
+
+func TestSession_Close(t *testing.T) {
+	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+		s := open(t, e)
+		s.Close()
+		assert.True(t, ended(s))
+
+		reason := s.Err()
+		require.Error(t, reason)
+
+		_, err := s.Next(t.Context())
+		require.ErrorIs(t, err, reason)
+		require.ErrorIs(t, s.Deliver(t.Context(), roapi.DeviceMessage{}), reason)
+
+		s.Close()
+		s.Activate()
+		n.stop()
+		assert.Equal(t, reason, s.Err(), "the first reason stays")
+	})
+}
+
+func TestSession_SilentDevice(t *testing.T) {
+	const almost, past = 14900 * time.Millisecond, 200 * time.Millisecond
+
+	t.Run("nothing at all", func(t *testing.T) {
+		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+			d := dial(t, e)
+
+			time.Sleep(almost)
+			assert.False(t, ended(d.session))
+
+			time.Sleep(past)
+			assert.True(t, ended(d.session))
+			require.ErrorIs(t, d.session.Err(), roapi.ErrDeviceSilent)
+			assert.Equal(t, []bool{true, false}, n.connectedCalls())
+			assert.False(t, e.Status().Connected)
+
+			dial(t, e) // the slot is free again
+		})
+	})
+
+	t.Run("a heartbeat restarts the wait", func(t *testing.T) {
+		runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
+			d := dial(t, e)
+
+			time.Sleep(10 * time.Second)
+			d.heartbeat()
+
+			time.Sleep(almost)
+			assert.False(t, ended(d.session))
+
+			time.Sleep(past)
+			assert.True(t, ended(d.session))
+			assert.ErrorIs(t, d.session.Err(), roapi.ErrDeviceSilent)
+		})
+	})
+
+	t.Run("a session that was never activated", func(t *testing.T) {
+		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+			s, err := e.Connect(devDevice())
+			require.NoError(t, err)
+
+			time.Sleep(almost)
+			assert.False(t, ended(s))
+
+			time.Sleep(past)
+			assert.True(t, ended(s))
+			require.ErrorIs(t, s.Err(), roapi.ErrDeviceSilent)
+			assert.Empty(t, n.connectedCalls())
+		})
+	})
+
+	t.Run("the next session has its own 15 s", func(t *testing.T) {
+		runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
+			first := open(t, e)
+
+			time.Sleep(10 * time.Second)
+			first.Close()
+
+			second := open(t, e)
+
+			time.Sleep(almost)
+			assert.False(t, ended(second))
+
+			time.Sleep(past)
+			assert.True(t, ended(second))
+		})
+	})
+}
+
+// TestSession_SilenceOfTheOldSession: the 15 s of a session that was closed run
+// out while the engine is busy. The device that took its place must not pay for it.
+// The engine then finds the timer and the change of session at the same time and
+// may look at either first, hence the rounds.
+func TestSession_SilenceOfTheOldSession(t *testing.T) {
+	for range 20 {
+		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+			n.slowConnected(16 * time.Second)
+
+			first := open(t, e)
+
+			synctest.Wait() // the engine is now busy inside Connected(true)
+			n.slowConnected(0)
+			first.Close()
+
+			second := open(t, e)
+
+			time.Sleep(17 * time.Second)
+			assert.False(t, ended(second))
+			assert.Equal(t, []bool{true, false, true}, n.connectedCalls())
+		})
+	}
+}
+
+func TestSession_AnyMessageKeepsItAlive(t *testing.T) {
+	sends := map[string]func(d *fakeDevice){
+		"heartbeat":  func(d *fakeDevice) { d.heartbeat() },
+		"talk start": func(d *fakeDevice) { d.talkStart(1) },
+		"audio":      func(d *fakeDevice) { d.audio(1, 1) },
+		"bad audio":  func(d *fakeDevice) { d.burst(1, 1, 3) },
+		"talk end":   func(d *fakeDevice) { d.talkEnd(1) },
+	}
+
+	for name, send := range sends {
+		t.Run(name, func(t *testing.T) {
+			runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
+				d := dial(t, e)
+
+				for range 3 {
+					time.Sleep(14 * time.Second)
+					send(d)
+				}
+
+				time.Sleep(14 * time.Second)
+				assert.False(t, ended(d.session))
+			})
+		})
+	}
+}
+
+func TestSession_NodeHeartbeat(t *testing.T) {
+	runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
+		d := dial(t, e)
+		want := []roapi.NodeMessage{{Kind: roapi.KindHeartbeat}}
+
+		time.Sleep(4900 * time.Millisecond)
+		assert.Empty(t, d.take())
+
+		time.Sleep(200 * time.Millisecond) // 5.1 s
+		assert.Equal(t, want, d.take())
+
+		time.Sleep(4800 * time.Millisecond) // 9.9 s
+		assert.Empty(t, d.take())
+
+		time.Sleep(200 * time.Millisecond) // 10.1 s
+		assert.Equal(t, want, d.take())
+	})
+}
+
+// TestSession_HeartbeatWaitsForActivate: Ready must be the first message, and the
+// 5 s count from it.
+func TestSession_HeartbeatWaitsForActivate(t *testing.T) {
+	runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
+		s, err := e.Connect(devDevice())
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+
+		_, err = s.Next(ctx)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NoError(t, s.Err(), "a reader that gives up does not end the session")
+
+		s.Activate()
+
+		activated := time.Now()
+
+		m, err := s.Next(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, roapi.KindHeartbeat, m.Kind)
+		assert.InDelta(t, 5, time.Since(activated).Seconds(), 0.1)
+	})
+}
+
+// TestSession_StalledReader: the device is alive but its messages are not being
+// sent. Heartbeats, one every 5 s, are the messages that pile up here.
+func TestSession_StalledReader(t *testing.T) {
+	const most = 64
+
+	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+		d := &fakeDevice{t: t, session: open(t, e)}
+
+		d.idle(most * 5 * time.Second)
+		assert.False(t, ended(d.session), "%d may wait", most)
+
+		d.idle(4900 * time.Millisecond)
+		assert.False(t, ended(d.session))
+
+		time.Sleep(200 * time.Millisecond)
+		assert.True(t, ended(d.session), "one more is too many")
+		require.ErrorIs(t, d.session.Err(), roapi.ErrDeviceStalled)
+		assert.Equal(t, []bool{true, false}, n.connectedCalls())
+
+		for range most {
+			_, err := d.session.Next(t.Context())
+			require.NoError(t, err)
+		}
+
+		_, err := d.session.Next(t.Context())
+		assert.ErrorIs(t, err, roapi.ErrDeviceStalled)
+	})
+}
+
+// TestSession_DeliverPushesBack: without an engine to read them, 16 messages fit
+// and the next one waits.
+func TestSession_DeliverPushesBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := roapi.New(newFakeNode().deps())
+		d := &fakeDevice{t: t, session: open(t, e)}
+
+		d.burst(1, 16, roapi.FrameBytes)
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+
+		err := d.session.Deliver(ctx, roapi.DeviceMessage{Kind: roapi.KindHeartbeat})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+
+		waiting := make(chan error, 1)
+
+		go func() {
+			waiting <- d.session.Deliver(context.Background(), roapi.DeviceMessage{Kind: roapi.KindHeartbeat})
+		}()
+
+		synctest.Wait()
+		assert.Empty(t, waiting)
+
+		d.session.Close()
+		assert.ErrorIs(t, <-waiting, d.session.Err(), "the end of the session frees a waiting Deliver")
+	})
+}
+
+func TestStatus(t *testing.T) {
+	runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
+		assert.Equal(t, roapi.Status{}, e.Status())
+		assert.Equal(t, maxTalk, e.MaxTalk())
+
+		d := dial(t, e)
+		d.idle(90 * time.Second)
+
+		assert.Equal(t, roapi.Status{
+			Device:       roapi.Device{Name: "dev", Version: "1.2.3", Address: "192.0.2.7:40001"},
+			ConnectedFor: 90 * time.Second,
+			Talker:       roapi.TalkerNobody,
+			Connected:    true,
+		}, e.Status())
+		assert.True(t, snapshot(e).Connected)
+
+		d.session.Close()
+		assert.Equal(t, roapi.Status{}, e.Status())
+		assert.False(t, snapshot(e).Connected)
+	})
+}
+
+func TestSnapshot_ZeroAlloc(t *testing.T) {
+	e := roapi.New(newFakeNode().deps())
+	open(t, e)
+
+	var dst roapi.Snapshot
+
+	assert.Zero(t, testing.AllocsPerRun(100, func() { e.Snapshot(&dst) }))
+	assert.True(t, dst.Connected)
+}
+
+func TestSnapshot_NilSafe(t *testing.T) {
+	roapi.New(newFakeNode().deps()).Snapshot(nil)
+
+	var e *roapi.Engine
+
+	e.Snapshot(nil)
+
+	// A reused destination must not keep the values of an engine that is gone.
+	dst := roapi.Snapshot{Enabled: true, Sessions: 3}
+	e.Snapshot(&dst)
+	assert.Equal(t, roapi.Snapshot{}, dst)
+}
+
+func TestSnapshot_JSONFields(t *testing.T) {
+	raw, err := json.Marshal(roapi.Snapshot{})
+	require.NoError(t, err)
+
+	var fields map[string]any
+
+	require.NoError(t, json.Unmarshal(raw, &fields))
+
+	got := make([]string, 0, len(fields))
+	for name := range fields {
+		got = append(got, name)
+	}
+
+	assert.ElementsMatch(t, []string{
+		"enabled", "connected", "sessions", "sessions_refused", "device_talks", "mesh_talks", "headset_talks",
+		"refused_busy", "refused_time_limit", "refused_not_permitted", "frames_from_device", "frames_to_device",
+		"dropped_not_granted", "dropped_rate", "dropped_size", "dropped_queue_full", "dropped_headset",
+		"encode_errors", "time_limits",
+	}, got)
+}
