@@ -114,6 +114,7 @@ type FECAdapter struct {
 type fecPortState struct {
 	rxPushed int64
 	buckets  [6]int64
+	radio    bool // the counters are those of radioJitter, not of Jitter
 }
 
 // NewFECAdapter constructs an adapter bound to rt. The initial level
@@ -199,25 +200,38 @@ func (a *FECAdapter) tick() {
 		a.prev = grown
 	}
 
+	speakerReads, _ := a.rt.buffersRead()
+
 	for i, pc := range a.rt.Ports {
 		if pc == nil || !pc.ReceiveEnabled.Load() {
 			continue
 		}
 
-		rxPushed := pc.RxPushed.Load()
-
-		var buckets [6]int64
-
-		if pc.Jitter != nil {
-			buckets[0] = pc.Jitter.GapRuns1.Load()
-			buckets[1] = pc.Jitter.GapRuns2to5.Load()
-			buckets[2] = pc.Jitter.GapRuns6to10.Load()
-			buckets[3] = pc.Jitter.GapRuns11to20.Load()
-			buckets[4] = pc.Jitter.GapRuns21to50.Load()
-			buckets[5] = pc.Jitter.GapRunsOver50.Load()
+		jitter := pc.Jitter
+		if !speakerReads {
+			jitter = pc.radioJitter
 		}
 
-		dPushed := rxPushed - a.prev[i].rxPushed
+		now := fecPortState{rxPushed: pc.RxPushed.Load(), radio: !speakerReads}
+
+		if jitter != nil {
+			now.buckets = [6]int64{
+				jitter.GapRuns1.Load(),
+				jitter.GapRuns2to5.Load(),
+				jitter.GapRuns6to10.Load(),
+				jitter.GapRuns11to20.Load(),
+				jitter.GapRuns21to50.Load(),
+				jitter.GapRunsOver50.Load(),
+			}
+		}
+
+		// The two buffers have counted for different lengths of time, so the first look
+		// at the other one is only a baseline.
+		if now.radio != a.prev[i].radio {
+			a.prev[i] = now
+		}
+
+		dPushed := now.rxPushed - a.prev[i].rxPushed
 		if dPushed < 0 {
 			// Counter rollback → jitter buffer was reset mid-stream.
 			// Skip this port's contribution for this tick.
@@ -226,8 +240,8 @@ func (a *FECAdapter) tick() {
 
 		var dMissing int64
 
-		for b := range buckets {
-			d := buckets[b] - a.prev[i].buckets[b]
+		for b := range now.buckets {
+			d := now.buckets[b] - a.prev[i].buckets[b]
 			if d < 0 {
 				d = 0
 			}
@@ -242,8 +256,7 @@ func (a *FECAdapter) tick() {
 		pushedDelta += dPushed
 		missingDelta += dMissing
 
-		a.prev[i].rxPushed = rxPushed
-		a.prev[i].buckets = buckets
+		a.prev[i] = now
 	}
 
 	if !anyActivity {

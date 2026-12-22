@@ -113,6 +113,11 @@ type CommsRuntime struct { //nolint:govet // fieldalignment: mu must sit directl
 	txMu     sync.Mutex
 	txHolder atomic.Uint32
 
+	// radio joins the radio device to the node's audio. Nil unless ROAPI is active. Set
+	// before Start publishes the Service and before Run starts the receive loops, and
+	// never written again.
+	radio *radioPath
+
 	// mu protects broadcastStream. It is written at startup by
 	// initAudioIO/startHardwareAudio and again by the Run loop's audio
 	// recovery path; it is read from the Run goroutine (transmit paths)

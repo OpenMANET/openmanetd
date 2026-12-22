@@ -6,9 +6,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/openmanet/openmanetd/internal/comms/codec"
 	"github.com/openmanet/openmanetd/internal/comms/rtp"
@@ -504,6 +507,137 @@ func TestFECAdapter_BucketMidpointWeighting(t *testing.T) {
 	if a.currentLevel != 40 {
 		t.Errorf("currentLevel = %d, want 40 (over-50 bucket must apply 75× weight)", a.currentLevel)
 	}
+}
+
+// ─── ROAPI: which buffer is read ─────────────────────────────────────────────
+
+// lossyRound is 21 packets of a talk, of which three in the middle get lost, read to the
+// end by read. The jitter buffer counts lost packets only while half of it is full, so
+// the packets after the gap come at once.
+func lossyRound(mesh *meshTalker, read func(frames int)) {
+	mesh.burst(5, loud)
+	read(5)
+	mesh.lose(3)
+	mesh.burst(16, loud)
+	read(3 + 16)
+}
+
+// With no headset, with the source none too, the speaker's buffer is never read. Losses
+// must still reach the encoder.
+func TestFECAdapter_FollowsTheReadBuffer(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		headset bool
+		device  bool
+		raised  bool
+		unread  bool // the losses are only in the buffer that is not followed
+	}{
+		{name: "device only", device: true, raised: true},
+		{name: "headset only", headset: true, raised: true},
+		{name: "both, speaker reads", headset: true, device: true, raised: true},
+		{name: "both, only the radio reads", headset: true, device: true, unread: true},
+		{name: "nobody"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const rounds = 8
+
+				cfg, rt := newRadioNode(t, 1)
+				rt.setHeadsetOn(tt.headset)
+				rt.setDeviceOn(tt.device)
+
+				enc := &fakeAdapterEncoder{}
+				adapter := NewFECAdapter(rt, enc, 20, zerolog.Nop())
+				mesh := startMeshTalker(t, cfg, rt, 0)
+				src := cfg.meshSources(rt)[0]
+
+				for range rounds {
+					lossyRound(mesh, func(frames int) {
+						if tt.device {
+							next(src, frames)
+						}
+
+						if tt.headset && !tt.unread {
+							for range frames {
+								play(cfg, rt, 0)
+							}
+						}
+					})
+					adapter.tick()
+				}
+
+				want := 20
+				if tt.raised {
+					want = 30
+				}
+
+				assert.Equal(t, want, enc.last())
+
+				gaps := func(read bool) int64 {
+					if read {
+						return rounds
+					}
+
+					return 0
+				}
+
+				assert.Equal(t, gaps(tt.headset && !tt.unread), rt.Ports[0].Jitter.GapRuns2to5.Load(), "the speaker's")
+				assert.Equal(t, gaps(tt.device), rt.Ports[0].radioJitter.GapRuns2to5.Load(), "the radio's")
+			})
+		})
+	}
+}
+
+// The two buffers have counted losses for different lengths of time. The difference says
+// nothing about the link.
+func TestFECAdapter_SwitchingBuffersContributesNothing(t *testing.T) {
+	_, rt := newRadioNode(t, 2)
+	enc := &fakeAdapterEncoder{}
+	adapter := NewFECAdapter(rt, enc, 20, zerolog.Nop())
+	speaker, radio := rt.Ports[0].Jitter, rt.Ports[0].radioJitter
+
+	speaker.GapRunsOver50.Store(100)
+	radio.GapRunsOver50.Store(5000)
+	rt.Ports[1].radioJitter.GapRunsOver50.Store(5000)
+
+	// What the speaker counted before the first tick is new, as without ROAPI.
+	adapter.tick()
+
+	loss := adapter.lossEWMA
+	require.InDelta(t, fecEWMAAlpha, loss, 1e-9)
+
+	for _, headset := range []bool{false, true, false} {
+		rt.setHeadsetOn(headset)
+		rt.Ports[0].RxPushed.Add(1000)
+		speaker.GapRunsOver50.Add(700)
+		radio.GapRunsOver50.Add(300)
+		adapter.tick()
+		assert.InDelta(t, loss, adapter.lossEWMA, 1e-9, "headset %t: the switch itself", headset)
+
+		// From then on the new buffer's losses count, and only they do.
+		rt.Ports[0].RxPushed.Add(100)
+
+		read, other := radio, speaker
+		if headset {
+			read, other = speaker, radio
+		}
+
+		read.GapRuns1.Add(100)
+		other.GapRunsOver50.Add(1000)
+		adapter.tick()
+
+		loss = fecEWMAAlpha*0.5 + (1-fecEWMAAlpha)*loss
+		assert.InDelta(t, loss, adapter.lossEWMA, 1e-9, "headset %t: the next tick", headset)
+	}
+
+	// A port that was off during a switch notices it when it is on again.
+	rt.Ports[1].ReceiveEnabled.Store(false)
+	rt.setHeadsetOn(true)
+	adapter.tick()
+	rt.Ports[1].Jitter.GapRunsOver50.Store(9000)
+	rt.Ports[1].ReceiveEnabled.Store(true)
+	adapter.tick()
+	assert.InDelta(t, loss, adapter.lossEWMA, 1e-9)
 }
 
 // ─── Snapshot test ───────────────────────────────────────────────────────────

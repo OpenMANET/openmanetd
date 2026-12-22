@@ -75,7 +75,7 @@ type PortChannel struct { //nolint:govet // fieldalignment: playbackMu must sit 
 	Decoder codec.AudioDecoder
 	RTPSess rtp.Sender
 
-	// playbackMu protects the three playback lifecycle fields below. The
+	// playbackMu protects the playback lifecycle fields below. The
 	// stream pointer and running flag are written by audio
 	// init/recovery/teardown (Start goroutine, Run goroutine) and read by
 	// the RX toggle path (RPC goroutines) and beep routing, so every
@@ -84,9 +84,11 @@ type PortChannel struct { //nolint:govet // fieldalignment: playbackMu must sit 
 	// serialization is the point: malgo forbids concurrent start/stop on
 	// one device, and the calls are millisecond-scale on human-driven
 	// toggle/beep paths only, never on the audio or packet hot paths.
-	playbackMu      sync.Mutex
-	PlaybackStream  device.AudioStream
-	playbackRunning bool
+	playbackMu     sync.Mutex
+	PlaybackStream device.AudioStream
+	// playbackRunning is written with playbackMu held. The playback callback reads it
+	// without, because stopping a stream holds the lock and waits for the callback.
+	playbackRunning atomic.Bool
 	// beepStopTimer re-sleeps a stream that queueBeep woke solely to make
 	// a PTT beep audible (no port receive-enabled). Reset on every beep so
 	// back-to-back beeps extend the window instead of truncating.
@@ -98,7 +100,14 @@ type PortChannel struct { //nolint:govet // fieldalignment: playbackMu must sit 
 	Jitter         *rtp.JitterBuffer
 	PlaybackBuffer chan []int16 // set once, with Receiver (buildSinglePortChannel); read lock-free
 	cfg            McastPortConfig
-	RxGate         control.HalfDuplexGate
+
+	// radioJitter and radioDecoder are Jitter and Decoder once more, for the radio
+	// device: it and the speaker each need every packet, reading a buffer empties it, and
+	// a decoder belongs to one reader. Nil unless ROAPI is active (newRadioPath).
+	radioJitter  *rtp.JitterBuffer
+	radioDecoder codec.AudioDecoder
+
+	RxGate control.HalfDuplexGate
 	// mutedRxAt is the unix nanos of the last peer RTP that arrived while the
 	// port was muted. RxGate skips those; the link check counts both.
 	mutedRxAt         atomic.Int64
@@ -139,7 +148,7 @@ func (pc *PortChannel) setPlaybackStream(s device.AudioStream) {
 	defer pc.playbackMu.Unlock()
 
 	pc.PlaybackStream = s
-	pc.playbackRunning = false
+	pc.playbackRunning.Store(false)
 }
 
 // markPlaybackRunning records that the stream was started externally
@@ -149,7 +158,7 @@ func (pc *PortChannel) markPlaybackRunning() {
 	pc.playbackMu.Lock()
 	defer pc.playbackMu.Unlock()
 
-	pc.playbackRunning = true
+	pc.playbackRunning.Store(true)
 }
 
 // clearPlaybackStream detaches the stream at teardown so a late toggle or
@@ -161,7 +170,7 @@ func (pc *PortChannel) clearPlaybackStream() {
 	defer pc.playbackMu.Unlock()
 
 	pc.PlaybackStream = nil
-	pc.playbackRunning = false
+	pc.playbackRunning.Store(false)
 }
 
 // playbackStreamInstalled reports whether a playback stream is attached
@@ -179,7 +188,7 @@ func (pc *PortChannel) playbackIsRunning() bool {
 	pc.playbackMu.Lock()
 	defer pc.playbackMu.Unlock()
 
-	return pc.PlaybackStream != nil && pc.playbackRunning
+	return pc.PlaybackStream != nil && pc.playbackRunning.Load()
 }
 
 // startPlayback starts the port's playback stream. Idempotent; a nil
@@ -188,7 +197,7 @@ func (pc *PortChannel) startPlayback() error {
 	pc.playbackMu.Lock()
 	defer pc.playbackMu.Unlock()
 
-	if pc.PlaybackStream == nil || pc.playbackRunning {
+	if pc.PlaybackStream == nil || pc.playbackRunning.Load() {
 		return nil
 	}
 
@@ -196,7 +205,7 @@ func (pc *PortChannel) startPlayback() error {
 		return fmt.Errorf("start playback stream: %w", err)
 	}
 
-	pc.playbackRunning = true
+	pc.playbackRunning.Store(true)
 
 	return nil
 }
@@ -207,7 +216,7 @@ func (pc *PortChannel) stopPlayback() error {
 	pc.playbackMu.Lock()
 	defer pc.playbackMu.Unlock()
 
-	if pc.PlaybackStream == nil || !pc.playbackRunning {
+	if pc.PlaybackStream == nil || !pc.playbackRunning.Load() {
 		return nil
 	}
 
@@ -215,7 +224,7 @@ func (pc *PortChannel) stopPlayback() error {
 		return fmt.Errorf("stop playback stream: %w", err)
 	}
 
-	pc.playbackRunning = false
+	pc.playbackRunning.Store(false)
 
 	return nil
 }

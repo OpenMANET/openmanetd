@@ -1,11 +1,14 @@
 package comms
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/openmanet/openmanetd/internal/comms/audiopool"
 	"github.com/openmanet/openmanetd/internal/comms/control"
+	"github.com/openmanet/openmanetd/internal/comms/roapi"
 	"github.com/openmanet/openmanetd/internal/comms/rtp"
 	"github.com/openmanet/openmanetd/internal/comms/webaudio"
 )
@@ -1337,5 +1341,204 @@ func TestWebPlayoutLoop_DoesNotAdvanceCursorOnSafetyPoll(t *testing.T) {
 
 	if got := pc.RxPushRejected.Load(); got != 0 {
 		t.Errorf("RxPushRejected must stay 0 in the fixed loop; got %d", got)
+	}
+}
+
+// ─── ROAPI: two buffers for each port ────────────────────────────────────────
+
+// A buffer that nobody reads is not filled. RxPushed follows the speaker's buffer while
+// there is a headset, and otherwise the radio's.
+func TestReceive_FillsOnlyBuffersThatAreRead(t *testing.T) {
+	const packets = 7
+
+	for _, tt := range []struct {
+		name      string
+		off       bool // ROAPI
+		headsetOn bool
+		deviceOn  bool
+		pushed    int64
+	}{
+		{name: "nobody reads"},
+		{name: "device", deviceOn: true, pushed: packets},
+		{name: "headset", headsetOn: true, pushed: packets},
+		{name: "both", headsetOn: true, deviceOn: true, pushed: packets},
+		{name: "ROAPI off", off: true, pushed: packets},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg, rt := newRadioNode(t, 1)
+				rt.setDeviceOn(tt.deviceOn)
+				rt.setHeadsetOn(tt.headsetOn)
+
+				if tt.off {
+					rt.radio = nil
+				}
+
+				pc := rt.Ports[0]
+				mesh := startMeshTalker(t, cfg, rt, 0)
+				mesh.burst(packets, loud)
+
+				assert.Equal(t, int64(packets), pc.RxPkts.Load())
+				assert.Equal(t, tt.pushed, pc.RxPushed.Load())
+				assert.Zero(t, pc.RxPushRejected.Load())
+
+				waiting := func(jb *rtp.JitterBuffer) (n int) {
+					for payload, _, _ := jb.PopReady(); payload != nil; payload, _, _ = jb.PopReady() {
+						n++
+					}
+
+					return n
+				}
+
+				want := func(filled bool) int {
+					if filled {
+						return packets
+					}
+
+					return 0
+				}
+
+				assert.Equal(t, want(tt.headsetOn || tt.off), waiting(pc.Jitter), "the speaker's")
+				assert.Equal(t, want(tt.deviceOn && !tt.off), waiting(pc.radioJitter), "the radio's")
+			})
+		})
+	}
+}
+
+// Rejected packets and a new talker count and show once, for the buffer that RxPushed
+// follows.
+func TestReceive_CountsOneOfTwoBuffers(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		headset  bool
+		rejected int64
+	}{
+		{name: "headset on", headset: true, rejected: 1},
+		{name: "headset off", rejected: 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var log bytes.Buffer
+
+				cfg, rt := newRadioNode(t, 1)
+				cfg.Log = zerolog.New(&log)
+
+				rt.setHeadsetOn(tt.headset)
+
+				pc := rt.Ports[0]
+				mesh := startMeshTalker(t, cfg, rt, 0)
+				mesh.burst(1, loud)
+
+				// Only the speaker's buffer still knows this packet.
+				pc.radioJitter.Flush()
+
+				mesh.seq--
+				mesh.burst(1, loud)
+
+				assert.Equal(t, tt.rejected, pc.RxPushRejected.Load())
+				assert.Equal(t, 2-tt.rejected, pc.RxPushed.Load())
+
+				// With the headset on, both notice the new talker.
+				mesh.sendAs(8, []byte{1})
+				assert.Equal(t, int64(1), pc.radioJitter.SSRCResets.Load())
+				assert.Equal(t, 1, strings.Count(log.String(), "SSRC changed"))
+			})
+		})
+	}
+}
+
+// Packets that a full buffer turns away give one line in the log for every 50, and not one
+// more for the second buffer.
+func TestReceive_OverflowIsLoggedOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+
+		cfg, rt := newRadioNode(t, 1)
+		cfg.Log = zerolog.New(&log)
+
+		mesh := startMeshTalker(t, cfg, rt, 0)
+		mesh.burst(rtp.MaxDepth, loud)
+
+		for range 50 {
+			mesh.seq-- // the same packet again
+			mesh.burst(1, loud)
+		}
+
+		assert.Equal(t, int64(50), rt.Ports[0].RxPushRejected.Load())
+		assert.Equal(t, int64(50), rt.Ports[0].radioJitter.Overflows.Load())
+		assert.Equal(t, 1, strings.Count(log.String(), "jitter buffer overflow"), log.String())
+	})
+}
+
+// The new socket brings a talk whose numbers are far behind. Both buffers take it.
+func TestReceive_SocketSwapResetsBothBuffers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg, rt := newRadioNode(t, 1)
+		pc := rt.Ports[0]
+		mesh := startMeshTalker(t, cfg, rt, 0)
+		mesh.burst(3, loud)
+
+		old := mesh.reader
+		mesh.reader = newFakeChanReader()
+		pc.Receiver.Swap(mesh.reader)
+		require.NoError(t, old.Close())
+		synctest.Wait()
+
+		assert.False(t, pc.Jitter.Flush())
+		assert.False(t, pc.radioJitter.Flush())
+	})
+}
+
+// The one decode step that the speaker and the radio share, with everything that can come
+// out of the buffer and out of the codec.
+func TestDecodeOrConceal(t *testing.T) {
+	broken := errors.New("broken")
+
+	for _, tt := range []struct {
+		dec      *mockDecoder
+		name     string
+		fill     int // packets
+		lost     bool
+		before   int // frames concealed in a row until now
+		kind     roapi.FrameKind
+		underrun bool
+		after    int
+		sample   int16 // in the first half of the frame
+		rest     int16 // in the second half
+	}{
+		{name: "voice", dec: &mockDecoder{fillValue: 5}, fill: 5, before: 3, kind: roapi.FrameVoice, sample: 5, rest: 5},
+		{name: "short voice", dec: &mockDecoder{fillValue: 5, returnN: audiopool.FrameSize / 2}, fill: 5, kind: roapi.FrameVoice, sample: 5, rest: 0},
+		{name: "damaged, covered up", dec: &mockDecoder{fillValue: 5, decodeErr: broken, plcOK: true}, fill: 5, before: 3, kind: roapi.FrameConcealed, sample: 5, rest: 5},
+		{name: "damaged, not covered up", dec: &mockDecoder{decodeErr: broken}, fill: 5, before: 3, kind: roapi.FrameNone, underrun: true, after: 3, sample: 0},
+		{name: "damaged, partly covered up", dec: &mockDecoder{fillValue: 5, decodeErr: broken, plcOK: true, returnN: 1}, fill: 5, kind: roapi.FrameNone, underrun: true},
+		{name: "lost", dec: &mockDecoder{fillValue: 5}, fill: 5, lost: true, before: 9, kind: roapi.FrameConcealed, after: 10, sample: 5, rest: 5},
+		{name: "too many lost", dec: &mockDecoder{fillValue: 5}, fill: 5, lost: true, before: 10, kind: roapi.FrameNone, after: 11},
+		{name: "lost, not covered up", dec: &mockDecoder{decodeErr: broken}, fill: 5, lost: true, kind: roapi.FrameNone, after: 1},
+		{name: "nothing there", dec: &mockDecoder{fillValue: 5}, before: 3, kind: roapi.FrameNone, after: 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			jb := rtp.NewJitterBuffer(1, rtp.MaxDepth)
+			for seq := range uint16(tt.fill) {
+				jb.Push(seq, []byte{1})
+			}
+
+			if tt.lost {
+				for payload, _ := jb.PopOrConceal(0); payload != nil; payload, _ = jb.PopOrConceal(0) {
+				}
+			}
+
+			cfg := newSilentComms()
+			cfg.Trace = true
+
+			out := flatFrame(77)
+			concealed := tt.before
+			kind, underrun := cfg.decodeOrConceal(tt.dec, jb, &concealed, out)
+
+			assert.Equal(t, tt.kind, kind)
+			assert.Equal(t, tt.underrun, underrun)
+			assert.Equal(t, tt.after, concealed)
+			assert.Equal(t, tt.sample, out[0])
+			assert.Equal(t, tt.rest, out[audiopool.FrameSize-1])
+		})
 	}
 }

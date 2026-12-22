@@ -48,6 +48,11 @@ func (cfg *CommsConfig) startHardwareAudio(rt *CommsRuntime) (func(), error) {
 		},
 	}
 
+	if rt.radio != nil {
+		audioInit.Gate = headsetGate{rt: rt}
+		audioInit.OnFrame = rt.radio.hearMicrophone
+	}
+
 	slots := cfg.playbackSlots(rt)
 
 	startStreams := cfg.startStreamsFn

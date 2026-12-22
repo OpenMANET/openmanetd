@@ -10,7 +10,9 @@ import (
 	pionrtp "github.com/pion/rtp"
 	"github.com/rs/zerolog"
 
+	"github.com/openmanet/openmanetd/internal/comms/codec"
 	"github.com/openmanet/openmanetd/internal/comms/control"
+	"github.com/openmanet/openmanetd/internal/comms/roapi"
 	"github.com/openmanet/openmanetd/internal/comms/rtp"
 	"github.com/openmanet/openmanetd/internal/config"
 )
@@ -195,6 +197,10 @@ func (cfg *CommsConfig) receiveLoop(ctx context.Context, pc *PortChannel, rt *Co
 				if errors.Is(err, net.ErrClosed) {
 					cfg.Log.Debug().Msg("comms: recv socket swapped; resetting jitter buffer")
 					jitter.Reset()
+
+					if pc.radioJitter != nil {
+						pc.radioJitter.Reset()
+					}
 				} else {
 					cfg.Log.Error().Err(err).Msg("comms: recv error")
 				}
@@ -280,26 +286,46 @@ func (cfg *CommsConfig) receiveLoop(ctx context.Context, pc *PortChannel, rt *Co
 		// the next decay tick still observes the channel as busy.
 		pc.MarkRemoteRx(rt)
 
-		// Pass the pion payload directly to the jitter buffer; push()
-		// performs its own defensive copy so a separate copy here is
-		// unnecessary — the receive buffer (buf) is reused on the next
-		// iteration anyway. The SSRC is tracked so that a new talker
-		// joining the multicast group does not get silently dropped
-		// because their starting sequence number happens to lie in the
-		// "past half" of the previous talker's frozen cursor.
-		if jitter.PushWithSSRC(pkt.SSRC, pkt.SequenceNumber, pkt.Payload, func(oldSSRC, newSSRC uint32) {
+		// Only the buffers that someone reads are filled. RxPushed follows one of them.
+		speakerReads, radioReads := rt.buffersRead()
+		if speakerReads {
+			cfg.pushPacket(pc, jitter, &pkt, true)
+		}
+
+		if radioReads {
+			cfg.pushPacket(pc, pc.radioJitter, &pkt, !speakerReads)
+		}
+	}
+}
+
+// pushPacket queues one packet in a jitter buffer of the port. With counted it goes into
+// the port's counters, and what is unusual into the log.
+func (cfg *CommsConfig) pushPacket(pc *PortChannel, jitter *rtp.JitterBuffer, pkt *pionrtp.Packet, counted bool) {
+	// Pass the pion payload directly to the jitter buffer; push()
+	// performs its own defensive copy so a separate copy here is
+	// unnecessary — the receive buffer (buf) is reused on the next
+	// iteration anyway. The SSRC is tracked so that a new talker
+	// joining the multicast group does not get silently dropped
+	// because their starting sequence number happens to lie in the
+	// "past half" of the previous talker's frozen cursor.
+	pushed := jitter.PushWithSSRC(pkt.SSRC, pkt.SequenceNumber, pkt.Payload, func(oldSSRC, newSSRC uint32) {
+		if counted {
 			cfg.Log.Info().
 				Uint32("old_ssrc", oldSSRC).
 				Uint32("new_ssrc", newSSRC).
 				Msg("comms: RTP SSRC changed; jitter buffer reset")
-		}) {
-			pc.RxPushed.Add(1)
-		} else {
-			pc.RxPushRejected.Add(1)
+		}
+	})
 
-			if n := jitter.Overflows.Load(); n > 0 && n%50 == 0 {
-				cfg.Log.Warn().Int64("total_overflows", n).Msg("comms: jitter buffer overflow")
-			}
+	switch {
+	case !counted:
+	case pushed:
+		pc.RxPushed.Add(1)
+	default:
+		pc.RxPushRejected.Add(1)
+
+		if n := jitter.Overflows.Load(); n > 0 && n%50 == 0 {
+			cfg.Log.Warn().Int64("total_overflows", n).Msg("comms: jitter buffer overflow")
 		}
 	}
 }
@@ -319,90 +345,106 @@ func (cfg *CommsConfig) receiveLoop(ctx context.Context, pc *PortChannel, rt *Co
 // play back. Web mode is irrelevant here because the malgo playback callback is
 // not opened in web mode at all (web RX uses webPlayoutLoop instead).
 //
+// While ROAPI is active, playRadio decides instead: the radio device's voice comes
+// first, and who holds the transmission counts rather than Broadcasting.
+//
 // State: pc.ConsecutivePLC is owned exclusively by the callback closure for
 // this port. Each port has its own malgo playback stream running on its own
 // audio thread, so the field is single-writer. Tests must respect this by
 // not invoking playoutOneFrame concurrently with the production callback.
 func (cfg *CommsConfig) playoutOneFrame(pc *PortChannel, rt *CommsRuntime, jitter *rtp.JitterBuffer, out []int16) {
-	// Half-duplex: emit silence while broadcasting on a send-capable port.
-	if cfg.isBroadcasting(rt) && pc.SendEnabled.Load() {
-		zeroInt16(out)
-
-		return
-	}
-
-	if !pc.ReceiveEnabled.Load() {
-		zeroInt16(out)
-
-		return
-	}
-
 	if jitter == nil || pc.Decoder == nil {
 		zeroInt16(out)
 
 		return
 	}
 
-	payload, conceal := jitter.PopOrConceal(concealRecentWindow)
-	if payload != nil {
-		n, err := pc.Decoder.DecodeS16(payload, out)
-		jitter.ReleasePayload(payload)
-
-		if err != nil {
-			cfg.Log.Debug().Err(err).Msg("comms: opus decode error; falling back to PLC")
-
-			// Try PLC into the same buffer.
-			n, err = pc.Decoder.DecodeS16(nil, out)
-			if err != nil || n != len(out) {
-				zeroInt16(out)
-				pc.PlaybackUnderruns.Add(1)
-
-				return
-			}
-
-			pc.ConsecutivePLC = 0
-
+	if rt.radio != nil {
+		if rt.playRadio(pc, jitter, out) {
 			return
 		}
-
-		if n != len(out) {
-			for i := n; i < len(out); i++ {
-				out[i] = 0
-			}
-		}
-
-		if cfg.Trace {
-			cfg.Log.Trace().Msgf("comms: decoded %d samples", n)
-		}
-
-		pc.ConsecutivePLC = 0
-
-		return
-	}
-
-	if conceal {
-		pc.ConsecutivePLC++
-		if pc.ConsecutivePLC <= maxConsecutivePLC {
-			if cfg.Trace {
-				cfg.Log.Trace().Int("consecutive_plc", pc.ConsecutivePLC).Msg("comms: jitter buffer gap → PLC")
-			}
-
-			n, err := pc.Decoder.DecodeS16(nil, out)
-			if err != nil || n != len(out) {
-				zeroInt16(out)
-			}
-
-			return
-		}
-
-		// Sustained loss: emit clean silence rather than degraded PLC.
+	} else if !pc.ReceiveEnabled.Load() || cfg.isBroadcasting(rt) && pc.SendEnabled.Load() {
+		// Half-duplex: silence while broadcasting on a send-capable port.
 		zeroInt16(out)
 
 		return
 	}
 
-	// Buffer empty and stream not active → genuine silence (no underrun).
+	if _, underrun := cfg.decodeOrConceal(pc.Decoder, jitter, &pc.ConsecutivePLC, out); underrun {
+		pc.PlaybackUnderruns.Add(1)
+	}
+}
+
+// decodeOrConceal takes the next frame from jitter and fills out: with the decoded
+// packet, with concealment for a missing one, or with silence. concealed counts the
+// frames in a row without a packet, and belongs to the same reader as dec and jitter.
+//
+// FrameVoice means a decoded packet. Everything made up is FrameConcealed, also what
+// covers a packet that cannot be decoded: such a packet says nothing about whether
+// someone talks. Silence is FrameNone. underrun is true when a packet was there, but
+// neither it nor concealment could be decoded.
+func (cfg *CommsConfig) decodeOrConceal(dec codec.AudioDecoder, jitter *rtp.JitterBuffer, concealed *int, out []int16) (kind roapi.FrameKind, underrun bool) {
+	payload, conceal := jitter.PopOrConceal(concealRecentWindow)
+	if payload != nil {
+		n, err := dec.DecodeS16(payload, out)
+		jitter.ReleasePayload(payload)
+
+		if err != nil {
+			cfg.Log.Debug().Err(err).Msg("comms: opus decode error; falling back to PLC")
+
+			if !concealFrame(dec, out) {
+				return roapi.FrameNone, true
+			}
+
+			*concealed = 0
+
+			return roapi.FrameConcealed, false
+		}
+
+		clear(out[min(n, len(out)):])
+
+		if cfg.Trace {
+			cfg.Log.Trace().Msgf("comms: decoded %d samples", n)
+		}
+
+		*concealed = 0
+
+		return roapi.FrameVoice, false
+	}
+
+	if conceal {
+		*concealed++
+		if *concealed <= maxConsecutivePLC {
+			if cfg.Trace {
+				cfg.Log.Trace().Int("consecutive_plc", *concealed).Msg("comms: jitter buffer gap → PLC")
+			}
+
+			if concealFrame(dec, out) {
+				return roapi.FrameConcealed, false
+			}
+
+			return roapi.FrameNone, false
+		}
+	}
+
+	// Sustained loss, where clean silence is better than degraded PLC, or an empty buffer
+	// and no active stream, which is genuine silence and no underrun.
 	zeroInt16(out)
+
+	return roapi.FrameNone, false
+}
+
+// concealFrame fills out with Opus PLC, or with silence and returns false when the
+// decoder fails.
+func concealFrame(dec codec.AudioDecoder, out []int16) bool {
+	n, err := dec.DecodeS16(nil, out)
+	if err != nil || n != len(out) {
+		zeroInt16(out)
+
+		return false
+	}
+
+	return true
 }
 
 // webPlayoutLoop is the receive-side consumer used in web mode (rt.WebBridge

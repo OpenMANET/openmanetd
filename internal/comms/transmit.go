@@ -365,6 +365,13 @@ func (cfg *CommsConfig) beginTransmission(rt *CommsRuntime) {
 	// whatever was playing.
 	rt.Announcer.Cancel()
 	cfg.drainPlaybackBuffer(rt)
+
+	// Nor may the end of the radio device's last talk play after this one. No more of it
+	// comes: the device gives the transmission back only after its last frame.
+	if rt.radio != nil {
+		rt.radio.speaker.Clear()
+	}
+
 	cfg.queueBeep(rt, rt.BeepBufferStart)
 
 	// Settle window before the TX gate opens. Holds the gate closed

@@ -139,6 +139,8 @@ func (s *Service) applyReceivePlayback(portIdx int) {
 				Msg("comms: failed to sleep playback stream on RX disable")
 		}
 
+		s.Rt.dropUnheardRadio()
+
 		return
 	}
 

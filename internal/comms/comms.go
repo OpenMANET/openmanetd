@@ -73,15 +73,25 @@ func buildPortDecoders(ports []*PortChannel) error {
 			continue
 		}
 
-		dec, err := codec.NewOpusDecoder(audiopool.SampleRate, audiopool.Channels)
+		dec, err := newPortDecoder()
 		if err != nil {
-			return fmt.Errorf("port decoder: %w", err)
+			return err
 		}
 
 		pc.Decoder = dec
 	}
 
 	return nil
+}
+
+// newPortDecoder returns a decoder for one stream of one port.
+func newPortDecoder() (codec.AudioDecoder, error) {
+	dec, err := codec.NewOpusDecoder(audiopool.SampleRate, audiopool.Channels)
+	if err != nil {
+		return nil, fmt.Errorf("port decoder: %w", err)
+	}
+
+	return dec, nil
 }
 
 // sendToAllPorts sends an encoded RTP payload to every port where sendEnabled
