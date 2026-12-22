@@ -344,6 +344,20 @@ describe('TestSettingsControlSource', () => {
     ));
   });
 
+  it('keeps a ROIP node on ROIP when comms is switched off', async () => {
+    mockGetCommsConfig.mockResolvedValue({ commsEnabled: true, controlSource: ControlSource.ROIP });
+    const { container } = render(<SettingsPage />);
+    const trigger = await screen.findByRole('button', { name: 'Control Source' });
+    expect(trigger).toHaveTextContent('ROIP (wired radio bridge)');
+
+    clickCommsToggle(container);
+    fireEvent.click(screen.getByText('Save Configuration'));
+
+    await waitFor(() => expect(mockUpdateCommsConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ enableComms: false, controlSource: ControlSource.ROIP }),
+    ));
+  });
+
   it('changes control source dropdown', async () => {
     render(<SettingsPage />);
     await waitFor(() => screen.getByText('OpenMANETd Configuration'));

@@ -33,6 +33,8 @@ const (
 	ControlSource_CONTROL_SOURCE_WEB             ControlSource = 3
 	ControlSource_CONTROL_SOURCE_BS22            ControlSource = 4
 	ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT ControlSource = 5
+	// Wired analog radio bridge.
+	ControlSource_CONTROL_SOURCE_ROIP ControlSource = 6
 )
 
 // Enum value maps for ControlSource.
@@ -44,6 +46,7 @@ var (
 		3: "CONTROL_SOURCE_WEB",
 		4: "CONTROL_SOURCE_BS22",
 		5: "CONTROL_SOURCE_BLUEALSA_XEVENT",
+		6: "CONTROL_SOURCE_ROIP",
 	}
 	ControlSource_value = map[string]int32{
 		"CONTROL_SOURCE_UNSPECIFIED":     0,
@@ -52,6 +55,7 @@ var (
 		"CONTROL_SOURCE_WEB":             3,
 		"CONTROL_SOURCE_BS22":            4,
 		"CONTROL_SOURCE_BLUEALSA_XEVENT": 5,
+		"CONTROL_SOURCE_ROIP":            6,
 	}
 )
 
@@ -570,7 +574,7 @@ const file_openmanet_comms_v1_config_proto_rawDesc = "" +
 	"\x17_no_peers_block_enabledB\x18\n" +
 	"\x16_restored_tone_enabled\"^\n" +
 	"\x1eUpdateLinkAlertsConfigResponse\x12<\n" +
-	"\x06config\x18\x01 \x01(\v2$.openmanet.comms.v1.LinkAlertsConfigR\x06config*\x88\x02\n" +
+	"\x06config\x18\x01 \x01(\v2$.openmanet.comms.v1.LinkAlertsConfigR\x06config*\xad\x02\n" +
 	"\rControlSource\x12\x1e\n" +
 	"\x1aCONTROL_SOURCE_UNSPECIFIED\x10\x00\x12)\n" +
 	"\x16CONTROL_SOURCE_OPENVLM\x10\x01\x1a\r\xaa\xd1\xf9\xd6\x03\aopenvlm\x12)\n" +
@@ -578,7 +582,9 @@ const file_openmanet_comms_v1_config_proto_rawDesc = "" +
 	"\x12CONTROL_SOURCE_WEB\x10\x03\x1a\t\xaa\xd1\xf9\xd6\x03\x03web\x12#\n" +
 	"\x13CONTROL_SOURCE_BS22\x10\x04\x1a\n" +
 	"\xaa\xd1\xf9\xd6\x03\x04bs22\x129\n" +
-	"\x1eCONTROL_SOURCE_BLUEALSA_XEVENT\x10\x05\x1a\x15\xaa\xd1\xf9\xd6\x03\x0fbluealsa_xeventB\xd8\x01\n" +
+	"\x1eCONTROL_SOURCE_BLUEALSA_XEVENT\x10\x05\x1a\x15\xaa\xd1\xf9\xd6\x03\x0fbluealsa_xevent\x12#\n" +
+	"\x13CONTROL_SOURCE_ROIP\x10\x06\x1a\n" +
+	"\xaa\xd1\xf9\xd6\x03\x04roipB\xd8\x01\n" +
 	"\x16com.openmanet.comms.v1B\vConfigProtoP\x01ZGgithub.com/openmanet/openmanetd/internal/api/openmanet/comms/v1;commsv1\xa2\x02\x03OCX\xaa\x02\x12Openmanet.Comms.V1\xca\x02\x12Openmanet\\Comms\\V1\xe2\x02\x1eOpenmanet\\Comms\\V1\\GPBMetadata\xea\x02\x14Openmanet::Comms::V1b\x06proto3"
 
 var (

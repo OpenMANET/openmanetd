@@ -66,7 +66,7 @@ func (c *CommsService) commsService() *comms.Service {
 
 // controlSourceToProto maps a config string to the proto ControlSource enum.
 func controlSourceToProto(src string) commsv1.ControlSource {
-	switch strings.ToLower(src) {
+	switch strings.ToLower(strings.TrimSpace(src)) {
 	case "nanoptt":
 		return commsv1.ControlSource_CONTROL_SOURCE_NANOPTT
 	case "web":
@@ -75,6 +75,8 @@ func controlSourceToProto(src string) commsv1.ControlSource {
 		return commsv1.ControlSource_CONTROL_SOURCE_BS22
 	case "bluealsa_xevent":
 		return commsv1.ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT
+	case "roip":
+		return commsv1.ControlSource_CONTROL_SOURCE_ROIP
 	default:
 		return commsv1.ControlSource_CONTROL_SOURCE_OPENVLM
 	}
@@ -91,6 +93,8 @@ func protoToControlSource(src commsv1.ControlSource) string {
 		return "bs22"
 	case commsv1.ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT:
 		return "bluealsa_xevent"
+	case commsv1.ControlSource_CONTROL_SOURCE_ROIP:
+		return "roip"
 	case commsv1.ControlSource_CONTROL_SOURCE_OPENVLM:
 		return "openvlm"
 	default:

@@ -85,6 +85,8 @@ func TestGetCommsConfig_AllControlSources(t *testing.T) {
 		{"web", commsv1.ControlSource_CONTROL_SOURCE_WEB},
 		{"bs22", commsv1.ControlSource_CONTROL_SOURCE_BS22},
 		{"bluealsa_xevent", commsv1.ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT},
+		{"roip", commsv1.ControlSource_CONTROL_SOURCE_ROIP},
+		{" ROIP ", commsv1.ControlSource_CONTROL_SOURCE_ROIP},     // the daemon trims and ignores case too
 		{"", commsv1.ControlSource_CONTROL_SOURCE_OPENVLM},        // empty defaults to openvlm
 		{"unknown", commsv1.ControlSource_CONTROL_SOURCE_OPENVLM}, // unknown defaults to openvlm
 	}
@@ -134,6 +136,29 @@ comms:
 }
 
 // ── UpdateCommsConfig ─────────────────────────────────────────────────────────
+
+// Settings sends back the control source it was given when comms is switched
+// off or on, so a source the API cannot name is replaced in the config file.
+func TestCommsConfig_savingWhatWasReadKeepsControlSource(t *testing.T) {
+	for _, src := range []string{"openvlm", "roip", "nanoptt", "web", "bs22", "bluealsa_xevent"} {
+		t.Run(src, func(t *testing.T) {
+			cfg := setupCommsTestConfig(t, "comms:\n  enable: true\n  controlSource: "+src+"\n")
+			svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop()}
+
+			got, err := svc.GetCommsConfig(context.Background(), &emptypb.Empty{})
+			require.NoError(t, err)
+
+			_, err = svc.UpdateCommsConfig(context.Background(), &commsv1.UpdateCommsConfigRequest{
+				EnableComms:   false,
+				ControlSource: got.GetControlSource(),
+			})
+			require.NoError(t, err)
+
+			assert.Equal(t, src, cfg.GetCommsControlSource())
+			assert.False(t, cfg.GetCommsEnable())
+		})
+	}
+}
 
 func TestUpdateCommsConfig_EnableWithControlSource(t *testing.T) {
 	cfg := setupCommsTestConfig(t, `
@@ -204,6 +229,7 @@ func TestUpdateCommsConfig_AllControlSources(t *testing.T) {
 		{commsv1.ControlSource_CONTROL_SOURCE_WEB, "web"},
 		{commsv1.ControlSource_CONTROL_SOURCE_BS22, "bs22"},
 		{commsv1.ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT, "bluealsa_xevent"},
+		{commsv1.ControlSource_CONTROL_SOURCE_ROIP, "roip"},
 	}
 
 	for _, tt := range tests {

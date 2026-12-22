@@ -27,6 +27,7 @@ function controlSourceToString(cs) {
     case ControlSource.NANOPTT: return 'nanoptt';
     case ControlSource.BS22: return 'bs22';
     case ControlSource.BLUEALSA_XEVENT: return 'bluealsa_xevent';
+    case ControlSource.ROIP: return 'roip';
     default:                    return 'web';
   }
 }
@@ -37,6 +38,7 @@ function stringToControlSource(s) {
     case 'nanoptt': return ControlSource.NANOPTT;
     case 'bs22': return ControlSource.BS22;
     case 'bluealsa_xevent': return ControlSource.BLUEALSA_XEVENT;
+    case 'roip': return ControlSource.ROIP;
     default:        return ControlSource.WEB;
   }
 }
@@ -438,6 +440,7 @@ export default function SettingsPage() {
                   { value: 'nanoptt', label: 'nanoPTT' },
                   { value: 'bs22', label: 'BTECH BS-22 (native Bluetooth)' },
                   { value: 'bluealsa_xevent', label: 'BlueALSA XEVENT (Bluetooth audio)' },
+                  { value: 'roip', label: 'ROIP (wired radio bridge)' },
                 ]}
               />
             </div>
