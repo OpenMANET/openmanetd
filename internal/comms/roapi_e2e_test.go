@@ -32,6 +32,7 @@ import (
 	"github.com/openmanet/openmanetd/internal/comms/audiopool"
 	"github.com/openmanet/openmanetd/internal/comms/codec"
 	"github.com/openmanet/openmanetd/internal/comms/control"
+	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 	"github.com/openmanet/openmanetd/internal/comms/rtp"
 	"github.com/openmanet/openmanetd/internal/comms/talkgroup"
 	"github.com/openmanet/openmanetd/internal/config"
@@ -917,6 +918,75 @@ func TestRoapiE2E_NobodyHearsThemselves(t *testing.T) {
 	})
 }
 
+func TestRoapiE2E_NodeSoundsStayOffTheRadio(t *testing.T) {
+	t.Run("announcement of a talk group", func(t *testing.T) {
+		onNode(t, withHeadset, func(t *testing.T, n *node) {
+			d := n.connect(t)
+			before := len(n.headset.heard())
+
+			require.NoError(t, comms.Default().SelectTalkGroup(2, talkgroup.SourceRPC))
+			pass(5 * time.Second)
+
+			assert.NotEmpty(t, sounds(n.headset.heard()[before:]), "the node announces nothing")
+			assert.Empty(t, d.Talks())
+		})
+	})
+
+	t.Run("link alert", func(t *testing.T) {
+		settings := withHeadset + `  linkAlerts:
+    restoredAfterSeconds: 30
+`
+
+		onNode(t, settings, func(t *testing.T, n *node) {
+			var peers atomic.Int32
+
+			n.manager.Disable()
+			n.manager.SetLinkProbe(comms.LinkProbe{Counts: func(time.Duration) (linkwatch.Counts, error) {
+				return linkwatch.Counts{Neighbors: int(peers.Load()), Reachable: int(peers.Load())}, nil
+			}})
+			require.NoError(t, n.manager.Enable())
+			pass(10 * frameTime)
+
+			d := n.connect(t)
+
+			pass(40 * time.Second) // without any other node
+
+			before := len(n.headset.heard())
+
+			peers.Store(1)
+			pass(10 * time.Second)
+
+			assert.NotEmpty(t, sounds(n.headset.heard()[before:]), "the node does not say that the link is back")
+			assert.Empty(t, d.Talks())
+		})
+	})
+}
+
+// A node that hears no other node refuses the headset's button, if it is told to. The
+// radio's voice still has somebody to reach: whoever wears the headset.
+func TestRoapiE2E_DeviceTalksWithoutPeers(t *testing.T) {
+	settings := withHeadset + `  linkAlerts:
+    noPeersBlock: true
+`
+
+	onNode(t, settings, func(t *testing.T, n *node) {
+		n.manager.Disable()
+		n.manager.SetLinkProbe(comms.LinkProbe{Counts: func(time.Duration) (linkwatch.Counts, error) {
+			return linkwatch.Counts{}, nil
+		}})
+		require.NoError(t, n.manager.Enable())
+		pass(20 * time.Second)
+		require.True(t, comms.Default().PTTBlockedNoPeers(), "the node does not block the button")
+
+		d := n.connect(t)
+		before := len(n.headset.heard())
+
+		require.NoError(t, d.SendTone(talkFrames))
+		assertAllHeard(t, n.onMesh(1, toneLevel), n.atHeadset(before))
+		assert.Len(t, n.mesh.packets(1), talkFrames)
+	})
+}
+
 // ─── Without a headset ───────────────────────────────────────────────────────
 
 func TestRoapiE2E_NoHeadset(t *testing.T) {
@@ -976,6 +1046,93 @@ func TestRoapiE2E_HeadsetPulledAndReplugged(t *testing.T) {
 		before = len(n.headset.heard())
 		n.mesh.talk(1, talkFrames)
 		assertAllHeard(t, n.atHeadset(before))
+	})
+}
+
+// A sound card can hang while it is opened. The bridge between the radio and the mesh goes
+// on meanwhile.
+func TestRoapiE2E_SoundCardThatHangs(t *testing.T) {
+	const hang = 30 * time.Second
+
+	onNode(t, withHeadset, func(t *testing.T, n *node) {
+		n.manager.Disable()
+
+		var opening atomic.Bool
+
+		n.manager.UseBench(n.bench(func(in *audio.Init, slots []audio.PortSlot) (*audio.BroadcastEncoder, func(), error) {
+			opening.Store(true)
+			time.Sleep(hang) // fake time, as everything here
+
+			return n.headset.openSound(in, slots)
+		}))
+		require.NoError(t, n.manager.Enable())
+		synctest.Wait()
+		require.True(t, opening.Load())
+
+		opened, _ := n.headset.counts()
+		d := n.connect(t)
+
+		require.NoError(t, d.SendTone(talkFrames))
+		assertAllHeard(t, n.onMesh(1, toneLevel))
+
+		n.mesh.talk(1, talkFrames)
+		assertAllHeard(t, onRadio(d, toneLevel))
+
+		still, _ := n.headset.counts()
+		require.Equal(t, opened, still, "the sound card is open, so the test has proven nothing")
+	})
+}
+
+// ─── openmanetd stops ────────────────────────────────────────────────────────
+
+func TestRoapiE2E_StopWhileTheMeshTalks(t *testing.T) {
+	onNode(t, withHeadset, func(t *testing.T, n *node) {
+		d := n.connect(t)
+		talked := make(chan struct{})
+
+		go func() {
+			defer close(talked)
+
+			n.mesh.talk(1, 10*talkFrames)
+		}()
+
+		pass(talkFrames * frameTime)
+		require.Len(t, d.Talks(), 1)
+		require.False(t, d.Talks()[0].Ended)
+
+		stopped := time.Now()
+
+		n.manager.Disable()
+		<-d.Done()
+
+		assert.Less(t, time.Since(stopped), frameTime, "the radio stays keyed")
+		assert.True(t, d.Talks()[0].Ended, "the device got no TalkEnd before the end of its session")
+		assert.Equal(t, connect.CodeUnavailable, connect.CodeOf(d.Err()), "%v", d.Err())
+		<-talked
+	})
+}
+
+func TestRoapiE2E_StopWhileTheDeviceTalks(t *testing.T) {
+	onNode(t, withHeadset, func(t *testing.T, n *node) {
+		d := n.connect(t)
+		talked := make(chan error, 1)
+
+		go func() { talked <- d.SendTone(10 * talkFrames) }()
+
+		pass(talkFrames * frameTime)
+
+		sent := len(n.mesh.packets(1))
+		require.NotZero(t, sent)
+
+		n.manager.Disable()
+		assert.LessOrEqual(t, len(n.mesh.packets(1))-sent, 1, "the talk went on after the stop")
+
+		sent = len(n.mesh.packets(1))
+
+		assert.Error(t, <-talked)
+		pass(soon)
+		assert.Len(t, n.mesh.packets(1), sent)
+		assert.Equal(t, connect.CodeUnavailable, connect.CodeOf(d.Err()), "%v", d.Err())
 	})
 }
 
@@ -1077,4 +1234,58 @@ func TestRoapiE2E_CommsRestart(t *testing.T) {
 
 		assert.EqualValues(t, 3, again.Ready().GetActiveTalkgroup())
 	})
+}
+
+// The talk group that a device asked for is in the config file once it has stood for 3 s,
+// and at the latest when comms stops. openmanetd comes back with it.
+func TestRoapiE2E_TalkgroupOfHelloSurvivesARestart(t *testing.T) {
+	for name, beforeTheStop := range map[string]func(t *testing.T, saved func() int){
+		"saved after 3 s": func(t *testing.T, saved func() int) {
+			pass(3*time.Second - frameTime)
+			assert.Zero(t, saved(), "saved early")
+			pass(2 * frameTime)
+			assert.Equal(t, 3, saved())
+		},
+		"saved by the stop": func(t *testing.T, saved func() int) {
+			assert.Zero(t, saved(), "saved early, so the stop proves nothing")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onNode(t, withHeadset, func(t *testing.T, n *node) {
+				path := filepath.Join(filepath.Dir(n.token.Path), "config.yml")
+				readFile := func() *viper.Viper {
+					v := viper.New()
+					v.SetConfigFile(path)
+					require.NoError(t, v.ReadInConfig())
+
+					return v
+				}
+				saved := func() int { return readFile().GetInt("comms.roapi.talkgroup") }
+
+				d := n.connect(t, roapidevice.WithTalkgroup(3))
+				require.EqualValues(t, 3, d.Ready().GetActiveTalkgroup())
+				beforeTheStop(t, saved)
+
+				n.manager.Disable()
+				<-d.Done()
+				require.Equal(t, 3, saved())
+
+				// A new openmanetd knows nothing but the file.
+				token := &auth.TokenFile{Path: n.token.Path}
+				second := comms.NewCommsManager(config.NewWithoutWatch(readFile()), zerolog.Nop(), nil)
+				second.SetRoapiPrepare(token.Ensure)
+				second.UseBench(n.bench(n.headset.openSound))
+				require.NoError(t, second.Enable())
+				t.Cleanup(second.Disable)
+				synctest.Wait()
+
+				readToken := func() (string, error) { return token.Token(), nil }
+				again, err := roapidevice.Redial(t.Context(), "http://node:8087", readToken, n.throughMemory())
+				require.NoError(t, err)
+				t.Cleanup(again.Close)
+
+				assert.EqualValues(t, 3, again.Ready().GetActiveTalkgroup())
+			})
+		})
+	}
 }
