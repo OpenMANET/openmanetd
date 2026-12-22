@@ -14,6 +14,7 @@ import (
 
 	"github.com/openmanet/openmanetd/internal/config"
 	"github.com/openmanet/openmanetd/internal/network"
+	"github.com/openmanet/openmanetd/internal/util/logger"
 	"github.com/spf13/cobra"
 )
 
@@ -57,6 +58,7 @@ func init() {
 }
 
 func runSetupReset(cmd *cobra.Command, _ []string) {
+	_ = logger.InitLogging(cmd.Context()) // for the level; reads viper, so before config.New
 	cfg := config.New(nil)
 
 	// Flip both flags atomically in a single yaml read-modify-write,

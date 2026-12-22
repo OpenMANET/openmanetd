@@ -43,8 +43,8 @@ func Start(staticFS fs.FS) {
 		ctx, cancel = context.WithCancel(context.Background())
 		banner      = figure.NewFigure("OpenMANET", "big", true)
 		c           = make(chan os.Signal, 1)
+		log         = logger.InitLogging(ctx) // reads viper, so before config.New
 		cfg         = config.New(nil)
-		log         = logger.InitLogging(ctx)
 		gps         *gpsd.GPSService
 		manager     *mgmt.ManagementConfig
 	)

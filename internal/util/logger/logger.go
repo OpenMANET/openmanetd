@@ -60,7 +60,11 @@ func initZerologGlobals() {
 	})
 }
 
-// InitLogging initializes the logging configuration
+// InitLogging initializes the logging configuration and sets the log level for
+// every logger. Nothing else reads logLevel, so a change to it needs a restart.
+//
+// Call it before config.New: from then on only the Config may use the global
+// viper, which changes whenever a setting is saved or the file is reloaded.
 func InitLogging(ctx context.Context) zerolog.Logger {
 	initZerologGlobals()
 
@@ -87,9 +91,6 @@ func getLogger(component string) zerolog.Logger {
 		Str(LogComponentFieldName, component).
 		Stack().
 		Logger()
-
-	// Set Global Log Level From Environment Configuration
-	setLogLevel(viper.GetString("logLevel"))
 
 	return zlog
 }

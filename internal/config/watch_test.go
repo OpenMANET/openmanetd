@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openmanet/openmanetd/internal/util/logger"
 	"github.com/rs/zerolog"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -119,18 +120,21 @@ func waitFor(t *testing.T, done <-chan struct{}, what string) {
 	}
 }
 
-// settleWatcher makes a last change by hand and waits until it arrives. The
-// watcher handles one change after the other, so it is done with all before it.
-func settleWatcher(t *testing.T, c *Config) {
-	t.Helper()
+// afterReloads returns a channel that is closed at the nth reload from now on.
+// Every save is one rename, so one reload: after as many reloads as saves the
+// watcher is done. To look for the last value is not enough, because a reload
+// for an older save already reads the newest file.
+func afterReloads(c *Config, n int) <-chan struct{} {
+	done := make(chan struct{})
+	reloads := 0 // only the watcher's goroutine calls back
 
-	arrived := reloadedWith(c, func(c *Config) bool { return c.GetMeshNetInterface() == "the-end" })
+	c.OnConfigChange(func(*Config) {
+		if reloads++; reloads == n {
+			close(done)
+		}
+	})
 
-	data, err := os.ReadFile(c.GetConfigFilePath())
-	require.NoError(t, err)
-	replaceByRename(t, c.GetConfigFilePath(), strings.Replace(string(data), "mesh-test", "the-end", 1))
-
-	waitFor(t, arrived, "the last change")
+	return done
 }
 
 // settings returns every setting by its field name.
@@ -173,6 +177,7 @@ func TestNew_SavesReloadsAndGettersTogether(t *testing.T) {
 	var saving, reading sync.WaitGroup
 
 	stop := make(chan struct{})
+	reloaded := afterReloads(c, len(savers)*rounds)
 
 	for range 2 {
 		reading.Go(func() {
@@ -200,7 +205,7 @@ func TestNew_SavesReloadsAndGettersTogether(t *testing.T) {
 	saving.Wait()
 	close(stop)
 	reading.Wait()
-	settleWatcher(t, c)
+	waitFor(t, reloaded, "a reload for every save")
 
 	assert.Equal(t, settings(rereadConfig(t, c)), settings(c), "the file and the settings in memory differ")
 }
@@ -208,41 +213,41 @@ func TestNew_SavesReloadsAndGettersTogether(t *testing.T) {
 // A reload that reads a file which is only half there takes every setting that
 // is missing in it for unset, auth.enable among them.
 func TestNew_NoReloadSeesDefaults(t *testing.T) {
+	const saves = 600
+
 	c := newWatched(t, writeYAML(t, savedYAML))
 
 	// Only the talk group is saved, so the rest can only come from the file.
 	want := settings(c)
 	delete(want, "CommsRoapiTalkgroup")
 
-	var (
-		mu      sync.Mutex // protects the fields below
-		reloads int
-		wrong   []string
-	)
+	wrong := make(chan string, 1) // the first one is enough
 
 	c.OnConfigChange(func(c *Config) {
-		mu.Lock()
-		defer mu.Unlock()
-
-		reloads++
-
 		for name, got := range settings(c) {
-			if value, ok := want[name]; ok && value != got && got != "the-end" {
-				wrong = append(wrong, fmt.Sprintf("reload %d: %s = %v, the file has %v", reloads, name, got, value))
+			if value, ok := want[name]; ok && value != got {
+				select {
+				case wrong <- fmt.Sprintf("%s = %v, the file has %v", name, got, value):
+				default:
+				}
 			}
 		}
 	})
 
-	for i := range 600 {
+	reloaded := afterReloads(c, saves)
+
+	for i := range saves {
 		require.NoError(t, c.PersistCommsRoapiTalkgroup(1+i%3))
 	}
 
-	settleWatcher(t, c)
+	select {
+	case setting := <-wrong:
+		require.FailNow(t, "a reload lost a setting", setting)
+	case <-reloaded:
+	case <-time.After(20 * time.Second):
+		require.FailNow(t, "timed out", "waiting for a reload for every save")
+	}
 
-	mu.Lock()
-	defer mu.Unlock()
-
-	assert.Positive(t, reloads)
 	assert.Empty(t, wrong)
 }
 
@@ -288,6 +293,46 @@ func TestPersist_ReaderAlwaysFindsAWholeFile(t *testing.T) {
 func editedYAML() string { return strings.Replace(savedYAML, "mesh-test", "by-hand", 1) }
 
 func isEdited(c *Config) bool { return c.GetMeshNetInterface() == "by-hand" }
+
+// The daemon keeps its settings in the global viper, and every browser that
+// connects makes a logger, at any time.
+func TestNew_LoggersMadeDuringSaves(t *testing.T) {
+	needsInotify(t)
+
+	// Not viper.Reset: it writes a variable that the watchers of other tests
+	// may still read.
+	viper.SetConfigFile(writeYAML(t, savedYAML))
+	require.NoError(t, viper.ReadInConfig())
+
+	const saves = 100
+
+	c := New(nil)
+	reloaded := afterReloads(c, saves)
+	stop := make(chan struct{})
+
+	var connecting sync.WaitGroup
+
+	connecting.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = logger.GetLogger("websocket.client")
+			}
+		}
+	})
+
+	for i := range saves {
+		require.NoError(t, c.PersistCommsRoapiTalkgroup(1+i%3))
+	}
+
+	close(stop)
+	connecting.Wait()
+
+	// The next round uses the global viper again, so nothing may be under way.
+	waitFor(t, reloaded, "a reload for every save")
+}
 
 // A callback runs without a lock. It may even wait for somebody else's save, as
 // stopping comms does.

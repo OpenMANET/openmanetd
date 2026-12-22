@@ -1,3 +1,5 @@
+# trace, debug, info (default), warn, error, fatal or panic. Read once at the
+# start, so a change needs a restart.
 logLevel: info
 alfred:
   # Peers gossip their mesh address and DHCP window over Alfred; the daemon
