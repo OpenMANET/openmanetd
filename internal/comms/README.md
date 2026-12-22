@@ -267,10 +267,14 @@ malgo capture callback (audio thread, every 20 ms) — func(in []int16)
 
 encodeLoop goroutine (separate goroutine)
   └─ for fp := range encCh:
+       ├─ deps.Gate (ROAPI with a headset only): held for this frame; a frame
+       │     that it refuses is dropped here
        ├─ apply MicGain in integer Q8 (1/256 steps), soft-knee limited:
        │     samples inside ±24576 (0.75 FS) pass through; above the knee
        │     a rational curve compresses toward the rail instead of
        │     flat-topping
+       ├─ deps.OnFrame(pcm) (ROAPI with a headset only): a copy of the
+       │     microphone for the radio device
        ├─ recordEncodeDuration around deps.Encoder.EncodeS16(pcm, buf)
        │     on error: encodeErrors++, log Debug, drop frame
        │     on first over-budget cycle: one-shot Warn
@@ -399,7 +403,8 @@ opens:
 Loopback suppression:
 
 - If `loopback` is `false`, packets from any loopback address or from the
-  local interface IP are silently dropped. The receive loop caches the
+  local interface IP are silently dropped. While ROAPI is active,
+  `loopback: true` is ignored and they are dropped too. The receive loop caches the
   parsed `net.IP` so the comparison is allocation-free per packet.
 
 Trace logging:
@@ -497,7 +502,7 @@ path). It smooths network reordering and provides Packet Loss Concealment.
   full buffer increment `Overflows` and are dropped.
 - **Slot indexing**: `seq % maxDepth` — duplicates and stale slots are
   detected without iterating the buffer.
-- **Payload pool**: a per-buffer `sync.Pool` of `[]byte` sized to
+- **Payload pool**: a per-buffer `sync.Pool` of byte arrays of
   `MaxOpusPayloadSize = 1275` (RFC 6716 §3.2.1 maximum) eliminates
   per-packet heap allocations. Consumers **must** call
   `jitter.ReleasePayload(p)` after `DecodeS16` finishes with the buffer.
@@ -763,9 +768,12 @@ included, or the radio device. The first to call `claimTx` has it until its
    radio device was faster.
 5. Web mode short-circuit: if `rt.WebBridge != nil`, log "Begin web
    transmission" and return.
-6. `drainPlaybackBuffer(rt)` — discards stale beep frames in every port.
+6. `rt.Announcer.Cancel()` stops a cue or talk group announcement, then
+   `drainPlaybackBuffer(rt)` discards stale frames in every port. With ROAPI,
+   what still waits to play of the device's last talk is dropped as well.
 7. Queues the 1 000 Hz start-tone (`rt.BeepBufferStart`, `[]int16`,
-   amplitude `0.2 * 32767`) into every port's `PlaybackBuffer`.
+   amplitude `0.2 * 32767`) into one port's `PlaybackBuffer`: the first whose
+   stream runs, or else the first that can be woken (`queueBeep`).
 8. Sleeps `cfg.transmitSettleWait(rt)` — the greater of
    `cfg.pttStartDelay()` (default 50 ms; configurable via
    `PttStartDelayMs`; set negative to skip entirely) and
@@ -783,7 +791,8 @@ included, or the radio device. The first to call `claimTx` has it until its
 9. Verifies `rt.BroadcastStream` is non-nil (the always-on capture
    stream opened at StartHardware); if it is unexpectedly nil, logs an
    Error, gives the transmission back, and returns.
-10. Calls `rt.BroadcastStream.SetTxEnabled(true)` to open the TX gate.
+10. Gives the transmission back quietly if sending is no longer allowed.
+    Otherwise calls `rt.BroadcastStream.SetTxEnabled(true)` to open the TX gate.
     The capture device itself is already running; the gate just lets
     captured frames reach the Opus encoder.
 
@@ -796,8 +805,8 @@ included, or the radio device. The first to call `claimTx` has it until its
    The capture device keeps running so the VOX tap (if any) keeps
    observing the mic. The `SetTxEnabled(false)` call also emits the
    per-cycle stats Debug log.
-4. `drainPlaybackBuffer(rt)`.
-5. Queues the 600 Hz stop-tone into every port's `PlaybackBuffer`.
+4. `rt.Announcer.Cancel()` and `drainPlaybackBuffer(rt)`.
+5. Queues the 600 Hz stop-tone into one port's `PlaybackBuffer`.
 6. `rt.releaseTx(talkerHeadset)`, which clears `rt.Broadcasting`.
 
 ---
@@ -819,7 +828,7 @@ with these control sources:
 | `roip`, `web`, `bs22`, `bluealsa_xevent` | Not available |
 
 With `comms.bluetoothPtt.enable: true` it is not available either, whatever the
-control source. Where it is not available, comms runs as if it were off, logs a
+control source. Where it is not available, comms runs as if ROAPI were off, logs a
 warning and refuses devices.
 
 What the node does while ROAPI is active:
@@ -827,10 +836,15 @@ What the node does while ROAPI is active:
 - **Access token.** Each time that comms starts, it loads the device's token
   from `roapi.token` next to the config file, or creates it. See
   [API Authentication](../../docs/api-authentication.md#the-roapi-device-token).
-- **Talk group.** The node saves the last selection in `comms.roapi.talkgroup` and
-  comes back with that group after a restart. The selector of a Raven has the
+- **Talk group.** The node saves the last selection in `comms.roapi.talkgroup`
+  once it has stood for 3 s, and when comms stops. A power cut within those 3 s
+  loses it. After a restart the node comes back with the saved group. The selector of a Raven has the
   last word: its position is applied after that. Turning sending or receiving on
-  or off for a single group is not saved.
+  or off for a single group is not saved. A saved group that no longer exists is
+  warned about at every start. To clear it, select a group other than the active
+  one: selecting the active group changes nothing and saves nothing. Or stop
+  openmanetd, delete `comms.roapi.talkgroup` from the config file and start it
+  again.
 - **Time limit.** `comms.roapi.maxTalkSeconds` limits a talk of the device and
   each talk that is sent to it. While a device is connected, it also ends a talk
   of the headset, with the stop tone, because the device cannot talk meanwhile.
@@ -851,7 +865,8 @@ device and the mesh matters more, so the node goes on without its headset.
 [`runHeadset`](headset.go) opens the button first, then the sound card, and
 waits for the first frame of the microphone. If any of that fails, or either of
 them is lost later, it closes both and tries again 10 s later. A sound card that
-delivers no frame for 2 s counts as lost. A talk of the device goes on meanwhile.
+delivers no frame for 2 s counts as lost. Time in which the process itself stood
+still does not count. A talk of the device goes on meanwhile.
 
 As without ROAPI, the first attempt after a start of comms opens the sound card
 up to 3 times. A press of the button before the headset is ready starts no talk.
@@ -861,6 +876,7 @@ up to 3 times. A press of the button before the headset is ready starts no talk.
 | Level | Message | Meaning |
 |---|---|---|
 | info | `roapi: device connected`, `roapi: device left` | With the device's name, version and address, and the reason why it left |
+| error | `roapi: stream cannot be served` | A fault inside openmanetd: the stream's connection cannot be controlled. The device gets `Internal`. Please report it |
 | info | `comms: headset ready` | The button and the sound card are open |
 | warn | `comms: no headset; the node goes on without one` | Once per loss, then at debug level. `error` says what is missing |
 | info | `comms: talk of the headset has reached its limit` | The time limit, with a device connected |
@@ -1008,7 +1024,8 @@ CM108B's automatic capture gain never rides along silently on a fresh
 install or after a USB replug resets the chip. The re-apply runs once
 after `control.DetectAndSetALSACard` in `Start()`, and again after every
 successful in-run audio recovery (a USB replug resets the card's mixer
-state). `ApplyStartup` applies the speaker, mic, and AGC fields as three
+state). While ROAPI is active with a headset, it runs instead each time the
+headset's sound card is opened. With the `none` source it never runs. `ApplyStartup` applies the speaker, mic, and AGC fields as three
 independent `Apply` calls rather than one combined write, so a missing
 control for one field cannot block the others from landing. It then
 forces every resolvable playback/capture switch control on — with no
@@ -1162,7 +1179,7 @@ audio refactor). ALSA card auto-detection runs for both `openvlm` and
 | [comms.go](comms.go) | `buildCodec`, `sendToAllPorts`, `buildEventSource`, `TargetBitrate`, package-level constants |
 | [config.go](config.go) | `CommsConfig`, `CommsRuntime`, `BroadcastCapture` interface, `NewComms`, `applyDefaults` |
 | [lifecycle.go](lifecycle.go) | `Start`, `startHardwareAudio` (`audio.Init` wiring) |
-| [manager.go](manager.go) | `CommsManager` (`Enable`/`Disable`/`IsRunning`); wires `alsa.Controller` as the default `AuxHandler` |
+| [manager.go](manager.go) | `CommsManager` (`Enable`/`Disable`/`IsRunning`, and `IsStarting`, which does not wait for the lock); wires `alsa.Controller` as the default `AuxHandler` |
 | [service.go](service.go) | `Service` + `Default()`/`SetDefault()` singleton; per-handler accessors |
 | [transmit.go](transmit.go) | `Run`, `beginTransmission`, `endTransmission`, `drainPlaybackBuffer`, `pttStartDelay`, `transmitSettleWait`, `runAuxPump` |
 | [talker.go](talker.go) | Who holds the transmission: `claimTx`, `releaseTx`, `headsetGate`, `sendDeviceFrame` |
