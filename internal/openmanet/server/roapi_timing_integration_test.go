@@ -5,7 +5,9 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -22,6 +24,7 @@ import (
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 // The tests in this file wait for limits of many seconds, so they run on fake time. The
@@ -254,58 +257,257 @@ func TestRoapi_NoRoomForTheAnswer(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			inBubble(t, serverOptions{}, func(t *testing.T, srv *testServer) {
-				conn, err := srv.dial(t.Context(), "", "")
-				require.NoError(t, err)
-				t.Cleanup(func() { _ = conn.Close() })
+				d := srv.dialRaw(t)
+				reset := d.readAll()
+				d.request(t, "application/connect+proto", http2.Setting{ID: http2.SettingInitialWindowSize, Val: 0})
+				d.send(t, first)
 
-				message, err := proto.Marshal(first)
-				require.NoError(t, err)
-
-				var headers bytes.Buffer
-
-				fields := hpack.NewEncoder(&headers)
-				for _, field := range [][2]string{
-					{":method", http.MethodPost}, {":scheme", "http"}, {":authority", "node"},
-					{":path", roapiv1connect.RoapiServiceStreamAudioProcedure}, {"content-type", "application/connect+proto"},
-				} {
-					require.NoError(t, fields.WriteField(hpack.HeaderField{Name: field[0], Value: field[1]}))
-				}
-
-				framer := http2.NewFramer(conn, conn)
-				reset := make(chan http2.ErrCode, 1)
-
-				go func() {
-					defer close(reset)
-
-					for {
-						f, readErr := framer.ReadFrame()
-						if readErr != nil {
-							return
-						}
-
-						if r, ok := f.(*http2.RSTStreamFrame); ok {
-							reset <- r.ErrCode
-
-							return
-						}
-					}
-				}()
-
-				_, err = conn.Write([]byte(http2.ClientPreface))
-				require.NoError(t, err)
-				require.NoError(t, framer.WriteSettings(http2.Setting{ID: http2.SettingInitialWindowSize, Val: 0}))
-				require.NoError(t, framer.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, BlockFragment: headers.Bytes(), EndHeaders: true}))
-				require.NoError(t, framer.WriteData(1, false, append([]byte{0, 0, 0, 0, byte(len(message))}, message...)))
-
+				time.Sleep(time.Second - time.Millisecond)
 				synctest.Wait()
 				require.NotEmpty(t, streamGoroutines(), "the node waits for room")
 
-				time.Sleep(6*time.Second + time.Millisecond)
+				time.Sleep(2 * time.Millisecond)
 				synctest.Wait()
-				assert.Empty(t, streamGoroutines(), strings.Join(streamGoroutines(), "\n"))
+				assert.Empty(t, streamGoroutines())
 				assert.False(t, srv.comms.status().Connected, "the slot is free again")
 				assert.Equal(t, http2.ErrCodeInternal, <-reset)
+
+				time.Sleep(time.Minute)
+				assert.False(t, d.isClosed(), "a stream that could be reset does not cost the connection")
 			})
 		})
 	}
 }
+
+// TestRoapi_OneLimitForTheEnd has a device that is slow to make room for the last messages,
+// and makes none for the reason that follows them. It gets one second for both together.
+func TestRoapi_OneLimitForTheEnd(t *testing.T) {
+	inBubble(t, serverOptions{}, func(t *testing.T, srv *testServer) {
+		d := srv.dialRaw(t)
+		reset := d.readAll()
+		room := func(messages ...*roapiv1.StreamAudioResponse) {
+			size := 0
+			for _, m := range messages {
+				size += 5 + proto.Size(m) // connect puts 5 bytes before each message
+			}
+
+			require.NoError(t, d.framer.WriteWindowUpdate(1, uint32(size)))
+		}
+
+		d.request(t, "application/connect+proto", http2.Setting{ID: http2.SettingInitialWindowSize, Val: 0})
+		d.send(t, hello("gateway"))
+		room(&roapiv1.StreamAudioResponse{Message: &roapiv1.StreamAudioResponse_Ready{
+			Ready: &roapiv1.Ready{ActiveTalkgroup: activeGroup, MaxTalk: durationpb.New(maxTalk)},
+		}})
+		synctest.Wait()
+		require.True(t, srv.node.hasDevice())
+
+		srv.node.headset.say(1)
+		time.Sleep(soon)
+		srv.comms.Disable()
+		time.Sleep(900 * time.Millisecond)
+		room(&roapiv1.StreamAudioResponse{Message: &roapiv1.StreamAudioResponse_TalkStart{
+			TalkStart: &roapiv1.NodeTalkStart{TalkId: 1, Talkgroup: activeGroup},
+		}}, &roapiv1.StreamAudioResponse{Message: &roapiv1.StreamAudioResponse_Audio{
+			Audio: &roapiv1.Audio{TalkId: 1, Data: frame(0)},
+		}}, &roapiv1.StreamAudioResponse{Message: &roapiv1.StreamAudioResponse_TalkEnd{
+			TalkEnd: &roapiv1.NodeTalkEnd{TalkId: 1},
+		}})
+		synctest.Wait()
+
+		handler := strings.Join(streamGoroutines(), "\n")
+		require.NotContains(t, handler, "RoapiService).StreamAudio", "the last messages were sent")
+		require.Contains(t, handler, "connect.(*Handler).ServeHTTP", "the reason was not")
+
+		time.Sleep(101 * time.Millisecond)
+		synctest.Wait()
+		assert.Empty(t, streamGoroutines())
+		assert.Len(t, reset, 1)
+	})
+}
+
+// TestRoapi_DeafSocket has a device whose socket takes nothing at all, from the start or
+// from some moment on. The node cannot end its stream then, however it wants to.
+func TestRoapi_DeafSocket(t *testing.T) {
+	const protocol = "application/connect+proto"
+
+	tests := map[string]struct {
+		contentType string
+		first       *roapiv1.StreamAudioRequest
+		after       time.Duration // when the node wants to end the stream or cannot open it
+	}{
+		"not a stream":            {"text/plain", nil, 0},
+		"refused":                 {protocol, audio(1, 0, nil), 0},
+		"no hello":                {protocol, nil, 5 * time.Second},
+		"Ready that cannot leave": {protocol, hello("gateway"), 0},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, serverOptions{}, func(t *testing.T, srv *testServer) {
+				d := srv.dialRaw(t)
+				d.request(t, tt.contentType)
+
+				if tt.first != nil {
+					d.send(t, tt.first)
+				}
+
+				time.Sleep(tt.after + 1500*time.Millisecond - time.Millisecond)
+				require.False(t, d.isClosed())
+
+				time.Sleep(2 * time.Millisecond)
+				assert.True(t, d.isClosed(), "the node gives the connection up")
+				assert.Empty(t, streamGoroutines())
+				assert.False(t, srv.comms.status().Connected, "the slot is free again")
+			})
+		})
+	}
+
+	// The device falls silent as well, so the session ends after 15 s.
+	t.Run("in a session", func(t *testing.T) {
+		inBubble(t, serverOptions{}, func(t *testing.T, srv *testServer) {
+			d := srv.dialRaw(t)
+			ready := make(chan struct{})
+
+			go func() {
+				defer close(ready)
+
+				for {
+					f, err := d.framer.ReadFrame()
+					if _, ok := f.(*http2.DataFrame); ok || err != nil {
+						return
+					}
+				}
+			}()
+
+			d.request(t, protocol)
+			d.send(t, hello("gateway"))
+			<-ready
+
+			time.Sleep(16500*time.Millisecond - time.Millisecond)
+			require.False(t, srv.comms.status().Connected)
+			require.False(t, d.isClosed())
+
+			time.Sleep(2 * time.Millisecond)
+			assert.True(t, d.isClosed(), "the node gives the connection up")
+			assert.Empty(t, streamGoroutines())
+		})
+	})
+}
+
+// TestRoapi_KeepsTheConnection ends streams in time, in every way that leaves the
+// connection usable. Other calls may share it, so it has to stay open.
+func TestRoapi_KeepsTheConnection(t *testing.T) {
+	small := &http.HTTP2Config{MaxReceiveBufferPerStream: 64 << 10}
+
+	for name, end := range map[string]func(t *testing.T, srv *testServer, d *device){
+		"refused":  func(t *testing.T, _ *testServer, d *device) { d.send(t, audio(1, 0, nil)) },
+		"no hello": func(*testing.T, *testServer, *device) { time.Sleep(6 * time.Second) },
+		"ended by the device": func(t *testing.T, _ *testServer, d *device) {
+			d.send(t, hello("gateway"))
+			require.NotNil(t, d.receive(t).GetReady())
+			time.Sleep(10 * time.Second) // longer than the limit for Ready
+			require.NoError(t, d.stream.CloseRequest())
+		},
+		"comms stops": func(t *testing.T, srv *testServer, d *device) {
+			d.send(t, hello("gateway"))
+			require.NotNil(t, d.receive(t).GetReady())
+			srv.comms.Disable()
+		},
+		"device does not read its stream": func(t *testing.T, srv *testServer, d *device) {
+			d.send(t, hello("gateway"))
+			require.NotNil(t, d.receive(t).GetReady())
+			synctest.Wait()
+			srv.node.mesh.say(10_000)
+			time.Sleep(soon)
+			require.True(t, srv.isStuck())
+			srv.comms.Disable()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, serverOptions{clientHTTP2: small}, func(t *testing.T, srv *testServer) {
+				client, ctx, conns := srv.rpc(t, nil)
+
+				stream, err := client.StreamAudio(ctx)
+				require.NoError(t, err)
+
+				end(t, srv, &device{stream: stream, conns: conns})
+				time.Sleep(10 * time.Second)
+				require.Empty(t, streamGoroutines(), "the stream has ended")
+
+				_, err = client.GetRoapiStatus(ctx, &roapiv1.GetRoapiStatusRequest{})
+				require.NoError(t, err)
+				assert.Equal(t, 1, conns.count(), "the other call has the same connection")
+			})
+		})
+	}
+}
+
+// rawDevice speaks HTTP/2 by hand, so that it can read as little as it likes.
+type rawDevice struct {
+	conn   net.Conn
+	framer *http2.Framer
+}
+
+func (s *testServer) dialRaw(t *testing.T) *rawDevice {
+	t.Helper()
+
+	conn, err := s.dial(t.Context(), "", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	return &rawDevice{conn: conn, framer: http2.NewFramer(conn, conn)}
+}
+
+// readAll reads everything that the node sends and returns the reasons of the resets.
+func (d *rawDevice) readAll() <-chan http2.ErrCode {
+	resets := make(chan http2.ErrCode, 1) // the node resets the only stream once
+
+	go func() {
+		defer close(resets)
+
+		for {
+			f, err := d.framer.ReadFrame()
+			if err != nil {
+				return
+			}
+
+			if r, ok := f.(*http2.RSTStreamFrame); ok {
+				resets <- r.ErrCode
+			}
+		}
+	}()
+
+	return resets
+}
+
+// request opens the stream.
+func (d *rawDevice) request(t *testing.T, contentType string, settings ...http2.Setting) {
+	t.Helper()
+
+	var headers bytes.Buffer
+
+	fields := hpack.NewEncoder(&headers)
+	for _, field := range [][2]string{
+		{":method", http.MethodPost}, {":scheme", "http"}, {":authority", "node"},
+		{":path", roapiv1connect.RoapiServiceStreamAudioProcedure}, {"content-type", contentType},
+	} {
+		require.NoError(t, fields.WriteField(hpack.HeaderField{Name: field[0], Value: field[1]}))
+	}
+
+	_, err := io.WriteString(d.conn, http2.ClientPreface)
+	require.NoError(t, err)
+	require.NoError(t, d.framer.WriteSettings(settings...))
+	require.NoError(t, d.framer.WriteHeaders(http2.HeadersFrameParam{StreamID: 1, BlockFragment: headers.Bytes(), EndHeaders: true}))
+}
+
+func (d *rawDevice) send(t *testing.T, m *roapiv1.StreamAudioRequest) {
+	t.Helper()
+
+	message, err := proto.Marshal(m)
+	require.NoError(t, err)
+	require.NoError(t, d.framer.WriteData(1, false, append(binary.BigEndian.AppendUint32([]byte{0}, uint32(len(message))), message...)))
+}
+
+// isClosed reports whether the node has closed the connection. A node that has not reads
+// the ping.
+func (d *rawDevice) isClosed() bool { return d.framer.WritePing(false, [8]byte{}) != nil }

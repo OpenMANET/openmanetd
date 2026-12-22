@@ -337,13 +337,8 @@ func NewAPIServer(cfg APIServer) *APIServer {
 		MaxHeaderBytes: 1 << 16, // 64 KB
 		// WriteTimeout is intentionally omitted to support long-lived
 		// streaming RPCs (e.g. CommsService audio streams).
-		HTTP2: &http.HTTP2Config{
-			// Closes a connection that takes no data at all, such as that of a radio device
-			// out of range. Its stream could not even be ended before TCP gives up, which
-			// takes many minutes. The time is that after which a silent device is given up.
-			WriteByteTimeout: 15 * time.Second,
-		},
-		ErrorLog: logger.StandardLogger(cfg.Log),
+		ConnContext: handlers.WithConn,
+		ErrorLog:    logger.StandardLogger(cfg.Log),
 	}
 
 	return &APIServer{

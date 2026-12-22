@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"sync"
@@ -23,9 +24,11 @@ import (
 const (
 	// helloTimeout is how long the node waits for the device's first message.
 	helloTimeout = 5 * time.Second
-	// closeTimeout is how long a device has to take what the node still sends when the
-	// session is over: the end of a talk and the reason.
+	// closeTimeout is how long a device has to take Ready, and what the node still sends
+	// when the session is over: the end of a talk and the reason.
 	closeTimeout = time.Second
+	// resetTimeout is how long the node then waits for the stream to be reset.
+	resetTimeout = 500 * time.Millisecond
 )
 
 // Reasons for the end of a session that lie with the device's stream.
@@ -47,18 +50,79 @@ type RoapiService struct {
 // audioStream is the node's end of a StreamAudio call.
 type audioStream = connect.BidiStream[roapiv1.StreamAudioRequest, roapiv1.StreamAudioResponse]
 
-// responseControllerKey is the context key of the request's *http.ResponseController.
-type responseControllerKey struct{}
+type (
+	connKey          struct{} // context key of the connection of a request, a net.Conn
+	streamControlKey struct{} // context key of StreamAudio's *streamControl
+)
 
-// WithResponseController gives StreamAudio the deadlines of its stream, which connect
-// does not offer. The route of StreamAudio needs it.
+// WithConn is the ConnContext of a server that serves StreamAudio, which must be able to
+// close the connection that a stream comes in on.
+func WithConn(ctx context.Context, conn net.Conn) context.Context {
+	return context.WithValue(ctx, connKey{}, conn)
+}
+
+// WithResponseController gives StreamAudio control of its stream, which connect does not
+// offer. The route of StreamAudio needs it, and its server needs WithConn.
 func WithResponseController(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(context.WithValue(r.Context(), responseControllerKey{}, http.NewResponseController(w)))
+		conn, hasConn := r.Context().Value(connKey{}).(net.Conn)
+		// The request's context is no replacement. It ends when the handler returns, and the
+		// last frames of the stream are written after that.
+		notifier, canNotify := w.(http.CloseNotifier) //nolint:staticcheck // see above
+
+		if !hasConn || !canNotify {
+			next.ServeHTTP(w, r) // StreamAudio notices that it has no control
+
+			return
+		}
+
+		control := &streamControl{ResponseController: http.NewResponseController(w), conn: conn, ended: notifier.CloseNotify()}
+		r = r.WithContext(context.WithValue(r.Context(), streamControlKey{}, control))
 		r.Body = streamBody{r.Body}
 
 		next.ServeHTTP(w, r)
+		control.limitWrites() // for what connect refuses before it calls StreamAudio
 	})
+}
+
+// streamControl ends a stream that waits for the device. Only the goroutine of the
+// request uses it.
+type streamControl struct {
+	*http.ResponseController
+
+	conn  net.Conn
+	ended <-chan bool // receives a value once everything was sent or the connection is lost
+	limit *time.Timer // nil while writes may take any time
+}
+
+// limitWrites gives the device closeTimeout to take what the node still sends. After that
+// the node resets the stream. Even the reset cannot leave if the connection takes no data
+// at all, as when the device is out of range. So the node closes the connection if the
+// stream has not ended a little later, although other calls may share it.
+//
+// Only the first call counts until allowWrites.
+func (c *streamControl) limitWrites() {
+	if c.limit != nil {
+		return
+	}
+
+	_ = c.SetWriteDeadline(time.Now().Add(closeTimeout)) // openStream could set a deadline too
+
+	c.limit = time.AfterFunc(closeTimeout+resetTimeout, func() {
+		select {
+		case <-c.ended:
+		default:
+			_ = c.conn.Close() // nothing else can be done
+		}
+	})
+}
+
+// allowWrites takes the limit away again.
+func (c *streamControl) allowWrites() {
+	c.limit.Stop()
+	c.limit = nil
+
+	_ = c.SetWriteDeadline(time.Time{}) // limitWrites could set it
 }
 
 // streamBody is a request body that reports a lost connection as a canceled context. The
@@ -77,15 +141,16 @@ func (b streamBody) Read(p []byte) (int, error) {
 
 // StreamAudio carries one device's session.
 //
-// A read or a write that waits for the device can only be stopped by a deadline. Hence
-// there is one while the session opens, and one again as soon as it is over.
+// A read or a write that waits for the device can only be stopped from outside. Hence both
+// have a limit while the session opens, and again as soon as it is over.
 func (s *RoapiService) StreamAudio(ctx context.Context, stream *audioStream) error {
-	deadlines, err := openingDeadlines(ctx)
+	control, err := openStream(ctx)
 	if err != nil {
 		s.Log.Error().Err(err).Msg("roapi: stream cannot be served")
 
 		return connect.NewError(connect.CodeInternal, err)
 	}
+	defer control.limitWrites() // connect sends the reason after this function
 
 	hello, err := receiveHello(stream)
 	if err != nil {
@@ -93,8 +158,8 @@ func (s *RoapiService) StreamAudio(ctx context.Context, stream *audioStream) err
 	}
 
 	// This also cancels the server's ReadTimeout. The engine notices a silent device.
-	// The deadlines could be set before, so they can be set now.
-	_ = deadlines.SetReadDeadline(time.Time{})
+	// A deadline could be set before, so it can be set now.
+	_ = control.SetReadDeadline(time.Time{})
 
 	// Asked once, because comms may restart at any time and make a new engine.
 	service := s.Service()
@@ -117,15 +182,16 @@ func (s *RoapiService) StreamAudio(ctx context.Context, stream *audioStream) err
 		}
 	}
 
+	control.limitWrites()
+
 	if err := stream.Send(ready(service, engine)); err != nil {
 		return s.refuse(stream, fmt.Errorf("send ready: %w", err))
 	}
 
-	_ = deadlines.SetWriteDeadline(time.Time{}) // as above
-
+	control.allowWrites()
 	session.Activate()
 
-	return streamError(relay(ctx, stream, session, deadlines))
+	return streamError(relay(ctx, stream, session, control))
 }
 
 // GetRoapiStatus reports which device is connected.
@@ -173,25 +239,18 @@ func (s *RoapiService) notRunning(service *comms.Service) error {
 	return connect.NewError(connect.CodeFailedPrecondition, errors.New(reason))
 }
 
-// openingDeadlines returns what sets the deadlines of the stream, and sets those for the
-// time until the session is open. The one for writing covers a device that takes neither
-// Ready nor the reason why it is refused.
-func openingDeadlines(ctx context.Context) (*http.ResponseController, error) {
-	deadlines, ok := ctx.Value(responseControllerKey{}).(*http.ResponseController)
+// openStream returns the control of the stream, and limits the time for the first message.
+func openStream(ctx context.Context) (*streamControl, error) {
+	control, ok := ctx.Value(streamControlKey{}).(*streamControl)
 	if !ok {
-		return nil, errors.New("the stream is not on its own route")
+		return nil, errors.New("the stream is not on its own route, or the server does not hand over its connections")
 	}
 
-	now := time.Now()
-
-	if err := errors.Join(
-		deadlines.SetReadDeadline(now.Add(helloTimeout)),
-		deadlines.SetWriteDeadline(now.Add(helloTimeout+closeTimeout)),
-	); err != nil {
-		return nil, fmt.Errorf("set the deadlines of the stream: %w", err)
+	if err := control.SetReadDeadline(time.Now().Add(helloTimeout)); err != nil {
+		return nil, fmt.Errorf("limit the time for the first message: %w", err)
 	}
 
-	return deadlines, nil
+	return control, nil
 }
 
 // receiveHello returns the device's first message, which has to be a Hello.
@@ -220,7 +279,7 @@ func ready(service *comms.Service, engine *roapi.Engine) *roapiv1.StreamAudioRes
 // relay moves messages both ways until the session ends, and returns why it did. No
 // goroutine is left then. Whichever side fails ends the session, and the engine keeps
 // the first reason.
-func relay(ctx context.Context, stream *audioStream, session *roapi.Session, deadlines *http.ResponseController) error {
+func relay(ctx context.Context, stream *audioStream, session *roapi.Session, control *streamControl) error {
 	var movers sync.WaitGroup
 
 	movers.Go(func() { session.CloseWith(endReason(fromDevice(ctx, stream, session))) })
@@ -234,9 +293,8 @@ func relay(ctx context.Context, stream *audioStream, session *roapi.Session, dea
 
 	// The reader stops at once. The writer still sends what the engine has queued, such as
 	// the end of a talk, and the caller's error follows it.
-	now := time.Now()
-	_ = deadlines.SetReadDeadline(now.Add(-time.Second)) // the deadlines could be set before
-	_ = deadlines.SetWriteDeadline(now.Add(closeTimeout))
+	_ = control.SetReadDeadline(time.Now().Add(-time.Second)) // as in StreamAudio
+	control.limitWrites()
 
 	movers.Wait()
 

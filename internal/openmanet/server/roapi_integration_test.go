@@ -155,7 +155,7 @@ func (s *testServer) stop(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), soon)
 	defer cancel()
 
-	require.NoError(t, s.api.Stop(ctx))
+	assert.NoError(t, s.api.Stop(ctx))
 }
 
 func newConfig(t *testing.T, settings string) *config.Config {
@@ -227,6 +227,14 @@ func (c *connections) cut() {
 	}
 }
 
+// count returns how many connections there were.
+func (c *connections) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return len(c.conns)
+}
+
 func (c *connections) address() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -278,7 +286,8 @@ func waitForNobody(t *testing.T) {
 }
 
 // streamGoroutines returns the stacks of all goroutines that serve a stream or were
-// started by one that does.
+// started by one that does. That includes the server's own, which write the last frames
+// after the handler has returned.
 func streamGoroutines() []string {
 	var all bytes.Buffer
 
@@ -287,8 +296,12 @@ func streamGoroutines() []string {
 	var found []string
 
 	for stack := range strings.SplitSeq(all.String(), "\n\n") {
-		if strings.Contains(stack, "RoapiService).StreamAudio") || strings.Contains(stack, "connect.(*Handler).ServeHTTP") {
-			found = append(found, stack)
+		for _, part := range []string{"RoapiService).StreamAudio", "http2serverConn).runHandler", "CloseNotify"} {
+			if strings.Contains(stack, part) {
+				found = append(found, stack)
+
+				break
+			}
 		}
 	}
 
@@ -873,7 +886,7 @@ func TestRoapi_StuckClient(t *testing.T) {
 
 // TestRoapi_StuckConnection has a device that stops reading from its socket, which is also
 // what one that lost its radio link looks like. The node can then not even send the frame
-// that ends the stream, so it has to give the whole connection up.
+// that ends the stream. The server has the settings of the daemon, and so has the shutdown.
 func TestRoapi_StuckConnection(t *testing.T) {
 	deaf := make(chan struct{})
 
@@ -889,19 +902,19 @@ func TestRoapi_StuckConnection(t *testing.T) {
 
 			return &deafConn{Conn: conn, deaf: deaf, closed: make(chan struct{})}, nil
 		},
-		adjust: func(s *http.Server) {
-			require.NotNil(t, s.HTTP2)
-			assert.Equal(t, 15*time.Second, s.HTTP2.WriteByteTimeout)
-			s.HTTP2.WriteByteTimeout = soon / 4
-		},
 	})
 	srv.connect(t, "gateway")
 	close(deaf)
 	srv.node.mesh.say(10_000)
 	eventually(t, srv.isStuck, "the node cannot send any more")
 
-	eventually(t, func() bool { return !srv.comms.status().Connected }, "the slot is free again")
+	srv.comms.Disable()
+
+	var stopping sync.WaitGroup
+
+	stopping.Go(func() { srv.stop(t) }) // both have to be done within the same time
 	waitForNobody(t)
+	stopping.Wait()
 }
 
 // isStuck reports whether the node waits to send: only then does its queue overflow.
@@ -1229,6 +1242,7 @@ func startHandler(t *testing.T, codec connect.Codec, wrap func(http.Handler) htt
 	listening := httptest.NewUnstartedServer(wrap(handler))
 	listening.Config.Protocols = new(http.Protocols)
 	listening.Config.Protocols.SetUnencryptedHTTP2(true)
+	listening.Config.ConnContext = handlers.WithConn
 	listening.Start()
 	t.Cleanup(listening.Close)
 
@@ -1425,26 +1439,50 @@ func TestRoapi_BufferIsFreeOnlyAfterSend(t *testing.T) {
 	assert.Len(t, written, 1, "one message serves for all frames")
 }
 
-// TestRoapi_NeedsItsOwnRoute shows that the stream fails at once when the server does not
-// let it set its deadlines. It would otherwise end with the server's read timeout.
+// noNotifier is a ResponseWriter that has deadlines, but cannot tell when the stream ends.
+type noNotifier struct {
+	http.ResponseWriter
+	http.Flusher
+}
+
+func (w noNotifier) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// TestRoapi_NeedsItsOwnRoute shows that the stream fails at once when the node could not end
+// it later. It would otherwise end with the server's read timeout, or stay.
 func TestRoapi_NeedsItsOwnRoute(t *testing.T) {
 	type noDeadlines struct {
 		http.ResponseWriter
 		http.Flusher
+		http.CloseNotifier //nolint:staticcheck // the handler asks for it
+	}
+
+	// with serves the handler with another ResponseWriter.
+	with := func(change func(w http.ResponseWriter) http.ResponseWriter) func(http.Handler) http.Handler {
+		return func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				handlers.WithResponseController(next).ServeHTTP(change(w), r)
+			})
+		}
 	}
 
 	for name, wrap := range map[string]func(http.Handler) http.Handler{
 		"no controller": func(next http.Handler) http.Handler { return next },
-		"no deadlines": func(next http.Handler) http.Handler {
+		"no connection": func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				handlers.WithResponseController(next).ServeHTTP(noDeadlines{w, w.(http.Flusher)}, r)
+				handlers.WithResponseController(next).ServeHTTP(w, r.WithContext(handlers.WithConn(r.Context(), nil)))
 			})
 		},
+		"no word of the stream's end": with(func(w http.ResponseWriter) http.ResponseWriter {
+			return noNotifier{w, w.(http.Flusher)}
+		}),
+		"no deadlines": with(func(w http.ResponseWriter) http.ResponseWriter {
+			return noDeadlines{w, w.(http.Flusher), w.(http.CloseNotifier)} //nolint:staticcheck // as above
+		}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := startHandler(t, spyCodec{}, wrap)
 			d := srv.open(t, nil)
-			d.send(t, hello("gateway"))
+			_ = d.stream.Send(hello("gateway")) // fails if the node's answer is faster
 
 			before, err := d.receiveEnd(t)
 			assert.Empty(t, before)
