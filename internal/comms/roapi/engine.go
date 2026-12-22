@@ -18,9 +18,9 @@ const (
 	silentAfter = 15 * time.Second
 	// stalledAfter is how long a message may wait for a device that takes none before the
 	// engine gives the device up. The stream handler takes one more than the device does,
-	// the one that it cannot send. If the node has nothing else to say, the next one is a
-	// heartbeat, so a device that stops reading keeps its session for up to
-	// heartbeatAfter + stalledAfter.
+	// the one that it cannot send. What counts is the message, not the reading: while
+	// nobody talks, the connection's buffers can take the heartbeats of a device that has
+	// stopped reading, and it keeps its session until they are full.
 	stalledAfter = 15 * time.Second
 	// inboundDepth is how many messages from the device may wait for the engine.
 	// It is short on purpose: a slow engine then holds the device's stream back
