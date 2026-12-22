@@ -1127,7 +1127,8 @@ type GetRoapiStatusResponse struct {
 	// How long the device has been connected. A duration rather than a time,
 	// because the node's clock may be wrong.
 	ConnectedFor *durationpb.Duration `protobuf:"bytes,5,opt,name=connected_for,json=connectedFor,proto3" json:"connected_for,omitempty"`
-	// Who is talking now.
+	// Who is talking now. The node says it only while a device is connected;
+	// otherwise it is TALKER_NOBODY, whoever talks.
 	Talker        Talker `protobuf:"varint,6,opt,name=talker,proto3,enum=openmanet.roapi.v1.Talker" json:"talker,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
