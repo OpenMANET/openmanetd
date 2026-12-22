@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/openmanet/openmanetd/internal/config"
 	"github.com/openmanet/openmanetd/internal/openmanet/server"
@@ -65,6 +66,16 @@ func TestAPIServer_HasNoWriteTimeout(t *testing.T) {
 	})
 
 	assert.Zero(t, api.ApiServer.WriteTimeout)
+}
+
+// StreamAudio takes the read timeout off for itself alone. For every other call it stays.
+func TestAPIServer_KeepsItsReadTimeout(t *testing.T) {
+	api := server.NewAPIServer(server.APIServer{
+		Cfg: config.NewWithoutWatch(viper.New()),
+		Log: zerolog.Nop(),
+	})
+
+	assert.Equal(t, 30*time.Second, api.ApiServer.ReadTimeout)
 }
 
 func TestAPIServerCORS_untrustedOriginPreflightRejected(t *testing.T) {
