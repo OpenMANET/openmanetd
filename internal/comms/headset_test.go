@@ -2011,6 +2011,15 @@ func TestHeadset_LogsTheReason(t *testing.T) {
 			},
 			"open the sound card: no card",
 		},
+		"button gone and card does not open": {
+			func(h *fakeHeadset) {
+				h.nextSound(func() error { return errors.New("no card") })
+				h.run()
+				h.lastButton().unplug()
+				time.Sleep(2 * defaultAudioInitRetryDelay)
+			},
+			"open the sound card: no card",
+		},
 		"card is silent": {
 			func(h *fakeHeadset) { h.nextSilent(true); h.run(); time.Sleep(2 * time.Second) },
 			"the sound card delivers no frames",
@@ -2108,6 +2117,51 @@ func TestHeadset_LogsTheFirstFailureOnly_NoSeams(t *testing.T) {
 		source, detection = reports(all)
 		assert.Equal(t, 1, source)
 		assert.NotZero(t, detection)
+	})
+}
+
+// An OpenVLM looks for its card twice, and the second look is no louder than the first.
+func TestHeadset_LogsTheFirstSearchOnly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs headsetLog
+
+		h := newFakeHeadset(t)
+		h.cfg.Log = zerolog.New(&logs)
+		h.cfg.ControlSource = defaultCtrlSrc
+		h.cfg.detectALSACardFn = nil // looks at this machine, which has no such card
+		h.nextSound(func() error { return errors.New("no card") })
+
+		// look returns what the detection writes now, and the levels of it.
+		look := func() (messages, levels []any) {
+			for _, line := range logs.take(t) {
+				if msg := line["message"]; strings.HasPrefix(msg.(string), "OpenVLM: ") { //nolint:forcetypeassert // every line has one
+					messages = append(messages, msg)
+					levels = append(levels, line["level"])
+				}
+			}
+
+			return messages, levels
+		}
+
+		h.run()
+
+		first, levels := look()
+		require.Contains(t, levels, "warn")
+
+		time.Sleep(defaultAudioInitRetryDelay)
+
+		second, levels := look()
+		assert.Equal(t, first, second)
+		assert.Contains(t, levels, "warn", "the headset is not missing yet")
+
+		time.Sleep(2*defaultAudioInitRetryDelay + defaultAudioRecoveryInterval)
+
+		for _, search := range []string{"first", "second"} {
+			messages, levels := look()
+			assert.Equal(t, first, messages, search)
+			assert.Subset(t, []any{"debug"}, levels, search)
+			time.Sleep(defaultAudioInitRetryDelay)
+		}
 	})
 }
 
