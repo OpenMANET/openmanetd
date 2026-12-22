@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"sync"
@@ -453,6 +454,91 @@ func TestDevice_RefusesATalkWhileItsRadioReceives(t *testing.T) {
 		assert.Empty(t, d.Received())
 		require.Len(t, d.Talks(), 1)
 		assert.True(t, d.Talks()[0].Refused)
+	})
+}
+
+func TestDevice_IgnoresAudioOfAnotherTalk(t *testing.T) {
+	onNode(t, func(t *testing.T, n *fakeNode) {
+		d := n.connect(t)
+
+		n.startTalk(1)
+		n.voice(2, 7)
+		n.voice(1, 3)
+
+		received := d.Received()
+		require.Len(t, received, 960)
+		assert.EqualValues(t, 3, received[0])
+	})
+}
+
+func TestDevice_TalkWhenTheSessionIsOver(t *testing.T) {
+	onNode(t, func(t *testing.T, n *fakeNode) {
+		d := n.connect(t)
+		n.hangUp <- nil
+
+		<-d.Done()
+		synctest.Wait()
+
+		for _, frames := range []int{0, 1} {
+			assert.Equal(t, d.Err(), d.SendTone(frames), "%d frames", frames)
+		}
+	})
+}
+
+func TestDevice_SessionEndsDuringATalk(t *testing.T) {
+	onNode(t, func(t *testing.T, n *fakeNode) {
+		d := n.connect(t)
+		said := make(chan error, 1)
+		began := time.Now()
+
+		go func() { said <- d.SendTone(30) }()
+
+		n.answer(1, true, 0)
+		pass(5 * frameTime)
+
+		n.hangUp <- nil
+
+		err := <-said
+		assert.Equal(t, d.Err(), err)
+		assert.Less(t, time.Since(began), 30*frameTime, "the rest of the tone was waited for")
+	})
+}
+
+func TestDial_Fails(t *testing.T) {
+	noRoute := roapidevice.WithDialer(func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("no route")
+	})
+
+	_, err := roapidevice.Dial(t.Context(), "http://node", "secret", noRoute)
+	assert.ErrorContains(t, err, "connect to the node: no route")
+
+	_, err = roapidevice.Dial(t.Context(), "http://no such\x7f", "secret", noRoute)
+	assert.ErrorContains(t, err, "open the stream")
+}
+
+// A connection that is made after the session has been given up is closed.
+func TestDial_GivenUpWhileItConnects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		ours, theirs := net.Pipe()
+
+		t.Cleanup(func() { _ = theirs.Close() })
+
+		late := roapidevice.WithDialer(func(context.Context, string, string) (net.Conn, error) {
+			cancel()
+			<-time.After(time.Second) // fake time: the device closes its line first
+
+			return ours, nil
+		})
+
+		_, err := roapidevice.Dial(ctx, "http://node", "secret", late)
+		require.Error(t, err)
+		synctest.Wait()
+
+		// Dial returns before the dialer does, so the wait has to outlast the dialer's.
+		require.NoError(t, theirs.SetReadDeadline(time.Now().Add(time.Minute)))
+		_, err = theirs.Read(make([]byte, 1))
+		assert.ErrorIs(t, err, io.EOF, "the connection is still open")
 	})
 }
 
