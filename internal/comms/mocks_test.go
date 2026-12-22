@@ -468,6 +468,21 @@ func (f *fakeChanReader) Close() error {
 	return nil
 }
 
+// ─── fakeReader ──────────────────────────────────────────────────────────────
+
+// fakeReader is the network of one talk group: what the mesh says there, and what happens
+// when Start closes it.
+type fakeReader struct {
+	*fakeChanReader
+	onClose func()
+}
+
+func (r *fakeReader) Close() error {
+	r.onClose()
+
+	return r.fakeChanReader.Close()
+}
+
 // ─── fakeMarkEncoder ─────────────────────────────────────────────────────────
 
 // fakeMarkEncoder encodes a frame as its first sample, so that a test can tell
@@ -562,4 +577,48 @@ func (g fakeParkedGate) Acquire() bool {
 	<-g.open
 
 	return g.TxGate.Acquire()
+}
+
+// ─── fakeSaver ───────────────────────────────────────────────────────────────
+
+// fakeSaver is the config file that remembers the talk group.
+type fakeSaver struct {
+	mu    sync.Mutex // protects the fields below
+	saved []int
+	err   error
+	takes time.Duration // how long a write takes
+}
+
+func (f *fakeSaver) save(group int) error {
+	f.mu.Lock()
+	takes := f.takes
+	f.mu.Unlock()
+
+	time.Sleep(takes)
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.saved = append(f.saved, group)
+
+	return f.err
+}
+
+// set says how the following writes go.
+func (f *fakeSaver) set(takes time.Duration, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.takes, f.err = takes, err
+}
+
+// take returns what was written since the last call.
+func (f *fakeSaver) take() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	saved := f.saved
+	f.saved = nil
+
+	return saved
 }

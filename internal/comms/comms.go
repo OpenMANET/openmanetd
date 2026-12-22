@@ -124,6 +124,10 @@ func (cfg *CommsConfig) sendToAllPorts(rt *CommsRuntime, payload []byte) {
 // CommsManager.Enable) rejects unknown sources up front; this function returns
 // an error if a caller still reaches it with an unregistered source.
 func (cfg *CommsConfig) buildEventSource(rt *CommsRuntime) (control.EventSource, error) {
+	if cfg.eventSourceFn != nil {
+		return cfg.eventSourceFn(cfg.Log)
+	}
+
 	factory, ok := controlLookup(cfg.ControlSource)
 	if !ok {
 		return nil, fmt.Errorf("comms: unknown ControlSource %q", cfg.ControlSource)

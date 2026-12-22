@@ -225,8 +225,8 @@ type CommsConfig struct {
 	// detectALSACardFn overrides ALSA card auto-detection for tests. When
 	// nil, detectALSACard falls back to control.DetectAndSetALSACard(cfg.Log).
 	detectALSACardFn func()
-	// eventSourceFn overrides buildEventSource in runHeadset for tests. It gets the
-	// logger that the source has to use.
+	// eventSourceFn builds the source in place of buildEventSource for tests. It gets
+	// the logger that the source has to use.
 	eventSourceFn func(log zerolog.Logger) (control.EventSource, error)
 	// readUDPDropsFn overrides the /proc/net/udp kernel-drop scan for
 	// tests. When nil, readUDPDrops falls back to readUDPSocketDrops.

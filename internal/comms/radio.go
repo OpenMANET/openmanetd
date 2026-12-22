@@ -61,8 +61,8 @@ func (*CommsConfig) newRadioPath(rt *CommsRuntime) (*radioPath, error) {
 // engine. It also restores the saved talk group. Run starts the engine.
 //
 // It must run before SetDefault: from then on handlers read rt.radio and rt.Roapi without
-// a lock, and a device can connect. Until Run it waits for the engine, so once SetDefault
-// was called Start has to reach Run, which ends the device's session at a stop.
+// a lock, and a device can connect. Until Run it waits for the engine. Should Start end
+// before that, stopRoapi ends the session.
 func (cfg *CommsConfig) setUpRoapi(rt *CommsRuntime) error {
 	if !cfg.roapiActive() {
 		return nil
@@ -92,6 +92,14 @@ func (cfg *CommsConfig) setUpRoapi(rt *CommsRuntime) error {
 	cfg.restoreTalkgroup(rt)
 
 	return nil
+}
+
+// stopRoapi ends the session of a radio device with roapi.ErrStopped and refuses every
+// later one. After Run there is nothing left to do, because the engine has done it.
+func (rt *CommsRuntime) stopRoapi() {
+	if rt.Roapi != nil {
+		rt.Roapi.Stop()
+	}
 }
 
 // setDeviceOn says whether a device listens. It first drops what waits for one, so that

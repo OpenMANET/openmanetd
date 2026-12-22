@@ -377,7 +377,8 @@ func (cfg *CommsConfig) prepareSoundCard() {
 }
 
 // prepareRoapi gets the access token ready, or says why ROAPI does not run although it is
-// turned on. Without a token comms runs all the same, and the RPC refuses every device.
+// turned on. Without a token comms runs all the same. The RPC then refuses devices, but only
+// while sign-in is required.
 func (cfg *CommsConfig) prepareRoapi() {
 	if !cfg.roapiActive() {
 		if cfg.RoapiEnable {
@@ -394,7 +395,7 @@ func (cfg *CommsConfig) prepareRoapi() {
 
 	if err := cfg.RoapiPrepare(); err != nil {
 		cfg.Log.Error().Err(err).
-			Msg("comms: Radio over API has no access token, so it will refuse every device")
+			Msg("comms: the access token for Radio over API could not be prepared; devices are refused while sign-in is required")
 	}
 }
 
@@ -654,9 +655,6 @@ func (s *Service) forwardSelections(events <-chan int, log zerolog.Logger) {
 // buildSourceAndAudio builds the PTT source and opens the sound card or, in web mode,
 // the bridge to the browser. runHeadset does this itself, again and again; there is no
 // source then.
-//
-// With ROAPI only the none source gets past the first check, and it cannot fail: a radio
-// device may be connected by now, see setUpRoapi.
 func (cfg *CommsConfig) buildSourceAndAudio(ctx context.Context, rt *CommsRuntime) (control.EventSource, error) {
 	if cfg.headsetOptional() {
 		return nil, nil
@@ -771,6 +769,8 @@ func (cfg *CommsConfig) Start(ctx context.Context) error {
 	svc := &Service{Cfg: cfg, Rt: rt}
 
 	defer func() {
+		rt.stopRoapi()
+
 		for _, pc := range rt.Ports {
 			if pc.Receiver != nil {
 				_ = pc.Receiver.Close()

@@ -36,7 +36,7 @@ type Engine struct {
 	counters counters
 
 	mu      sync.Mutex // protects current and stopped, and err, talker and activated of every Session
-	stopped bool       // Run is over or about to be; no new session
+	stopped bool       // Run is over or about to be, or Stop was called; no new session
 }
 
 // delivery is one message from a device, with the session it came in on.
@@ -78,6 +78,15 @@ func (e *Engine) Run(ctx context.Context) {
 		case <-l.silence.C:
 			l.fallSilent()
 		}
+	}
+}
+
+// Stop ends the session, if there is one, with ErrStopped, and every later Connect fails
+// with it too. Run does that itself at its end. Stop is for an engine that may never have
+// run, so that no device waits for it.
+func (e *Engine) Stop() {
+	if last := e.refuseNew(); last != nil {
+		last.end(ErrStopped)
 	}
 }
 
@@ -369,13 +378,11 @@ func (l *loop) leave(reason error) {
 
 // stop is the end of Run.
 func (l *loop) stop() {
-	last := l.engine.refuseNew()
+	l.engine.refuseNew()
 
 	if l.session != nil {
 		l.leave(ErrStopped)
 	}
 
-	if last != nil {
-		last.end(ErrStopped) // it connected, but the loop never got to serve it
-	}
+	l.engine.Stop() // ends a session that connected, but that the loop never got to serve
 }

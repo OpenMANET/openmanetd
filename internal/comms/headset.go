@@ -148,7 +148,7 @@ func (h *headset) open(ctx context.Context, tries int) error {
 
 // openButton builds a new source and waits until its device is open.
 func (h *headset) openButton(ctx context.Context) error {
-	src, err := h.newSource()
+	src, err := h.cfg.buildEventSource(h.rt)
 	if err != nil {
 		return fmt.Errorf("find the button: %w", err)
 	}
@@ -177,14 +177,6 @@ func (h *headset) openButton(ctx context.Context) error {
 			return errButtonNotOpened
 		}
 	}
-}
-
-func (h *headset) newSource() (control.EventSource, error) {
-	if h.cfg.eventSourceFn != nil {
-		return h.cfg.eventSourceFn(h.cfg.Log)
-	}
-
-	return h.cfg.buildEventSource(h.rt)
 }
 
 // startSource starts src and the pump for its volume buttons. stopButton stops both and

@@ -30,19 +30,6 @@ import (
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
-// fakeReader is the network of one talk group: what the mesh says there, and what happens
-// when Start closes it.
-type fakeReader struct {
-	*fakeChanReader
-	onClose func()
-}
-
-func (r *fakeReader) Close() error {
-	r.onClose()
-
-	return r.fakeChanReader.Close()
-}
-
 // runningNode is comms after Start has reached Run.
 type runningNode struct {
 	*fakeHeadset
@@ -106,6 +93,10 @@ func newRoapiHeadset(t *testing.T) *fakeHeadset {
 // goroutine of Start. Only for use in a synctest bubble.
 func startNode(t *testing.T, h *fakeHeadset, beforeRun func(n *runningNode)) *runningNode {
 	t.Helper()
+
+	if !slices.Contains([]string{"", defaultCtrlSrc, defaultControlSourceNanoPTT}, h.cfg.ControlSource) {
+		h.cfg.eventSourceFn = nil // the fake button belongs to a headset
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	n := &runningNode{fakeHeadset: h, cancel: cancel, done: make(chan struct{}), atClose: func() {}}
@@ -332,48 +323,6 @@ func aboutRoapi(lines []map[string]any) []string {
 	return about
 }
 
-// fakeSaver is the config file that remembers the talk group.
-type fakeSaver struct {
-	mu    sync.Mutex // protects the fields below
-	saved []int
-	err   error
-	takes time.Duration // how long a write takes
-}
-
-func (f *fakeSaver) save(group int) error {
-	f.mu.Lock()
-	takes := f.takes
-	f.mu.Unlock()
-
-	time.Sleep(takes)
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.saved = append(f.saved, group)
-
-	return f.err
-}
-
-// set says how the following writes go.
-func (f *fakeSaver) set(takes time.Duration, err error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.takes, f.err = takes, err
-}
-
-// take returns what was written since the last call.
-func (f *fakeSaver) take() []int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	saved := f.saved
-	f.saved = nil
-
-	return saved
-}
-
 // ─── When ROAPI runs ─────────────────────────────────────────────────────────
 
 func TestRoapiActive(t *testing.T) {
@@ -593,7 +542,7 @@ func TestRoapi_PrepareFailureIsNotFatal(t *testing.T) {
 		{name: "works"},
 		{
 			name: "fails", err: errors.New("no space left"),
-			want: []string{"error: comms: Radio over API has no access token, so it will refuse every device"},
+			want: []string{"error: comms: the access token for Radio over API could not be prepared; devices are refused while sign-in is required"},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -623,6 +572,33 @@ func TestRoapi_PrepareFailureIsNotFatal(t *testing.T) {
 					assert.Equal(t, "no space left", lines[i]["error"])
 				}
 			})
+		})
+	}
+}
+
+// From SetDefault on, the RPC and the web UI ask the service from goroutines of their own.
+// The race detector sees when anything that they read is written later.
+func TestRoapi_CompleteFromTheFirstMoment(t *testing.T) {
+	for range 10 { // because they have to look at the right moment
+		synctest.Test(t, func(t *testing.T) {
+			h := newRoapiHeadset(t)
+			h.cfg.LinkProbe = (&fakeLinkProbe{}).linkProbe()
+			h.cfg.LinkAlerts = cfgWithSettings(linkAlertsOn()).LinkAlerts // or nobody asks for the device
+
+			go func() {
+				for t.Context().Err() == nil {
+					if svc := Default(); svc != nil {
+						assert.NotNil(t, svc.Roapi())
+						svc.PTTBlockedNoPeers()
+
+						return
+					}
+
+					runtime.Gosched()
+				}
+			}()
+
+			startNode(t, h, nil)
 		})
 	}
 }
@@ -1002,7 +978,7 @@ func TestRoapi_TalkgroupRestored(t *testing.T) {
 				h := newRoapiHeadset(t)
 				h.cfg.Log = zerolog.New(logs).Hook(zerolog.HookFunc(func(_ *zerolog.Event, _ zerolog.Level, message string) {
 					if strings.HasSuffix(warning, message) {
-						assert.Nil(t, Default(), "the RPC could find ROAPI half built")
+						assert.Nil(t, Default(), "the web UI could see the wrong talk group")
 					}
 				}))
 				h.cfg.ControlSource = tt.src
@@ -1077,15 +1053,23 @@ func TestRoapi_TalkgroupSaved(t *testing.T) {
 		assert.Empty(t, saver.take())
 	})
 
-	each("the first position of the hardware switch", 2, func(t *testing.T, n *runningNode, saver *fakeSaver) {
-		positions := make(chan int, 1)
-		positions <- 3
+	// The switch reports it as soon as it was started, before Run.
+	t.Run("the first position of the hardware switch", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			saver := &fakeSaver{}
+			h := newRoapiHeadset(t)
+			h.cfg.RoapiTalkgroup = 2
+			h.cfg.SaveRoapiTalkgroup = saver.save
+			startNode(t, h, func(n *runningNode) {
+				positions := make(chan int, 1)
+				positions <- 3
 
-		close(positions)
-		n.svc.forwardSelections(positions, zerolog.Nop())
+				close(positions)
+				n.svc.forwardSelections(positions, zerolog.Nop())
+			})
 
-		synctest.Wait()
-		assert.Equal(t, []int{3}, saver.take())
+			assert.Equal(t, []int{3}, saver.take())
+		})
 	})
 
 	each("the first position is the saved group", 3, func(t *testing.T, n *runningNode, saver *fakeSaver) {
@@ -1433,6 +1417,32 @@ func TestRoapi_DeviceBeforeTheEngineRuns(t *testing.T) {
 	})
 }
 
+// One step of Start after SetDefault can fail, and then Run never starts the engine.
+func TestRoapi_DeviceWhileStartFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			engine *roapi.Engine
+			device *roapiDevice
+		)
+
+		h := newRoapiHeadset(t)
+		h.cfg.ControlSource = controlSourceNone
+		h.cfg.eventSourceFn = func(zerolog.Logger) (control.EventSource, error) {
+			engine = Default().Roapi()
+			device = connectTo(t, engine)
+
+			return nil, errors.New("no such source")
+		}
+
+		require.EqualError(t, h.cfg.Start(t.Context()), "comms: failed to build event source: no such source")
+		assert.Nil(t, Default())
+		assert.ErrorIs(t, device.why(), roapi.ErrStopped)
+
+		_, err := engine.Connect(roapi.Device{})
+		assert.ErrorIs(t, err, roapi.ErrStopped)
+	})
+}
+
 func TestRoapi_DeviceWhileCommsStops(t *testing.T) {
 	// The engine is held up by a frame when comms stops. The first device has left, and
 	// the second one gets in, because the engine has not noticed yet.
@@ -1506,6 +1516,10 @@ func TestRoapi_LeavesNoGoroutine(t *testing.T) {
 
 				return false
 			},
+		}
+
+		if src == controlSourceNone {
+			cfg.eventSourceFn = nil // it has no button
 		}
 
 		_, stop := runStart(t, cfg)

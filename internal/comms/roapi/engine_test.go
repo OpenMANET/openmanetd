@@ -132,6 +132,64 @@ func TestRun_ContextAlreadyCancelled(t *testing.T) {
 	})
 }
 
+// Stop is for an engine that never ran, but it does no harm to one that does.
+func TestStop(t *testing.T) {
+	refuses := func(t *testing.T, e *roapi.Engine) {
+		t.Helper()
+
+		_, err := e.Connect(devDevice())
+		require.ErrorIs(t, err, roapi.ErrStopped)
+		assert.False(t, e.Status().Connected)
+	}
+
+	t.Run("without Run", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			n := newFakeNode()
+			e := roapi.New(n.deps())
+			s := open(t, e)
+
+			e.Stop()
+			assert.True(t, ended(s))
+			require.ErrorIs(t, s.Err(), roapi.ErrStopped)
+			assert.Empty(t, n.connectedCalls(), "the session was never served")
+			refuses(t, e)
+
+			e.Stop()
+			refuses(t, e)
+		})
+	})
+
+	t.Run("during Run", func(t *testing.T) {
+		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+			d := dial(t, e)
+			d.talkStart(1)
+			d.audio(1, 5)
+			require.True(t, n.deviceTransmits())
+
+			e.Stop()
+			assert.True(t, ended(d.session))
+			require.ErrorIs(t, d.session.Err(), roapi.ErrStopped)
+			assert.False(t, n.deviceTransmits())
+			assert.Equal(t, []bool{true, false}, n.connectedCalls())
+			refuses(t, e)
+		})
+	})
+
+	t.Run("after Run", func(t *testing.T) {
+		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+			s := open(t, e)
+			s.Close()
+
+			reason := s.Err()
+
+			n.stop()
+			e.Stop()
+			assert.Equal(t, reason, s.Err(), "the first reason stays")
+			refuses(t, e)
+		})
+	})
+}
+
 func TestConnected_Hook(t *testing.T) {
 	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
 		waiting, err := e.Connect(devDevice())
