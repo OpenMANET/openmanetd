@@ -72,6 +72,19 @@ func TestTokenFile_TrimsContents(t *testing.T) {
 	assert.True(t, f.Token() == want, "token was not trimmed")
 }
 
+func TestTokenFile_AcceptsAllPrintableASCII(t *testing.T) {
+	var b strings.Builder
+	for c := byte('!'); c <= '~'; c++ {
+		b.WriteByte(c)
+	}
+
+	want := b.String()
+	f := &auth.TokenFile{Path: writeTokenFile(t, want+"\r\n", 0o600)}
+
+	require.NoError(t, f.Ensure())
+	assert.True(t, f.Token() == want, "token was not loaded as written")
+}
+
 func TestTokenFile_TightensPermissions(t *testing.T) {
 	path := writeTokenFile(t, strings.Repeat("k", 64), 0o644)
 
@@ -88,6 +101,12 @@ func TestTokenFile_BadContentIsAnError(t *testing.T) {
 		{name: "empty", contents: ""},
 		{name: "one below the minimum after trimming", contents: "  " + strings.Repeat("q", 31) + "\n"},
 		{name: "far too large", contents: strings.Repeat("q", 1<<16)},
+		{name: "NUL bytes", contents: strings.Repeat("\x00", 64)},
+		{name: "two lines", contents: strings.Repeat("q", 32) + "\n" + strings.Repeat("r", 32) + "\n"},
+		{name: "space inside", contents: strings.Repeat("q", 32) + " " + strings.Repeat("r", 32)},
+		{name: "byte order mark", contents: "\ufeff" + strings.Repeat("q", 64) + "\n"},
+		{name: "0xFF bytes", contents: strings.Repeat("\xff", 64)},
+		{name: "delete character", contents: strings.Repeat("q", 32) + "\x7f"},
 	}
 
 	for _, tc := range tests {
@@ -160,7 +179,9 @@ func TestTokenFile_UnreadableIsAnError(t *testing.T) {
 	path := writeTokenFile(t, strings.Repeat("k", 64), 0o000)
 	f := &auth.TokenFile{Path: path}
 
-	require.Error(t, f.Ensure())
+	err := f.Ensure()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), path)
 	assert.True(t, f.Token() == "", "token after a failed Ensure")
 	assertMode(t, path, 0o000)
 }
@@ -168,8 +189,29 @@ func TestTokenFile_UnreadableIsAnError(t *testing.T) {
 func TestTokenFile_MissingDirectoryIsAnError(t *testing.T) {
 	f := &auth.TokenFile{Path: filepath.Join(t.TempDir(), "absent", "roapi.token")}
 
-	require.Error(t, f.Ensure())
+	err := f.Ensure()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), f.Path)
 	assert.True(t, f.Token() == "", "token after a failed Ensure")
+}
+
+func TestTokenFile_FailedCreationLeavesNothing(t *testing.T) {
+	dir := t.TempDir()
+	// The directory "absent" does not exist, so the file is reported missing and
+	// the rename onto this path fails. The temporary file is still created,
+	// because its directory is taken from the cleaned path, which is dir.
+	// filepath.Join would clean "absent/.." away.
+	f := &auth.TokenFile{Path: dir + "/absent/../roapi.token"}
+
+	err := f.Ensure()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "rename: ")
+	assert.Contains(t, err.Error(), f.Path)
+	assert.True(t, f.Token() == "", "token after a failed Ensure")
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "temporary file left behind")
 }
 
 func TestTokenFile_EnsureAgain(t *testing.T) {
@@ -235,6 +277,7 @@ func TestBearerMiddleware(t *testing.T) {
 		{name: "right token", serverToken: token, header: "Bearer " + token, want: http.StatusOK},
 		{name: "lower case scheme", serverToken: token, header: "bearer " + token, want: http.StatusOK},
 		{name: "wrong token", serverToken: token, header: "Bearer nope", want: http.StatusUnauthorized},
+		{name: "wrong token of the same length", serverToken: token, header: "Bearer " + token[:len(token)-1] + "0", want: http.StatusUnauthorized},
 		{name: "token without scheme", serverToken: token, header: token, want: http.StatusUnauthorized},
 		{name: "no header", serverToken: token, want: http.StatusUnauthorized},
 		{name: "token only in the session cookie", serverToken: token, cookie: token, want: http.StatusUnauthorized},
@@ -247,7 +290,10 @@ func TestBearerMiddleware(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			mw := auth.NewBearerMiddleware(func() string { return tc.serverToken }, !tc.disabled)
+			called := false
 			handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				called = true
+
 				w.WriteHeader(http.StatusOK)
 			}))
 
@@ -264,6 +310,7 @@ func TestBearerMiddleware(t *testing.T) {
 			handler.ServeHTTP(rr, req)
 
 			assert.Equal(t, tc.want, rr.Code)
+			assert.Equal(t, tc.want == http.StatusOK, called, "whether the handler ran")
 		})
 	}
 }

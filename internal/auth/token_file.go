@@ -16,7 +16,7 @@ import (
 const (
 	// tokenFileMode lets only the owner, root on a node, read the token.
 	tokenFileMode os.FileMode = 0o600
-	// minTokenLen is the shortest content accepted as a token.
+	// minTokenLen is the shortest token accepted from the file.
 	minTokenLen = 32
 	// maxTokenFileSize bounds the read of a damaged or wrong file.
 	maxTokenFileSize = 4096
@@ -129,12 +129,18 @@ func readToken(path string) (string, error) {
 	}
 
 	token := strings.TrimSpace(string(data))
-	if len(data) > maxTokenFileSize || len(token) < minTokenLen {
-		return "", fmt.Errorf("%s does not hold a token of %d to %d bytes; delete it to create a new one",
-			path, minTokenLen, maxTokenFileSize)
+	if len(data) > maxTokenFileSize || len(token) < minTokenLen || strings.ContainsFunc(token, notTokenRune) {
+		return "", fmt.Errorf("%s does not hold a token of at least %d printable ASCII characters without spaces "+
+			"in a file of at most %d bytes; delete it to create a new one", path, minTokenLen, maxTokenFileSize)
 	}
 
 	return token, nil
+}
+
+// notTokenRune reports whether r is not printable ASCII, or is a space. Such a
+// rune marks a damaged file, and most could not be sent in a header.
+func notTokenRune(r rune) bool {
+	return r < '!' || r > '~'
 }
 
 // createToken writes a new token to path. It writes a temporary file in the same
