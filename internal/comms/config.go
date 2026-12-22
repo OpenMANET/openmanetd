@@ -60,8 +60,10 @@ type CommsRuntime struct { //nolint:govet // fieldalignment: mu must sit directl
 	// an acoustic (or device sidetone) path from speaker → mic cannot
 	// pick the beep up and transmit it.
 	PlaybackOutputLatency time.Duration
-	Broadcasting          atomic.Bool
-	RemoteRxActive        atomic.Bool
+	// Broadcasting is true while anyone at this node transmits, the headset or the
+	// radio device. Written by claimTx and releaseTx only.
+	Broadcasting   atomic.Bool
+	RemoteRxActive atomic.Bool
 
 	// ActiveChannel is the 1-based talk group most recently applied by
 	// SelectTalkGroup (or seeded from the boot-time toggles). 0 until a
@@ -88,6 +90,20 @@ type CommsRuntime struct { //nolint:govet // fieldalignment: mu must sit directl
 	// concurrent selections cannot interleave partial port states. Never
 	// taken on the audio or packet hot paths.
 	selectMu sync.Mutex
+
+	// txMu protects txHolder, the talker that holds the transmission, and is held for
+	// every write to Broadcasting, so that the two agree. It is also held while one
+	// frame is encoded and sent. Encoder and the ports' RTP sessions take one user at a
+	// time, and both the headset's encode goroutine and the device's use them. And a
+	// change of talker then waits until the frame on its way has left, so no frame of
+	// one leaves during the talk of the other.
+	//
+	// Holding it across the UDP send is a deliberate exception to
+	// .claude/rules/concurrency.md: a UDP send waits for no receiver, and the lock is
+	// contested only when the talker changes. Audio callbacks must not take it. They
+	// read txHolder through transmitting.
+	txMu     sync.Mutex
+	txHolder atomic.Uint32
 
 	// mu protects broadcastStream. It is written at startup by
 	// initAudioIO/startHardwareAudio and again by the Run loop's audio

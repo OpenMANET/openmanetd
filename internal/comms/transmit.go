@@ -341,7 +341,13 @@ func (cfg *CommsConfig) beginTransmission(rt *CommsRuntime) {
 		return
 	}
 
-	rt.Broadcasting.Store(true)
+	// After every check that can ignore the press. From here on the headset holds the
+	// transmission, also while the start tone settles, until releaseTx.
+	if !rt.claimTx(talkerHeadset) {
+		cfg.Log.Debug().Msg("PTTDown ignored; the radio device has just started to transmit")
+
+		return
+	}
 
 	// Web mode: the browser provides its own audio I/O and UI feedback,
 	// so skip beep tones, playback drain, and capture-gate management.
@@ -375,7 +381,7 @@ func (cfg *CommsConfig) beginTransmission(rt *CommsRuntime) {
 	bs := rt.Broadcast()
 	if bs == nil {
 		cfg.Log.Error().Msg("BroadcastStream is nil; cannot begin transmission")
-		rt.Broadcasting.Store(false)
+		rt.releaseTx(talkerHeadset)
 
 		return
 	}
@@ -395,6 +401,7 @@ func (cfg *CommsConfig) beginTransmission(rt *CommsRuntime) {
 // endTransmission closes the TX gate on the always-on capture stream and
 // plays the stop-tone. The capture stream itself keeps running after
 // endTransmission so the VOX tap (if any) continues to observe the mic.
+// It ends only the headset's transmission and leaves the radio device's alone.
 func (cfg *CommsConfig) endTransmission(rt *CommsRuntime) {
 	if !rt.Broadcasting.Load() {
 		cfg.Log.Debug().Msg("PTTUp ignored; mic already idle")
@@ -402,10 +409,16 @@ func (cfg *CommsConfig) endTransmission(rt *CommsRuntime) {
 		return
 	}
 
+	if !rt.headsetMayEnd() {
+		cfg.Log.Debug().Msg("PTTUp ignored; the radio device is transmitting")
+
+		return
+	}
+
 	// Web mode: skip capture-gate management and beep tones.
 	if rt.WebBridge != nil {
 		cfg.Log.Debug().Msg("End web transmission")
-		rt.Broadcasting.Store(false)
+		rt.releaseTx(talkerHeadset)
 
 		return
 	}
@@ -425,7 +438,7 @@ func (cfg *CommsConfig) endTransmission(rt *CommsRuntime) {
 	cfg.drainPlaybackBuffer(rt)
 	cfg.queueBeep(rt, rt.BeepBufferStop)
 
-	rt.Broadcasting.Store(false)
+	rt.releaseTx(talkerHeadset)
 }
 
 // Run is the main event loop. It starts a receiveLoop goroutine for every

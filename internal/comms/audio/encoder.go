@@ -130,12 +130,26 @@ func micGainQ8(gain float32) int32 {
 // BroadcastEncoder construction so this package never touches port lists.
 type SendFn func(payload []byte)
 
+// TxGate brackets encoding and sending one frame. Release follows only a true
+// Acquire.
+type TxGate interface {
+	Acquire() bool
+	Release()
+}
+
 // Deps is the dependency bundle BroadcastEncoder needs from the parent
 // package. Construct it once at startup and pass to NewBroadcastEncoder.
 type Deps struct {
-	Log               zerolog.Logger
-	Encoder           codec.AudioEncoder
-	Send              SendFn
+	Log     zerolog.Logger
+	Encoder codec.AudioEncoder
+	// Gate is asked before each queued frame and turns it away with a false. Nil
+	// means that every frame is sent.
+	Gate TxGate
+	Send SendFn
+	// OnFrame gets each frame that is about to be sent, after gain and before
+	// encoding. It runs on the encode goroutine between Acquire and Release, so it
+	// must not block. It must not keep pcm, which goes back to a pool. Nil means off.
+	OnFrame           func(pcm []int16)
 	Tap               *atomic.Pointer[chan []float32]
 	InputDeviceSpec   string
 	OutputDeviceSpec  string
@@ -376,7 +390,7 @@ func (be *BroadcastEncoder) captureCallback(in []int16) {
 	}
 }
 
-// encodeLoop drains encCh, applying gain → Opus EncodeS16 → RTP send.
+// encodeLoop drains encCh, applying gate → gain → Opus EncodeS16 → RTP send.
 // Exits when encCh is closed by Close.
 func (be *BroadcastEncoder) encodeLoop() {
 	defer close(be.done)
@@ -386,12 +400,23 @@ func (be *BroadcastEncoder) encodeLoop() {
 	}
 }
 
-// encodeOne processes a single captured frame: applies mic gain in the
-// integer domain (soft-knee limited to int16 range), encodes via EncodeS16, and
-// ships the payload via Deps.Send. Pool buffers are released via defer so
-// a panic in the encoder still returns them.
+// encodeOne processes a single captured frame: asks Deps.Gate whether it may be
+// sent, applies mic gain in the integer domain (soft-knee limited to int16 range),
+// hands the result to Deps.OnFrame, encodes via EncodeS16, and ships the payload via
+// Deps.Send. Pool buffers and the gate are released via defer so a panic in the
+// encoder still returns them.
+//
+// No counter shows a frame that the gate refused, and no other counter includes it.
 func (be *BroadcastEncoder) encodeOne(fp *[]int16) {
 	defer audiopool.Int16Pool.Put(fp)
+
+	if gate := be.deps.Gate; gate != nil {
+		if !gate.Acquire() {
+			return
+		}
+
+		defer gate.Release()
+	}
 
 	pcm := *fp
 	recordPCM16Peak(&be.capturePeak, pcm)
@@ -408,6 +433,10 @@ func (be *BroadcastEncoder) encodeOne(fp *[]int16) {
 	}
 
 	recordPCM16Peak(&be.preEncodePeak, pcm)
+
+	if be.deps.OnFrame != nil {
+		be.deps.OnFrame(pcm)
+	}
 
 	bufPtr := audiopool.EncBufPool.Get().(*[]byte) //nolint:forcetypeassert
 

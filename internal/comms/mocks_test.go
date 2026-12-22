@@ -2,6 +2,7 @@ package comms
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"net/netip"
@@ -9,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/openmanet/openmanetd/internal/comms/audio"
+	"github.com/openmanet/openmanetd/internal/comms/audiopool"
 	"github.com/openmanet/openmanetd/internal/comms/control"
 	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 )
@@ -463,4 +466,100 @@ func (f *fakeChanReader) Close() error {
 	f.once.Do(func() { close(f.closed) })
 
 	return nil
+}
+
+// ─── fakeMarkEncoder ─────────────────────────────────────────────────────────
+
+// fakeMarkEncoder encodes a frame as its first sample, so that a test can tell
+// from a sent packet whose frame it was. Like a real encoder it must never be
+// used by two goroutines at once: calls has no lock on purpose, so that the race
+// detector reports it when that happens.
+type fakeMarkEncoder struct {
+	onEncode  func() // called in the middle of every encode, may be nil
+	encodeErr error
+	calls     int
+}
+
+func (f *fakeMarkEncoder) Encode(pcm []int16, data []byte) (int, error) {
+	return f.EncodeS16(pcm, data)
+}
+
+func (f *fakeMarkEncoder) EncodeS16(pcm []int16, out []byte) (int, error) {
+	f.calls++
+
+	if f.onEncode != nil {
+		f.onEncode()
+	}
+
+	if f.encodeErr != nil {
+		return 0, f.encodeErr
+	}
+
+	return binary.PutVarint(out, int64(pcm[0])), nil
+}
+
+func (f *fakeMarkEncoder) SetPacketLossPerc(int) error { return nil }
+func (f *fakeMarkEncoder) Close() error                { return nil }
+
+// ─── fakeHookSender ──────────────────────────────────────────────────────────
+
+// fakeHookSender is an RTPSender that calls onSend for every packet and keeps
+// nothing.
+type fakeHookSender struct{ onSend func(payload []byte) }
+
+func (f *fakeHookSender) Send(payload []byte) error {
+	f.onSend(payload)
+
+	return nil
+}
+
+// ─── fakeMic ─────────────────────────────────────────────────────────────────
+
+// micSample is every sample of a frame from fakeMic.
+const micSample = 1000
+
+// fakeMic is the sound card under a real audio.BroadcastEncoder. Every Start
+// delivers one frame of micSample, on the caller's goroutine.
+type fakeMic[Info any] struct{ onFrame func([]int16) }
+
+func (m *fakeMic[Info]) Start() error {
+	frame := make([]int16, audiopool.FrameSize)
+	for i := range frame {
+		frame[i] = micSample
+	}
+
+	m.onFrame(frame)
+
+	return nil
+}
+
+func (m *fakeMic[Info]) Stop() error  { return nil }
+func (m *fakeMic[Info]) Close() error { return nil }
+
+func (m *fakeMic[Info]) Info() Info {
+	var none Info
+
+	return none
+}
+
+// openFakeMic is passed to audio.NewBroadcastEncoder without type arguments. The
+// audio package does not export the stream type that an opener returns, so the
+// compiler has to fill it in: Stream is that type, and Info what its Info returns.
+func openFakeMic[Stream interface{ Info() Info }, Info any](onFrame func([]int16)) (Stream, error) {
+	return any(&fakeMic[Info]{onFrame: onFrame}).(Stream), nil
+}
+
+// ─── fakeParkedGate ──────────────────────────────────────────────────────────
+
+// fakeParkedGate keeps frames waiting in the encoder until open is closed, and
+// then asks the real gate about each one.
+type fakeParkedGate struct {
+	audio.TxGate
+	open chan struct{}
+}
+
+func (g fakeParkedGate) Acquire() bool {
+	<-g.open
+
+	return g.TxGate.Acquire()
 }

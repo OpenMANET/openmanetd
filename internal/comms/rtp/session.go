@@ -59,7 +59,9 @@ type Sender interface {
 // Concurrency: Send is the sole writer to sequencer, timestamp, hdr, and
 // rtpWriter. In production each *Session is owned by exactly one PortChannel,
 // and Send is only called from the per-encoder broadcastEncoder.encodeLoop
-// goroutine (one writer per encodeLoop, one encodeLoop per process). The pion
+// goroutine (one writer per encodeLoop, one encodeLoop per process) and, for the
+// frames of a ROAPI device, from sendDeviceFrame. The comms runtime's txMu lets
+// only one of the two send at a time. The pion
 // SenderInterceptor's RTCP timer runs on its own goroutine but only writes
 // to the RTCP transport (bound separately at NewSession), not the RTP
 // header state or rtpWriter — so there is no contention with Send. Adding a
