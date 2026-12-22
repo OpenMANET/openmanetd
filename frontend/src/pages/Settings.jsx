@@ -310,15 +310,16 @@ export default function SettingsPage() {
           const held = await readSavedComms();
           const node = held ?? sentComms(req, now);
           takeIntoForm(node, (k) => config[k] !== originalConfig?.[k]);
-          // Without an answer, what was sent counts as unknown: it equals
-          // nothing, so the form is sent again, whichever way it was changed.
+          // Without an answer, what the user changed counts as unknown: it equals
+          // nothing, so the form's value is sent again, whichever way it is turned.
+          // What the user did not change counts as what the node had just before,
+          // so that the next save takes the node's value, not this page's old one.
           setOriginalConfig((o) => ({
             ...o,
             ...(held ?? {
-              comms_enabled: undefined,
-              control_source: undefined,
+              comms_enabled: enableChanged ? undefined : now.commsEnabled,
+              control_source: sourceChanged ? undefined : controlSourceToString(now.controlSource),
               roapi_available: undefined,
-              // If it was not sent, the node still has what it had just before.
               roapi_enabled: roapiChanged ? undefined : now.roapiEnabled,
             }),
           }));

@@ -911,6 +911,17 @@ describe('TestSettingsFailedSave', () => {
     expect(await saveAgain(WEB_KEPT)).toEqual({ enableComms: true, controlSource: ControlSource.OPENVLM });
   });
 
+  it('can turn comms back on when nothing can be read back', async () => {
+    await renderSaved();
+    fireEvent.click(commsToggle());
+    failUpdate(null);
+    await saveAndFail();
+
+    fireEvent.click(commsToggle());
+
+    expect(await saveAgain({ commsEnabled: false })).toEqual({ enableComms: true, controlSource: ControlSource.OPENVLM });
+  });
+
   it.each([
     ['read back', { controlSource: ControlSource.WEB, commsEnabled: false }],
     ['not read back', null],
@@ -923,7 +934,7 @@ describe('TestSettingsFailedSave', () => {
     await saveAndFail();
 
     expect(commsToggle()).toHaveTextContent('Disabled');
-    expect(await saveAgain(held ? undefined : WEB_KEPT))
+    expect(await saveAgain(held ? undefined : { ...WEB_KEPT, commsEnabled: false }))
       .toEqual({ enableComms: false, controlSource: ControlSource.WEB });
   });
 
@@ -1146,6 +1157,22 @@ describe('TestSettingsRetryOnlyWhenKept', () => {
 
     expect(screen.queryByText('Unsaved changes')).toBeNull();
     expect(await saveAgain()).toEqual({ enableComms: true, controlSource: ControlSource.WEB });
+  });
+});
+
+describe('TestSettingsUntouchedSettings', () => {
+  // Only the switch is changed here; another operator changes something else.
+  it.each([
+    ['comms turned off', { commsEnabled: false }, { enableComms: false, controlSource: ControlSource.OPENVLM }],
+    ['another source picked', { controlSource: ControlSource.NANOPTT },
+      { enableComms: true, controlSource: ControlSource.NANOPTT }],
+  ])('keeps %s elsewhere after a failure that cannot be read back', async (_, elsewhere, expected) => {
+    await renderSaved();
+    fireEvent.click(roapiSwitch());
+    failUpdate(null);
+    await saveAndFail();
+
+    expect(await saveAgain({ roapiEnabled: true, ...elsewhere })).toEqual({ ...expected, roapiEnabled: true });
   });
 });
 
