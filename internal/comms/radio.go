@@ -305,8 +305,8 @@ func (rt *CommsRuntime) dropUnheardRadio() {
 // is the mesh, and otherwise fills out with the device's voice or with silence.
 //
 // It runs in the playback callback: no lock that anyone holds while they wait for the
-// callback, and never txMu. The holder is read once, and Broadcasting not at all, because
-// the two can disagree for a moment. A frame that is on its way when the headset claims
+// callback, and never txMu. Only the holder counts, and not Broadcasting, because the two
+// can disagree for a moment. A frame that is on its way when the headset claims
 // the transmission comes before the start tone, so the wait for the tone covers it.
 func (rt *CommsRuntime) playRadio(pc *PortChannel, jitter *rtp.JitterBuffer, out []int16) bool {
 	holder := rt.transmitting()

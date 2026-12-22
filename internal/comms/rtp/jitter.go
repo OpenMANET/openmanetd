@@ -459,8 +459,7 @@ func (jb *JitterBuffer) Reset() {
 }
 
 // Flush drops every queued packet and waits for a fresh stream, whatever its first
-// sequence number is. It returns false when nothing was queued. Unlike Reset it still
-// knows the talker, so a change of talker is noticed later. No counter moves: what the
+// sequence number is. It returns false when nothing was queued. No counter moves: what the
 // reader throws away is not loss on the network.
 func (jb *JitterBuffer) Flush() bool {
 	jb.mu.Lock()

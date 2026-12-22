@@ -1034,6 +1034,47 @@ func TestPlayout_RadioFollowsTheTalkGroup(t *testing.T) {
 	assert.Equal(t, []int16{3, 4, 5, 0}, hear(t, cfg, rt, 2, 4))
 }
 
+// The same in the middle of the device's talk. Until the new group's stream runs, no stream
+// plays the device. A frame that comes then is dropped, and what waited with it.
+func TestPlayout_TalkGroupChangesDuringDeviceTalk(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		early int // frames that come while the stream starts
+		want  []int16
+	}{
+		{name: "stream starts between two frames", want: []int16{3, 4, 5, 101, 102, 103, 0}},
+		{name: "stream takes longer", early: 2, want: []int16{101, 102, 103, 0}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, rt := newRadioNode(t, 3)
+			svc := &Service{Cfg: cfg, Rt: rt}
+			speaker := cfg.headsetSpeaker(rt)
+
+			require.NoError(t, svc.SelectTalkGroup(1, talkgroup.SourceRPC))
+			rt.Ports[2].setPlaybackStream(&fakeCallbackStream{starting: func() {
+				for range tt.early {
+					assert.True(t, speaker.Put(flatFrame(50)))
+				}
+			}})
+			require.True(t, rt.claimTx(talkerDevice))
+
+			for v := range int16(5) {
+				require.False(t, speaker.Put(flatFrame(v+1)))
+			}
+
+			require.Equal(t, []int16{1, 2}, hear(t, cfg, rt, 0, 2))
+			require.NoError(t, svc.SelectTalkGroup(3, talkgroup.SourceRPC))
+
+			for v := range int16(3) {
+				require.False(t, speaker.Put(flatFrame(v+101)))
+			}
+
+			assert.Equal(t, []int16{0}, hear(t, cfg, rt, 0, 1))
+			assert.Equal(t, tt.want, hear(t, cfg, rt, 2, len(tt.want)))
+		})
+	}
+}
+
 // ─── The speaker during a talk ───────────────────────────────────────────────
 
 func TestPlayout_DrainsMeshDuringDeviceTalk(t *testing.T) {
@@ -1244,7 +1285,7 @@ func TestHeadsetPress_ClearsRadioFrames(t *testing.T) {
 		cfg.PttStartDelayMs = 0
 		rt.PlaybackOutputLatency = latency
 
-		mic := &gateLog{}
+		mic := &fakeBroadcastCapture{}
 		rt.SetBroadcast(mic)
 
 		// The sound card asks for a frame every 20 ms, and a tone goes first, as in the
@@ -1330,23 +1371,48 @@ func TestHeadsetPress_ClearsRadioFrames(t *testing.T) {
 	})
 }
 
-// gateLog is a microphone that remembers when it was last opened for transmission.
-type gateLog struct {
+// The device has just begun to talk when the button is pressed. The press is refused, and the
+// headset hears all of the device's talk.
+func TestHeadsetPress_RefusedKeepsRadioFrames(t *testing.T) {
+	for _, broadcasting := range []bool{false, true} { // false for a moment, see transmitting
+		cfg, rt := newRadioNode(t, 1)
+		speaker := cfg.headsetSpeaker(rt)
+		mic := &fakeBroadcastCapture{}
+		rt.SetBroadcast(mic)
+
+		require.True(t, rt.claimTx(talkerDevice))
+		rt.Broadcasting.Store(broadcasting)
+
+		for v := range int16(3) {
+			require.False(t, speaker.Put(flatFrame(v+1)))
+		}
+
+		cfg.beginTransmission(rt)
+
+		assert.Equal(t, talkerDevice, rt.transmitting())
+		assert.False(t, mic.open.Load())
+		assert.Equal(t, []int16{1, 2, 3, 0}, hear(t, cfg, rt, 0, 4))
+	}
+}
+
+// fakeBroadcastCapture is a microphone that remembers when it was last opened for
+// transmission.
+type fakeBroadcastCapture struct {
 	mockStream
 
 	opened atomic.Int64
 	open   atomic.Bool
 }
 
-func (g *gateLog) SetTxEnabled(on bool) {
-	g.open.Store(on)
+func (f *fakeBroadcastCapture) SetTxEnabled(on bool) {
+	f.open.Store(on)
 
 	if on {
-		g.opened.Store(time.Now().UnixNano())
+		f.opened.Store(time.Now().UnixNano())
 	}
 }
 
-func (g *gateLog) openedAt() time.Time { return time.Unix(0, g.opened.Load()) }
+func (f *fakeBroadcastCapture) openedAt() time.Time { return time.Unix(0, f.opened.Load()) }
 
 // ─── A device or a headset comes and goes ────────────────────────────────────
 
@@ -1395,6 +1461,73 @@ func TestSetDeviceOnAndHeadsetOn(t *testing.T) {
 	}
 }
 
+// Whoever sees the switch on may deliver at once, and that must stay. If the switch came
+// first, emptying the buffers after it would take it away.
+func TestSetDeviceOnAndHeadsetOn_KeepsWhatComesNext(t *testing.T) {
+	_, rt := newRadioNode(t, 3)
+	last := rt.Ports[2] // the last one to be emptied
+	frame, pcm := flatFrame(1), make([]int16, audiopool.FrameSize)
+
+	for _, tt := range []struct {
+		name   string
+		set    func(on bool)
+		on     *atomic.Bool
+		jitter *rtp.JitterBuffer
+		queue  *roapi.FrameQueue
+	}{
+		{name: "device", set: rt.setDeviceOn, on: &rt.radio.deviceOn, jitter: last.radioJitter, queue: rt.radio.mic},
+		{name: "headset", set: rt.setHeadsetOn, on: &rt.radio.headsetOn, jitter: last.Jitter, queue: rt.radio.speaker},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				others sync.WaitGroup
+				done   atomic.Bool
+			)
+
+			// They keep the queue's lock busy, so that emptying it takes long enough for a
+			// frame to come in between. Finish takes nothing out.
+			for range 4 {
+				others.Go(func() {
+					for !done.Load() {
+						tt.queue.Finish()
+					}
+				})
+			}
+
+			defer others.Wait()
+			defer done.Store(true)
+
+			for round := range 1000 {
+				tt.set(false)
+
+				var (
+					deliver sync.WaitGroup
+					ready   atomic.Bool
+				)
+
+				deliver.Go(func() {
+					for ready.Store(true); !tt.on.Load(); {
+						runtime.Gosched()
+					}
+
+					tt.queue.Put(frame)
+					tt.jitter.Push(1, []byte{1})
+				})
+
+				for !ready.Load() {
+					runtime.Gosched()
+				}
+
+				tt.set(true)
+				deliver.Wait()
+				tt.queue.Finish()
+				require.True(t, tt.queue.Get(pcm), "round %d", round)
+				require.True(t, tt.jitter.Flush(), "round %d", round)
+			}
+		})
+	}
+}
+
 // A port that can only send has none of the buffers.
 func TestSetDeviceOnAndHeadsetOn_SendOnlyPort(t *testing.T) {
 	cfg, rt := newRadioNode(t, 2)
@@ -1410,18 +1543,29 @@ func TestSetDeviceOnAndHeadsetOn_SendOnlyPort(t *testing.T) {
 
 // ─── The audio callback ──────────────────────────────────────────────────────
 
-// callbackStream is a sound card. Like a real one it waits in Stop until the callback that
-// runs right then has returned.
-type callbackStream struct {
+// fakeCallbackStream is a sound card. Like a real one it takes time to start, and waits in
+// Stop until the callback that runs right then has returned.
+type fakeCallbackStream struct {
 	fakeAudioStream
 
-	callback func()
+	starting func() // runs meanwhile, when set
+	stopping func()
 }
 
-func (s *callbackStream) Stop() error {
-	s.callback()
+func (f *fakeCallbackStream) Start() error {
+	if f.starting != nil {
+		f.starting()
+	}
 
-	return s.fakeAudioStream.Stop()
+	return f.fakeAudioStream.Start()
+}
+
+func (f *fakeCallbackStream) Stop() error {
+	if f.stopping != nil {
+		f.stopping()
+	}
+
+	return f.fakeAudioStream.Stop()
 }
 
 // A callback must take no lock that is held while someone waits for the callback, and not
@@ -1447,7 +1591,7 @@ func TestPlayout_WaitsForNobody(t *testing.T) {
 		}
 	}
 
-	pc.setPlaybackStream(&callbackStream{callback: callback})
+	pc.setPlaybackStream(&fakeCallbackStream{stopping: callback})
 	pc.markPlaybackRunning()
 
 	require.NoError(t, pc.stopPlayback())
@@ -1459,6 +1603,8 @@ func TestPlayout_WaitsForNobody(t *testing.T) {
 	rt.txMu.Unlock()
 }
 
+// The callback for the device's voice. No mesh packet arrives here. One that is played or
+// dropped costs an allocation in JitterBuffer.ReleasePayload, with ROAPI and without.
 func TestPlayout_ZeroAlloc(t *testing.T) {
 	cfg, rt := newRadioNode(t, 3)
 	require.NoError(t, rt.Ports[2].stopPlayback())
@@ -1530,13 +1676,13 @@ func TestRadioSources_ZeroAlloc(t *testing.T) {
 
 // ─── With the engine ─────────────────────────────────────────────────────────
 
-// stallingSource holds the engine up for as long as stall says, once. While someone else
+// fakeStallingSource holds the engine up for as long as stall says, once. While someone else
 // talks, the engine calls Discard and not Next.
-type stallingSource struct{ stall atomic.Int64 }
+type fakeStallingSource struct{ stall atomic.Int64 }
 
-func (s *stallingSource) Talkgroup() int { return 0 }
-func (s *stallingSource) Discard()       { time.Sleep(time.Duration(s.stall.Swap(0))) }
-func (s *stallingSource) Next([]int16) roapi.FrameKind {
+func (s *fakeStallingSource) Talkgroup() int { return 0 }
+func (s *fakeStallingSource) Discard()       { time.Sleep(time.Duration(s.stall.Swap(0))) }
+func (s *fakeStallingSource) Next([]int16) roapi.FrameKind {
 	s.Discard()
 
 	return none
@@ -1642,7 +1788,7 @@ func TestRadioSource_TalkSurvivesStalls(t *testing.T) {
 
 		cfg, rt := newRadioNode(t, 1)
 		mesh := startMeshTalker(t, cfg, rt, 0)
-		slow := &stallingSource{}
+		slow := &fakeStallingSource{}
 		device := connectDevice(t, cfg, rt, slow)
 
 		for range stalls {
@@ -1747,7 +1893,7 @@ func TestRadioPath_AllAtOnce(t *testing.T) {
 
 		cfg, rt := newRadioNode(t, 3)
 		svc := &Service{Cfg: cfg, Rt: rt}
-		mic := &gateLog{}
+		mic := &fakeBroadcastCapture{}
 		rt.SetBroadcast(mic)
 
 		device := connectDevice(t, cfg, rt)

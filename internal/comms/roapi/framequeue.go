@@ -9,11 +9,11 @@ import (
 // Beyond it, the talk it belonged to is over for the listener.
 const staleAfter = 500 * time.Millisecond
 
-// FrameQueue is a fixed ring of QueueFrames frames between two goroutines: one
-// that puts and one that gets. Put never waits. Get returns nothing until start
+// FrameQueue is a fixed ring of QueueFrames frames. One goroutine puts; any may
+// get, finish or clear. Put never waits for room. Get returns nothing until start
 // frames wait, which smooths out uneven delivery, and again after it ran empty.
 //
-// The consumer may be a real-time audio callback. No method allocates, and the
+// A consumer may be a real-time audio callback. No method allocates, and the
 // lock is never held for longer than it takes to copy one frame.
 type FrameQueue struct {
 	newest time.Time // the last Put; protected by mu
