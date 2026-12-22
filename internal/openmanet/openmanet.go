@@ -2,12 +2,14 @@ package openmanet
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"math/rand"
 	"net/http"
 	_ "net/http/pprof" //nolint:gosec
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
@@ -78,7 +80,12 @@ func Start(staticFS fs.FS) {
 	// The probe must be set before the first Enable, or that run has no watcher.
 	commsManager.SetLinkProbe(newLinkProbe(batctlSnapshotter))
 
-	bluetoothManager, stopBluetooth := startBluetooth(ctx, commsManager, cfg.GetConfigFilePath(), logger.GetLogger("bluetooth"))
+	// Set before the first Enable too, or that run has no token for the radio device.
+	roapiTokenFile := roapiToken(cfg.GetConfigFilePath())
+	commsManager.SetRoapiPrepare(roapiTokenFile.Ensure)
+
+	bluetoothManager, stopBluetooth := startBluetooth(ctx, commsManager, cfg.GetConfigFilePath(),
+		cfg.GetBluetoothManaged(), logger.GetLogger("bluetooth"))
 
 	if board.CommsSupported() && cfg.GetCommsEnable() {
 		if err := commsManager.Enable(); err != nil {
@@ -289,6 +296,7 @@ func Start(staticFS fs.FS) {
 		Authenticator:       authenticator,
 		Sysupgrade:          sysupgradeMgr,
 		AuthEnabled:         cfg.GetAuthEnable(),
+		RoapiToken:          roapiTokenFile.Token,
 		SetupUCIReader:      setupReader,
 		SetupSnapshotter:    setupSnapshotter,
 		SetupPasswordSetter: &auth.ChpasswdSetter{},
@@ -348,7 +356,8 @@ func Start(staticFS fs.FS) {
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 
-	_ = api.Stop(shutdownCtx)
+	// The engine that runs counts, not the setting, which may have changed since.
+	_ = stopAPI(shutdownCtx, api, commsManager, comms.Default().Roapi() != nil)
 
 	shutdownCancel()
 
@@ -364,6 +373,29 @@ func Start(staticFS fs.FS) {
 
 	log.Info().Msg("Exiting OpenMANETd")
 	os.Exit(0)
+}
+
+// roapiToken returns the file with the radio device's access token. It lies next to the
+// config file. Without a config file there is no place for it, and Ensure fails.
+func roapiToken(configPath string) *auth.TokenFile {
+	if configPath == "" {
+		return &auth.TokenFile{}
+	}
+
+	return &auth.TokenFile{Path: filepath.Join(filepath.Dir(configPath), "roapi.token")}
+}
+
+// stopAPI ends a ROAPI session first. Its open stream would hold Shutdown for the full timeout.
+func stopAPI(ctx context.Context, api interface{ Stop(context.Context) error }, c comms.CommsLifecycle, roapi bool) error {
+	if roapi {
+		c.Disable()
+	}
+
+	if err := api.Stop(ctx); err != nil {
+		return fmt.Errorf("stop the API server: %w", err)
+	}
+
+	return nil
 }
 
 // startInstrumentationWorker constructs the instrumentation snapshot

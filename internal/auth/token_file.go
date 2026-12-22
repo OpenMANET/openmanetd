@@ -25,7 +25,7 @@ const (
 // TokenFile holds one long-lived token kept in a root-only file. It is safe for
 // concurrent use.
 type TokenFile struct {
-	Path  string
+	Path  string // empty when the daemon has no configuration file to keep the token next to
 	token string // protected by mu
 
 	mu       sync.RWMutex // protects token
@@ -72,6 +72,12 @@ func NewBearerMiddleware(token func() string, enabled bool) func(http.Handler) h
 			if enabled {
 				want := token()
 				if want == "" || subtle.ConstantTimeCompare([]byte(bearerToken(r)), []byte(want)) != 1 {
+					// An HTTP/1.1 server first reads the rest of the request, unless it closes the
+					// connection. A stream has no end, so its caller would wait for the read timeout.
+					if r.ProtoMajor == 1 {
+						w.Header().Set("Connection", "close")
+					}
+
 					writeUnauthorized(w)
 
 					return
@@ -86,6 +92,10 @@ func NewBearerMiddleware(token func() string, enabled bool) func(http.Handler) h
 // loadOrCreateToken returns the token in the file at path, creating the file
 // first when there is none. Errors never include the file's contents.
 func loadOrCreateToken(path string) (string, error) {
+	if path == "" {
+		return "", errors.New("there is no configuration file to keep the token next to")
+	}
+
 	// Lstat, so that a symlink or a FIFO is refused rather than followed or
 	// opened.
 	info, err := os.Lstat(path)

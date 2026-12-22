@@ -1,6 +1,7 @@
 package openmanet
 
 import (
+	"bytes"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -47,7 +48,7 @@ func TestBluetoothStartupAndShutdownPreserveSavedHeadset(t *testing.T) {
 	store := bluetooth.FileStore{Path: filepath.Join(dir, "bluetooth.json")}
 	saved := bluetooth.Settings{DeviceName: "BS-22", DeviceAddress: "41:42:86:99:1D:61"}
 	require.NoError(t, store.Save(saved))
-	manager, stop := startBluetooth(t.Context(), &comms.CommsManager{}, filepath.Join(dir, "config.yml"), zerolog.Nop())
+	manager, stop := startBluetooth(t.Context(), &comms.CommsManager{}, filepath.Join(dir, "config.yml"), true, zerolog.Nop())
 	shutdown := sync.OnceFunc(stop)
 	t.Cleanup(shutdown)
 	require.NotNil(t, manager)
@@ -70,7 +71,31 @@ func TestBluetoothStartupAndShutdownPreserveSavedHeadset(t *testing.T) {
 func TestBluetoothUnavailableAtStartup(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path="+filepath.Join(dir, "missing"))
-	manager, stop := startBluetooth(t.Context(), &comms.CommsManager{}, filepath.Join(dir, "config.yml"), zerolog.Nop())
+	manager, stop := startBluetooth(t.Context(), &comms.CommsManager{}, filepath.Join(dir, "config.yml"), true, zerolog.Nop())
 	require.Nil(t, manager)
 	stop()
+}
+
+func TestStartBluetooth_Unmanaged(t *testing.T) {
+	dir := t.TempDir()
+	// An attempt to open the system bus fails, and says so in the log.
+	t.Setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path="+filepath.Join(dir, "missing"))
+
+	start := func(managed bool) string {
+		var log bytes.Buffer
+
+		manager, stop := startBluetooth(t.Context(), &comms.CommsManager{}, filepath.Join(dir, "config.yml"), managed, zerolog.New(&log))
+		stop()
+		// Not require.Nil, which also accepts a nil pointer in the interface. The handler
+		// would take that for a manager.
+		require.True(t, manager == nil)
+
+		return log.String()
+	}
+
+	require.Contains(t, start(true), "system bus")
+
+	unmanaged := start(false)
+	require.NotContains(t, unmanaged, "system bus")
+	require.Contains(t, unmanaged, "bluetooth.managed")
 }

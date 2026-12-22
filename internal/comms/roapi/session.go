@@ -103,6 +103,10 @@ func (s *Session) Err() error {
 // even if the engine has not cleaned up yet. Calling it again does nothing.
 func (s *Session) Close() { s.end(errClosed) }
 
+// CloseWith is Close for a handler that knows why the session is over. The reason is what
+// Err returns and what the node logs, unless the session has ended for another one before.
+func (s *Session) CloseWith(reason error) { s.end(reason) }
+
 // end ends the session for the given reason. Only the first reason counts. It
 // leaves the cleaning up to the engine goroutine, so any goroutine may call it.
 func (s *Session) end(reason error) {

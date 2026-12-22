@@ -195,6 +195,22 @@ func TestTokenFile_MissingDirectoryIsAnError(t *testing.T) {
 	assert.True(t, f.Token() == "", "token after a failed Ensure")
 }
 
+// A daemon without a configuration file has no place for the token. The directory that it
+// happens to run in is not one.
+func TestTokenFile_NoPathIsAnError(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	f := &auth.TokenFile{}
+
+	require.ErrorContains(t, f.Ensure(), "no configuration file")
+	assert.True(t, f.Token() == "", "there is a token")
+
+	left, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, left)
+}
+
 func TestTokenFile_FailedCreationLeavesNothing(t *testing.T) {
 	dir := t.TempDir()
 	// The directory "absent" does not exist, so the file is reported missing and
@@ -312,5 +328,23 @@ func TestBearerMiddleware(t *testing.T) {
 			assert.Equal(t, tc.want, rr.Code)
 			assert.Equal(t, tc.want == http.StatusOK, called, "whether the handler ran")
 		})
+	}
+}
+
+// An HTTP/1.1 server reads the rest of a request before it answers, unless the answer
+// closes the connection. A stream has no rest to wait for. With HTTP/2 the header would
+// close the connection for the other calls on it too.
+func TestBearerMiddleware_RefusalClosesHTTP1(t *testing.T) {
+	handler := auth.NewBearerMiddleware(func() string { return strings.Repeat("a", 64) }, true)(http.NotFoundHandler())
+
+	for major, want := range map[int]string{1: "close", 2: ""} {
+		req := httptest.NewRequest(http.MethodPost, "/some.Service/Stream", nil)
+		req.ProtoMajor = major
+
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+
+		assert.Equal(t, http.StatusUnauthorized, rr.Code)
+		assert.Equal(t, want, rr.Header().Get("Connection"), "HTTP/%d", major)
 	}
 }

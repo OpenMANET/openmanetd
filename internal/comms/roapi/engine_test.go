@@ -1,6 +1,7 @@
 package roapi_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/openmanet/openmanetd/internal/comms/roapi"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -346,6 +348,57 @@ func TestSession_Close(t *testing.T) {
 		s.Activate()
 		n.stop()
 		assert.Equal(t, reason, s.Err(), "the first reason stays")
+	})
+}
+
+func TestSession_CloseWith(t *testing.T) {
+	runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
+		reason := errors.New("the stream broke")
+
+		s := open(t, e)
+		s.CloseWith(reason)
+		assert.True(t, ended(s))
+		assert.Equal(t, reason, s.Err())
+
+		s.CloseWith(errors.New("too late"))
+		s.Close()
+		assert.Equal(t, reason, s.Err(), "the first reason stays")
+
+		open(t, e) // the slot is free
+	})
+}
+
+// TestSession_Log checks that a session makes one line when it opens and one when it ends,
+// and that each says who the device is.
+func TestSession_Log(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+
+		n := newFakeNode()
+		deps := n.deps()
+		deps.Log = zerolog.New(&log)
+		e := roapi.New(deps)
+		n.start(t, e)
+
+		// One that is never activated, for example because it asked for a talk group that
+		// does not exist, was not connected as far as the log is concerned.
+		s, err := e.Connect(roapi.Device{Name: "refused"})
+		require.NoError(t, err)
+		s.Close()
+		synctest.Wait()
+		assert.Empty(t, log.String())
+
+		s, err = e.Connect(roapi.Device{Name: "gateway", Version: "1.2.3", Address: "10.0.0.7:4000"})
+		require.NoError(t, err)
+		s.Activate()
+		synctest.Wait()
+		s.CloseWith(errors.New("the stream broke"))
+		synctest.Wait()
+
+		const who = `"device":"gateway","version":"1.2.3","address":"10.0.0.7:4000",`
+
+		assert.Equal(t, `{"level":"info",`+who+`"message":"roapi: device connected"}`+"\n"+
+			`{"level":"info",`+who+`"reason":"the stream broke","message":"roapi: device left"}`+"\n", log.String())
 	})
 }
 

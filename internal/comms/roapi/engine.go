@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/rs/zerolog"
 )
 
 const (
@@ -265,9 +267,15 @@ func (l *loop) activate() {
 	l.downlink.asked = time.Now() // before the ticker starts, so that its first tick finds a frame due
 	l.ticker.Reset(frameInterval)
 
+	l.logDevice().Msg("roapi: device connected")
+}
+
+// logDevice begins the log line for the session's device. The device chose its name and
+// version, so they are fields and never part of the message.
+func (l *loop) logDevice() *zerolog.Event {
 	d := l.session.device
-	l.engine.deps.Log.Info().Str("device", d.Name).Str("version", d.Version).Str("address", d.Address).
-		Msg("roapi: device connected")
+
+	return l.engine.deps.Log.Info().Str("device", d.Name).Str("version", d.Version).Str("address", d.Address)
 }
 
 // hear takes one message from a device.
@@ -366,8 +374,7 @@ func (l *loop) leave(reason error) {
 		l.active = false
 		l.ticker.Stop()
 		l.engine.deps.Connected(false)
-		l.engine.deps.Log.Info().Str("device", l.session.device.Name).AnErr("reason", l.session.Err()).
-			Msg("roapi: device left")
+		l.logDevice().AnErr("reason", l.session.Err()).Msg("roapi: device left")
 	}
 
 	l.session = nil
