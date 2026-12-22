@@ -27,7 +27,8 @@ type voice struct {
 	source Source
 	// quiet adds up the frames without voice since the last one with voice. A frame
 	// that was not asked for does not count, so the time that the engine stalls is not
-	// taken for quiet.
+	// taken for quiet. The price: a late tick asks for several frames at once, and then
+	// quietAfter can be over sooner by the clock.
 	quiet  time.Duration
 	talker Talker
 	// muted keeps a source from opening a talk. It is set when a talk is cut off, by

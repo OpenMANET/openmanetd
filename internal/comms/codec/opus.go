@@ -84,8 +84,9 @@ var ErrShortBuffer = errors.New("codec: short buffer")
 // both be made safely from different goroutines. The hraban binding does
 // not document thread-safety between Encode and opus_encoder_ctl, so we
 // serialize at this layer. Contention is effectively zero in production
-// (EncodeS16 runs at 50 Hz on one TX goroutine, SetPacketLossPerc runs
-// at most every few seconds from the FEC adapter loop).
+// (EncodeS16 runs at about 50 Hz, on the microphone's encode goroutine or, for
+// a ROAPI device, on the engine's, and never on both at once; SetPacketLossPerc
+// runs at most every few seconds from the FEC adapter loop).
 type opusEncoder struct {
 	enc *opus.Encoder
 	mu  sync.Mutex

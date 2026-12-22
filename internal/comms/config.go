@@ -92,16 +92,24 @@ type CommsRuntime struct { //nolint:govet // fieldalignment: mu must sit directl
 	selectMu sync.Mutex
 
 	// txMu protects txHolder, the talker that holds the transmission, and is held for
-	// every write to Broadcasting, so that the two agree. It is also held while one
-	// frame is encoded and sent. Encoder and the ports' RTP sessions take one user at a
-	// time, and both the headset's encode goroutine and the device's use them. And a
-	// change of talker then waits until the frame on its way has left, so no frame of
-	// one leaves during the talk of the other.
+	// every write to Broadcasting, so under the lock the two agree.
+	//
+	// It is also held while a frame of the radio device is encoded and sent, and while
+	// one of the headset is, if headsetGate is the encoder's Gate. ROAPI needs that
+	// gate: Encoder and the ports' RTP sessions take one user at a time, and with ROAPI
+	// both the headset's encode goroutine and the device's use them. And a change of
+	// talker then waits until the frame on its way has left, so no frame of one leaves
+	// during the talk of the other. Without ROAPI the headset's frames do not take the
+	// lock.
 	//
 	// Holding it across the UDP send is a deliberate exception to
 	// .claude/rules/concurrency.md: a UDP send waits for no receiver, and the lock is
-	// contested only when the talker changes. Audio callbacks must not take it. They
-	// read txHolder through transmitting.
+	// contested only when the talker changes. The send does wait while the socket's
+	// buffer is full, with no write deadline, and then the PTT loop can wait here too.
+	// At a PTT release the microphone is closed and the stop tone queued by then, so
+	// only the end of the talk comes late.
+	//
+	// Audio callbacks must not take it. They read txHolder through transmitting.
 	txMu     sync.Mutex
 	txHolder atomic.Uint32
 

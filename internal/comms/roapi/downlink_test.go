@@ -522,8 +522,6 @@ func TestDownlink_TimeLimit(t *testing.T) {
 	})
 }
 
-// TestDownlink_HeadsetTimeLimit: a press that someone forgot to end shuts the mesh out
-// for 60 s at most, and does not come back over the next talk either.
 // TestDownlink_ReplacementHasItsOwnTimeLimit: the headset does not take over the time
 // that the group before it had used up.
 func TestDownlink_ReplacementHasItsOwnTimeLimit(t *testing.T) {
@@ -564,6 +562,8 @@ func TestDownlink_TwoMutes(t *testing.T) {
 	})
 }
 
+// TestDownlink_HeadsetTimeLimit: a press that someone forgot to end shuts the mesh out
+// for 60 s at most, and does not come back over the next talk either.
 func TestDownlink_HeadsetTimeLimit(t *testing.T) {
 	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
 		d := dial(t, e).between()

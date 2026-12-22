@@ -783,9 +783,9 @@ func TestAudioThreads_NeverWaitForAFrame(t *testing.T) {
 	assert.Equal(t, []int64{micSample}, sentMarks(t, port))
 }
 
-// A release waits for a frame once, at its very end. The microphone is closed and the
-// stop tone queued before that.
-func TestHeadsetRelease_WaitsForOneFrameAtMost(t *testing.T) {
+// A release closes the microphone and queues the stop tone before it waits for the frame
+// that is on its way.
+func TestHeadsetRelease_ClosesTheMicrophoneBeforeItWaits(t *testing.T) {
 	stream := &mockStream{}
 	rt := newTestRuntime(stream)
 	cfg := quickComms()

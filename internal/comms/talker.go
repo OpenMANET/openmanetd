@@ -61,7 +61,8 @@ func (rt *CommsRuntime) openTo(t talker) bool {
 }
 
 // transmitting returns who holds the transmission. It never waits, so an audio
-// callback may call it.
+// callback may call it. Claiming and releasing change the holder just before
+// Broadcasting, so without txMu the two can disagree for a moment.
 func (rt *CommsRuntime) transmitting() talker {
 	return talker(rt.txHolder.Load())
 }
