@@ -3,6 +3,7 @@ package roapi_test
 import (
 	"context"
 	"encoding/json"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -481,8 +482,9 @@ func TestKind_ZeroIsNoMessage(t *testing.T) {
 }
 
 // TestSession_EndedFromAllSides is for the race detector: Close, the end of the
-// engine, two Deliver callers and Next all meet at the end of a session. A caller
-// that does not return fails the test, because nothing else would wake it.
+// engine, two Deliver callers and Next all meet at the end of a session, often in
+// the middle of a talk, while someone asks for the status. A caller that does not
+// return fails the test, because nothing else would wake it.
 func TestSession_EndedFromAllSides(t *testing.T) {
 	const rounds, sessions = 200, 4
 
@@ -502,6 +504,7 @@ func TestSession_EndedFromAllSides(t *testing.T) {
 				}
 
 				wg.Go(func() { readUntilTheEnd(s) })
+				wg.Go(func() { askUntilTheEnd(s, e) })
 				wg.Go(s.Close)
 
 				if i == sessions-1 {
@@ -521,6 +524,7 @@ func TestSession_EndedFromAllSides(t *testing.T) {
 			}
 
 			assert.False(t, calls[len(calls)-1])
+			assert.Equal(t, each(n.talkTotals().claimed), n.talkTotals())
 		})
 	}
 }
@@ -548,6 +552,15 @@ func readUntilTheEnd(s *roapi.Session) {
 		}
 
 		m.Release()
+	}
+}
+
+func askUntilTheEnd(s *roapi.Session, e *roapi.Engine) {
+	for s.Err() == nil {
+		_ = e.Status()
+		_ = snapshot(e)
+
+		runtime.Gosched() // nothing here ever waits, which would starve the others on a single CPU
 	}
 }
 

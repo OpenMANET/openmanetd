@@ -24,9 +24,9 @@ const (
 // work; every other method may be called from any goroutine at any time, also
 // before Run started and after it returned.
 //
-// What the goroutines share is small: the current session, the closed flag and
-// each session's end, all under mu, plus the two channels and the counters. mu is
-// never held during a call into Deps or a channel operation. Everything else
+// What the goroutines share is small: the current session, the closed flag, and each
+// session's end and talker, all under mu, plus the two channels and the counters.
+// mu is never held during a call into Deps or a channel operation. Everything else
 // belongs to Run and lives in loop.
 type Engine struct {
 	inbound  chan delivery
@@ -35,7 +35,7 @@ type Engine struct {
 	deps     Deps
 	counters counters
 
-	mu      sync.Mutex // protects current and stopped, and err and activated of every Session
+	mu      sync.Mutex // protects current and stopped, and err, talker and activated of every Session
 	stopped bool       // Run is over or about to be; no new session
 }
 
@@ -71,6 +71,7 @@ func (e *Engine) Run(ctx context.Context) {
 			l.hear(d)
 		case <-l.ticker.C:
 			l.follow()
+			l.hearWaiting(l.session) // tick judges how long no audio came
 			l.tick()
 		case <-l.silence.C:
 			l.fallSilent()
@@ -95,14 +96,17 @@ func (e *Engine) Connect(d Device) (*Session, error) {
 	return s, nil
 }
 
-// Status reports who is connected.
+// Status reports who is connected and who talks.
 func (e *Engine) Status() Status {
-	s, _ := e.serving()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	s := e.current
 	if s == nil {
 		return Status{}
 	}
 
-	return Status{Device: s.device, ConnectedFor: time.Since(s.since), Connected: true}
+	return Status{Device: s.device, ConnectedFor: time.Since(s.since), Talker: s.talker, Connected: true}
 }
 
 // MaxTalk is the longest one talk may last, in either direction.
@@ -152,6 +156,13 @@ func (e *Engine) markActivated(s *Session) {
 	s.activated = true
 }
 
+func (e *Engine) setTalker(s *Session, t Talker) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	s.talker = t
+}
+
 // serving returns the current session, nil without one, and whether it is activated.
 func (e *Engine) serving() (s *Session, activated bool) {
 	e.mu.Lock()
@@ -184,6 +195,7 @@ type loop struct {
 	session *Session     // the session being served; may have ended or been replaced already
 	ticker  *time.Ticker // runs only while active, so an idle node does not wake 50 times a second
 	silence *time.Timer  // runs while there is a session; restarts with every message from it
+	uplink  uplink       // the device's talk
 	active  bool         // the session is activated, and Connected(true) was called for it
 }
 
@@ -254,8 +266,16 @@ func (l *loop) hear(d delivery) {
 	// Any message shows that the device is alive, whatever it says.
 	l.silence.Reset(silentAfter)
 
-	// The talk rules for KindTalkStart, KindAudio and KindTalkEnd belong here, and
-	// only while l.active. Until they exist, those messages do nothing more.
+	switch d.message.Kind {
+	case KindTalkStart:
+		l.startDeviceTalk(d.message.TalkID)
+	case KindAudio:
+		l.carryDeviceAudio(d.message)
+	case KindTalkEnd:
+		l.endDeviceTalk(d.message.TalkID)
+	default:
+		// A heartbeat, or a kind that means nothing coming from a device.
+	}
 }
 
 // hearWaiting takes the messages that wait already and reports whether any of them
@@ -293,8 +313,10 @@ func (l *loop) tick() {
 		return // the session ended between the tick and follow
 	}
 
-	// The talk rules for the time limits and for voice to the device belong here,
-	// before the heartbeat: what they send makes it unnecessary.
+	l.limitDeviceTalk()
+
+	// The talk rules for voice to the device belong here, before the heartbeat: what
+	// they send makes it unnecessary.
 
 	if l.session.out.quietFor() >= heartbeatAfter {
 		l.send(NodeMessage{Kind: KindHeartbeat})
@@ -312,8 +334,9 @@ func (l *loop) send(m NodeMessage) {
 // leave finishes the session that the loop serves. The reason only counts if the
 // session is still open.
 func (l *loop) leave(reason error) {
-	// The talk rules end their talks here, before end: a TalkEnd reaches the device
-	// only if it is queued before the session ends.
+	// Talks end before the session does. For a talk from the node the order matters:
+	// its TalkEnd reaches the device only if it is queued before the session ends.
+	l.closeDeviceTalk()
 	l.session.end(reason)
 	l.silence.Stop()
 
@@ -326,6 +349,7 @@ func (l *loop) leave(reason error) {
 	}
 
 	l.session = nil
+	l.uplink = uplink{} // the next device starts with a clean slate
 }
 
 // stop is the end of Run.

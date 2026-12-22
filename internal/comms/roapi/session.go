@@ -30,7 +30,8 @@ type Session struct {
 	since     time.Time     // when the device connected
 	err       error         // why the session ended, nil while it is open; protected by engine.mu
 	device    Device
-	activated bool // protected by engine.mu
+	talker    Talker // who is being carried; protected by engine.mu
+	activated bool   // protected by engine.mu
 }
 
 // Activate says that Ready was sent: from now on the device counts as connected

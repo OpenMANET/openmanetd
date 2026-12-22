@@ -84,7 +84,8 @@ type Source interface {
 	Discard()                   // drop everything queued
 }
 
-// Speaker plays the device's voice at the node. Neither method may block.
+// Speaker plays the device's voice at the node. Neither method may block, and Put may
+// not keep pcm, which the engine uses again for the next frame.
 type Speaker interface {
 	Put(pcm []int16) (dropped bool)
 	Finish() // the talk ended; what is queued still plays
@@ -101,7 +102,7 @@ type Deps struct {
 	CanSend   func() bool             // at least one talk group has sending turned on
 	Claim     func() bool             // take the transmission for the device
 	Release   func()                  // give it back; no-op when not held
-	Send      func(pcm []int16) error // encode and multicast one frame
+	Send      func(pcm []int16) error // encode and multicast one frame; must not keep pcm
 	Connected func(bool)              // a device became active, or left
 	Mesh      []Source                // one per receive-capable talk group
 	MaxTalk   time.Duration           // the longest one talk may last, in either direction

@@ -3,6 +3,7 @@ package roapi_test
 import (
 	"bytes"
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -47,16 +48,26 @@ type fakeNode struct {
 	sendErr      error
 	connects     []bool        // every Connected call
 	misuse       []string      // broken rules; any entry fails the test
+	lastSent     []int16       // the newest frame that went to the mesh
+	lastSpoken   []int16       // the newest frame that went to the speaker
 	connectDelay time.Duration // how long each Connected call takes
+	sendDelay    time.Duration // how long the next Send call takes
 	sent         int           // frames that went to the mesh
 	spoken       int           // frames that went to the speaker
-	finished     int           // Finish calls on the speaker
+	claimCalls   int           // Claim calls, successful or not
+	talks        talkTotals
 	busy         bool
 	canSend      bool
 	headsetHolds bool
 	deviceHolds  bool
 	speakerFull  bool
 }
+
+// talkTotals counts what every carried device talk must do exactly once.
+type talkTotals struct{ claimed, released, finished int }
+
+// each returns the totals after n talks that are over.
+func each(n int) talkTotals { return talkTotals{claimed: n, released: n, finished: n} }
 
 func newFakeNode() *fakeNode {
 	n := &fakeNode{canSend: true}
@@ -107,6 +118,7 @@ func (n *fakeNode) start(t *testing.T, e *roapi.Engine) {
 		defer n.mu.Unlock()
 
 		assert.Empty(t, n.misuse)
+		assert.Equal(t, n.talks.claimed, n.talks.released, "every claim is given back exactly once")
 	})
 }
 
@@ -129,11 +141,14 @@ func (n *fakeNode) claim() bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
+	n.claimCalls++
+
 	if n.headsetHolds || n.deviceHolds {
 		return false
 	}
 
 	n.deviceHolds = true
+	n.talks.claimed++
 
 	return true
 }
@@ -143,19 +158,36 @@ func (n *fakeNode) release() {
 	defer n.mu.Unlock()
 
 	n.deviceHolds = false
+	n.talks.released++
 }
 
-func (n *fakeNode) send(_ []int16) error {
+func (n *fakeNode) send(pcm []int16) error {
+	delay, err := n.noteSend(pcm)
+	time.Sleep(delay)
+
+	return err
+}
+
+// noteSend records a Send call and returns how long it should take, and its result.
+func (n *fakeNode) noteSend(pcm []int16) (time.Duration, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
+	delay := n.sendDelay
+	n.sendDelay = 0
+
 	if n.sendErr != nil {
-		return n.sendErr
+		return delay, n.sendErr
+	}
+
+	if !n.deviceHolds {
+		n.misuse = append(n.misuse, "Send without the transmission")
 	}
 
 	n.sent++
+	n.lastSent = slices.Clone(pcm)
 
-	return nil
+	return delay, nil
 }
 
 func (n *fakeNode) setConnected(on bool) {
@@ -192,6 +224,57 @@ func (n *fakeNode) slowConnected(d time.Duration) {
 	n.connectDelay = d
 }
 
+// stallSend makes the next Send call take d.
+func (n *fakeNode) stallSend(d time.Duration) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.sendDelay = d
+}
+
+// failSend makes every Send fail with err, until it is called with nil.
+func (n *fakeNode) failSend(err error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.sendErr = err
+}
+
+func (n *fakeNode) setBusy(busy bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.busy = busy
+}
+
+func (n *fakeNode) setCanSend(can bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.canSend = can
+}
+
+func (n *fakeNode) setHeadsetTransmits(on bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.headsetHolds = on
+}
+
+func (n *fakeNode) headsetTransmits() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.headsetHolds
+}
+
+func (n *fakeNode) fillSpeaker() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	n.speakerFull = true
+}
+
 func (n *fakeNode) deviceTransmits() bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -211,6 +294,28 @@ func (n *fakeNode) speakerFrames() int {
 	defer n.mu.Unlock()
 
 	return n.spoken
+}
+
+// lastFrames returns the newest frame that went to the mesh and to the speaker.
+func (n *fakeNode) lastFrames() (sent, spoken []int16) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.lastSent, n.lastSpoken
+}
+
+func (n *fakeNode) claimAttempts() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.claimCalls
+}
+
+func (n *fakeNode) talkTotals() talkTotals {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	return n.talks
 }
 
 // fakeSource plays a script: each Next consumes one entry; an empty script gives
@@ -285,11 +390,12 @@ func (s *fakeSource) discards() int {
 
 type fakeSpeaker struct{ node *fakeNode }
 
-func (s fakeSpeaker) Put(_ []int16) bool {
+func (s fakeSpeaker) Put(pcm []int16) bool {
 	s.node.mu.Lock()
 	defer s.node.mu.Unlock()
 
 	s.node.spoken++
+	s.node.lastSpoken = slices.Clone(pcm)
 
 	return s.node.speakerFull
 }
@@ -298,7 +404,7 @@ func (s fakeSpeaker) Finish() {
 	s.node.mu.Lock()
 	defer s.node.mu.Unlock()
 
-	s.node.finished++
+	s.node.talks.finished++
 }
 
 // fakeDevice is a connected device. Its methods are for the test goroutine.
@@ -387,6 +493,11 @@ func (d *fakeDevice) take() []roapi.NodeMessage {
 	d.log = nil
 
 	return log
+}
+
+// answers is take without the heartbeats, which depend only on time.
+func (d *fakeDevice) answers() []roapi.NodeMessage {
+	return slices.DeleteFunc(d.take(), func(m roapi.NodeMessage) bool { return m.Kind == roapi.KindHeartbeat })
 }
 
 func (d *fakeDevice) deliver(m roapi.DeviceMessage) {

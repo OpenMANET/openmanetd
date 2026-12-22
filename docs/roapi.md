@@ -191,7 +191,7 @@ you and drops the oldest, so `sequence` may skip. `talk_start`, `talk_end` and
 | Situation | Result |
 |---|---|
 | Comms is off, ROAPI is off, or ROAPI is not available with the control source | `FailedPrecondition`, saying which |
-| Another device is connected | `ResourceExhausted`, "in use by <name>" |
+| Another device is connected | `ResourceExhausted`, `"in use by <name>"` |
 | First message is not `hello`, or `hello` is invalid | `InvalidArgument` |
 | No `hello` within 5 s | `DeadlineExceeded` |
 | Wrong or missing token | HTTP 401 |
@@ -223,12 +223,15 @@ A radio left keyed blocks its channel for everyone. These rules prevent that.
 - **`TALK_REASON_NOT_PERMITTED`** means the node cannot send at all. The operator
   has to turn sending on for a talk group.
 - **After `talk_stopped`**, the node no longer uses the audio of that talk.
+- **After `TALK_REASON_AUDIO_STOPPED`**, you may send `talk_start` again at once,
+  with a new `talk_id`, if your radio still hears someone. The stopped talk needs
+  no `talk_end`.
 - **After a time limit, send `talk_end` only when your radio has gone quiet.** Do
   not send it just because the node stopped your talk. Until the node gets
   `talk_end`, or you open a new session, it refuses every new talk from you with
-  `TALK_REASON_TIME_LIMIT`. This keeps a stuck squelch from holding the mesh. A
-  repeater that keeps its signal up across several speakers is cut off until it
-  drops.
+  `TALK_REASON_TIME_LIMIT`. Any `talk_end` lifts the block, whatever its
+  `talk_id`. The block keeps a stuck squelch from holding the mesh. A repeater that
+  keeps its signal up across several speakers is cut off until it drops.
 
 ### Keeping the session alive
 
@@ -238,8 +241,8 @@ A radio left keyed blocks its channel for everyone. These rules prevent that.
 
 ## Who may talk
 
-- First come, first served. Only one of the headset, the device and the mesh
-  talks at a time.
+- First come, first served. Your radio carries one talker at a time: you, or one
+  voice from the node.
 - Your `talk_start` is refused as busy while the mesh is talking on a talk group
   that has sending on, while the headset is transmitting, or while the node is
   sending you someone's voice.
