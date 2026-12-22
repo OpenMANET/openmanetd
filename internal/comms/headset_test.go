@@ -845,6 +845,135 @@ func TestHeadset_PressWhileOpening(t *testing.T) {
 	}
 }
 
+// fakeOpenVLM is the button of an OpenVLM as its driver sees it. It stays the same device
+// however often it is opened.
+type fakeOpenVLM struct {
+	mu      sync.Mutex // protects report
+	report  []byte     // the current state
+	reports chan []byte
+}
+
+func newFakeOpenVLM() *fakeOpenVLM {
+	return &fakeOpenVLM{report: make([]byte, control.OpenVLMReportSize), reports: make(chan []byte)}
+}
+
+// newSource stands in for buildEventSource.
+func (d *fakeOpenVLM) newSource(log zerolog.Logger) (control.EventSource, error) {
+	return control.NewOpenVLMSourceWithOpener(func(uint16, uint16, string) (control.HIDDevice, error) {
+		return &fakeOpenVLMHandle{dev: d, closed: make(chan struct{})}, nil
+	}, log), nil
+}
+
+// change sets the state of the buttons. The device reports it when somebody reads.
+func (d *fakeOpenVLM) change(volumeUp, ptt bool) {
+	report := make([]byte, control.OpenVLMReportSize)
+
+	if volumeUp {
+		report[1] = control.OpenVLMVolUpMask
+	}
+
+	if ptt {
+		report[2] = control.OpenVLMGPIO3Mask
+	}
+
+	d.mu.Lock()
+	d.report = report
+	d.mu.Unlock()
+
+	synctest.Wait()
+
+	select {
+	case d.reports <- report:
+	default:
+	}
+
+	synctest.Wait()
+}
+
+type fakeOpenVLMHandle struct {
+	dev    *fakeOpenVLM
+	closed chan struct{}
+}
+
+func (h *fakeOpenVLMHandle) InputReport(b []byte) (int, error) {
+	h.dev.mu.Lock()
+	defer h.dev.mu.Unlock()
+
+	return copy(b, h.dev.report), nil
+}
+
+func (h *fakeOpenVLMHandle) Read(b []byte) (int, error) {
+	select {
+	case report := <-h.dev.reports:
+		return copy(b, report), nil
+	case <-h.closed:
+		return 0, errors.New("closed")
+	}
+}
+
+func (h *fakeOpenVLMHandle) Close() error {
+	close(h.closed)
+
+	return nil
+}
+
+// A button that is held while the headset opens sends nothing, but every later report says
+// that it is down.
+func TestHeadset_ButtonHeldAcrossTheOpen(t *testing.T) {
+	tests := map[string]func(h *fakeHeadset, dev *fakeOpenVLM){
+		"at the start": func(h *fakeHeadset, dev *fakeOpenVLM) {
+			dev.change(false, true)
+			h.run()
+		},
+		"after a lost card": func(h *fakeHeadset, dev *fakeOpenVLM) {
+			h.run()
+			h.requirePresent()
+			h.lastMic().die()
+			time.Sleep(2 * time.Second)
+			h.assertGone()
+			dev.change(false, true)
+			time.Sleep(defaultAudioRecoveryInterval)
+		},
+		"since before the card was lost": func(h *fakeHeadset, dev *fakeOpenVLM) {
+			h.run()
+			dev.change(false, true)
+			require.Equal(h.t, talkerHeadset, h.rt.transmitting())
+			h.lastMic().die()
+			time.Sleep(2*time.Second + defaultAudioRecoveryInterval)
+		},
+	}
+	for name, openHeld := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dev := newFakeOpenVLM()
+				volume := &recordingAuxHandler{}
+
+				h := newFakeHeadset(t)
+				h.cfg.eventSourceFn = dev.newSource
+				h.cfg.AuxHandler = volume
+
+				openHeld(h, dev)
+				h.requirePresent()
+				h.tones()
+				time.Sleep(time.Minute)
+
+				dev.change(true, true)
+				assert.Equal(t, []control.AuxEvent{control.VolumeUpPressed}, volume.snapshot())
+				assert.Equal(t, talkerNobody, h.rt.transmitting(), "after a volume press")
+
+				dev.change(false, true)
+				dev.change(false, false)
+				assert.Equal(t, talkerNobody, h.rt.transmitting(), "after the release")
+				assert.Empty(t, h.tones())
+
+				dev.change(false, true)
+				assert.Equal(t, talkerHeadset, h.rt.transmitting(), "after a new press")
+				assert.Equal(t, []int16{-1}, h.tones())
+			})
+		})
+	}
+}
+
 func TestHeadset_ButtonLostWhileOpening(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var logs headsetLog

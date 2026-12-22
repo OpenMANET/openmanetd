@@ -55,6 +55,11 @@ type HIDDevice interface {
 	Close() error
 }
 
+// inputReporter is a HIDDevice that can tell its current state at any time.
+type inputReporter interface {
+	InputReport(b []byte) (int, error)
+}
+
 // HIDOpener opens a HID device identified by its Vendor/Product ID pair.
 // When serial is non-empty, the opener selects only the device whose USB
 // serial number matches; an empty serial means "any matching device".
@@ -77,6 +82,7 @@ var errHIDClosed = errors.New("HID device is closed")
 // hidHandle is the part of *hid.Device that hidDeviceWrapper uses.
 type hidHandle interface {
 	ReadWithTimeout(p []byte, timeout time.Duration) (int, error)
+	GetInputReport(p []byte) (int, error)
 	Close() error
 }
 
@@ -88,12 +94,14 @@ type hidHandle interface {
 type hidDeviceWrapper struct {
 	inner hidHandle
 	exit  func() error
-	// inUse holds a value while Read or Close uses inner. It is not a mutex because a read
+	// inUse holds a value while a method uses inner. It is not a mutex because a read
 	// can hold it for as long as the button is not touched.
 	inUse   chan struct{}
-	closing atomic.Bool // tells Read to leave
+	closing atomic.Bool // tells the other methods to leave
 	closed  bool        // only used while holding inUse
 }
+
+var _ inputReporter = (*hidDeviceWrapper)(nil)
 
 func newHIDDevice(inner hidHandle, exit func() error) *hidDeviceWrapper {
 	return &hidDeviceWrapper{inner: inner, exit: exit, inUse: make(chan struct{}, 1)}
@@ -119,8 +127,28 @@ func (w *hidDeviceWrapper) Read(b []byte) (int, error) {
 	return 0, errHIDClosed
 }
 
-// Close ends a waiting Read and closes the device once Read has returned. Only the first
-// call does something.
+// InputReport asks the device for its current report instead of waiting for the next one. It
+// puts the report into b, always behind the report ID. The kernel waits up to 5 s for the
+// answer, and so does Close.
+func (w *hidDeviceWrapper) InputReport(b []byte) (int, error) {
+	w.inUse <- struct{}{}
+
+	defer func() { <-w.inUse }()
+
+	if w.closing.Load() {
+		return 0, errHIDClosed
+	}
+
+	n, err := w.inner.GetInputReport(b)
+	if err != nil {
+		return 0, fmt.Errorf("hid input report: %w", err)
+	}
+
+	return n, nil
+}
+
+// Close ends a waiting Read and closes the device once nothing uses it any more. Only the
+// first call does something.
 func (w *hidDeviceWrapper) Close() error {
 	w.closing.Store(true)
 
@@ -192,7 +220,7 @@ type OpenVLMSource struct {
 	log    zerolog.Logger
 	opener HIDOpener
 	auxCh  chan AuxEvent
-	opened chan struct{} // closed once the device is open
+	opened chan struct{} // closed once the device is open and its state is known
 }
 
 var _ OpenReporter = (*OpenVLMSource)(nil)
@@ -239,6 +267,38 @@ func (s *OpenVLMSource) emitAux(ev AuxEvent) {
 	default:
 		s.log.Debug().Msg("OpenVLM: aux event dropped (no consumer / buffer full)")
 	}
+}
+
+// openvlmButtons decodes the first two data bytes of a report. A set bit means pressed.
+func openvlmButtons(ir0, ir1 byte) (gpio3, volUp, volDn bool) {
+	return ir1&OpenVLMGPIO3Mask != 0, ir0&OpenVLMVolUpMask != 0, ir0&OpenVLMVolDnMask != 0
+}
+
+// heldAtOpen returns which buttons of dev are down now. A report tells the state of all
+// buttons, so a button that was down before would otherwise look like a new press as soon as
+// any other button changes.
+//
+// No change after this is lost: dev is open already, so the kernel keeps every report for the
+// first Read.
+func (s *OpenVLMSource) heldAtOpen(dev HIDDevice) (gpio3, volUp, volDn bool) {
+	report := make([]byte, OpenVLMReportSize)
+	n, err := 0, errors.ErrUnsupported
+
+	if dev, ok := dev.(inputReporter); ok {
+		n, err = dev.InputReport(report)
+	}
+
+	if err == nil && n < OpenVLMPayloadOffset+2 {
+		err = fmt.Errorf("report of %d bytes is too short", n)
+	}
+
+	if err != nil {
+		s.log.Debug().Err(err).Msg("OpenVLM: state of the buttons not known; taking them as released")
+
+		return false, false, false
+	}
+
+	return openvlmButtons(report[OpenVLMPayloadOffset], report[OpenVLMPayloadOffset+1])
 }
 
 // Events implements EventSource.
@@ -305,12 +365,12 @@ func (s *OpenVLMSource) Events(ctx context.Context) <-chan PTTEvent { //nolint:g
 
 		s.log.Info().Msgf("OpenVLM: opened HID device VID=0x%04X PID=0x%04X",
 			OpenVLMVendorID, OpenVLMProductID)
+
+		prevGPIO3, prevVolUp, prevVolDn := s.heldAtOpen(dev)
+
 		close(s.opened)
 
 		buf := make([]byte, OpenVLMReportSize)
-		prevGPIO3 := false
-		prevVolUp := false
-		prevVolDn := false
 
 		for {
 			n, readErr := dev.Read(buf)
@@ -338,9 +398,7 @@ func (s *OpenVLMSource) Events(ctx context.Context) <-chan PTTEvent { //nolint:g
 
 			ir0 := buf[payloadStart+0]
 			ir1 := buf[payloadStart+1]
-			gpio3 := (ir1 & OpenVLMGPIO3Mask) != 0
-			volUp := (ir0 & OpenVLMVolUpMask) != 0
-			volDn := (ir0 & OpenVLMVolDnMask) != 0
+			gpio3, volUp, volDn := openvlmButtons(ir0, ir1)
 
 			s.log.Trace().Msgf("OpenVLM: IR0=0x%02X IR1=0x%02X GPIO3=%v VOL+=%v VOL-=%v",
 				ir0, ir1, gpio3, volUp, volDn)

@@ -25,6 +25,8 @@ type fakeHIDHandle struct {
 	reading  bool
 	closed   bool
 	closeErr error
+	state    hidAnswer // to GetInputReport
+	asked    [][]byte  // what GetInputReport was called with
 }
 
 // hidAnswer is what a read returns when it has waited for that long. The wait can span
@@ -50,6 +52,26 @@ func (f *fakeHIDHandle) ReadWithTimeout(p []byte, timeout time.Duration) (int, e
 	}
 
 	return copy(p, answer.report), answer.err
+}
+
+func (f *fakeHIDHandle) GetInputReport(p []byte) (int, error) {
+	f.mu.Lock()
+	f.asked = append(f.asked, bytes.Clone(p))
+	f.reading = true
+	f.mu.Unlock()
+
+	time.Sleep(f.state.after)
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.reading = false
+
+	if f.closed {
+		f.calls = append(f.calls, "the handle was freed under a request")
+	}
+
+	return copy(p, f.state.report), f.state.err
 }
 
 // enter returns the answer of this read and how long it takes.
@@ -205,6 +227,74 @@ func TestHIDDevice_Read(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestHIDDevice_InputReport(t *testing.T) {
+	report := []byte{0, 1, 4, 0, 0}
+
+	// ask requests the state of dev in the background.
+	ask := func(dev *hidDeviceWrapper) <-chan hidRead {
+		done := make(chan hidRead, 1)
+
+		go func() {
+			start := time.Now()
+			buf := make([]byte, OpenVLMReportSize)
+
+			n, err := dev.InputReport(buf)
+			done <- hidRead{report: buf[:n], err: err, took: time.Since(start)}
+		}()
+
+		return done
+	}
+
+	t.Run("answer", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			handle := &fakeHIDHandle{state: hidAnswer{after: time.Second, report: report}}
+
+			assert.Equal(t, hidRead{report: report, took: time.Second}, <-ask(newHIDDevice(handle, handle.exit)))
+			assert.Equal(t, [][]byte{make([]byte, OpenVLMReportSize)}, handle.asked, "report ID 0")
+		})
+	})
+
+	t.Run("device error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			stalled := errors.New("ioctl (GINPUT): Broken pipe")
+			handle := &fakeHIDHandle{state: hidAnswer{report: report, err: stalled}}
+
+			got := <-ask(newHIDDevice(handle, handle.exit))
+			require.ErrorIs(t, got.err, stalled)
+			assert.EqualError(t, got.err, "hid input report: "+stalled.Error())
+			assert.Empty(t, got.report)
+		})
+	})
+
+	t.Run("closed meanwhile", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			handle := &fakeHIDHandle{state: hidAnswer{after: 5 * time.Second, report: report}}
+			dev := newHIDDevice(handle, handle.exit)
+			answer := ask(dev)
+
+			time.Sleep(time.Second)
+
+			start := time.Now()
+
+			require.NoError(t, dev.Close())
+			assert.Equal(t, 4*time.Second, time.Since(start))
+			assert.Equal(t, ends, handle.takeCalls())
+			require.NoError(t, (<-answer).err)
+		})
+	})
+
+	t.Run("closed before", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			handle := &fakeHIDHandle{state: hidAnswer{report: report}}
+			dev := newHIDDevice(handle, handle.exit)
+
+			require.NoError(t, dev.Close())
+			require.Error(t, (<-ask(dev)).err)
+			assert.Empty(t, handle.asked)
+		})
+	})
 }
 
 func TestHIDDevice_Close(t *testing.T) {
