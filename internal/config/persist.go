@@ -75,7 +75,10 @@ func setBLOSEnable(doc *yaml.Node, enable bool) error {
 	}
 
 	// Find or create the "blos" mapping
-	blosMapping := findOrCreateMapping(root, "blos")
+	blosMapping, err := findOrCreateMapping(root, "blos")
+	if err != nil {
+		return err
+	}
 
 	// Find or create the "enable" key within the blos mapping
 	setScalarValue(blosMapping, "enable", fmt.Sprintf("%t", enable))
@@ -83,14 +86,30 @@ func setBLOSEnable(doc *yaml.Node, enable bool) error {
 	return nil
 }
 
-// findOrCreateMapping finds a key in a mapping node and returns its value node.
-// If the key doesn't exist, it creates a new mapping entry. The value node
-// is expected to be (or created as) a mapping node.
-func findOrCreateMapping(mapping *yaml.Node, key string) *yaml.Node {
+// findOrCreateMapping finds a key in a mapping node and returns its value node,
+// which is always a mapping. A missing key is created. A key with no value
+// becomes an empty mapping in place, keeping its comments: children appended to
+// a null node are dropped on marshal. A key that holds a value or a list is an
+// error, because that is somebody's data.
+func findOrCreateMapping(mapping *yaml.Node, key string) (*yaml.Node, error) {
 	for i := 0; i < len(mapping.Content)-1; i += 2 {
-		if mapping.Content[i].Value == key {
-			return mapping.Content[i+1]
+		if mapping.Content[i].Value != key {
+			continue
 		}
+
+		value := mapping.Content[i+1]
+		if value.Kind == yaml.ScalarNode && value.ShortTag() == "!!null" {
+			value.Kind = yaml.MappingNode
+			value.Tag = "!!map"
+			value.Value = ""
+			value.Style = 0
+		}
+
+		if value.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("config key %q is not a mapping", key)
+		}
+
+		return value, nil
 	}
 
 	// Key not found; create it
@@ -105,7 +124,7 @@ func findOrCreateMapping(mapping *yaml.Node, key string) *yaml.Node {
 	}
 	mapping.Content = append(mapping.Content, keyNode, valueNode)
 
-	return valueNode
+	return valueNode, nil
 }
 
 // setScalarValue finds a key in a mapping node and sets its scalar value.
@@ -205,12 +224,21 @@ func setCommsConfig(doc *yaml.Node, enable bool, controlSource string, roapi *bo
 		return fmt.Errorf("unexpected YAML structure: expected mapping node at root")
 	}
 
-	commsMapping := findOrCreateMapping(root, "comms")
+	commsMapping, err := findOrCreateMapping(root, "comms")
+	if err != nil {
+		return err
+	}
+
 	setScalarValue(commsMapping, "enable", fmt.Sprintf("%t", enable))
 	setScalarWithTag(commsMapping, "controlSource", controlSource, "!!str")
 
 	if roapi != nil {
-		setScalarValue(findOrCreateMapping(commsMapping, "roapi"), "enable", strconv.FormatBool(*roapi))
+		roapiMapping, err := findOrCreateMapping(commsMapping, "roapi")
+		if err != nil {
+			return err
+		}
+
+		setScalarValue(roapiMapping, "enable", strconv.FormatBool(*roapi))
 	}
 
 	return nil
@@ -274,7 +302,16 @@ func setCommsRoapiTalkgroup(doc *yaml.Node, talkgroup int) error {
 		return errors.New("unexpected YAML structure: expected mapping node at root")
 	}
 
-	roapiMapping := findOrCreateMapping(findOrCreateMapping(root, "comms"), "roapi")
+	commsMapping, err := findOrCreateMapping(root, "comms")
+	if err != nil {
+		return err
+	}
+
+	roapiMapping, err := findOrCreateMapping(commsMapping, "roapi")
+	if err != nil {
+		return err
+	}
+
 	setScalarWithTag(roapiMapping, "talkgroup", strconv.Itoa(talkgroup), "!!int")
 
 	return nil
@@ -350,8 +387,15 @@ func setCommsAudio(doc *yaml.Node, speakerVolume, micVolume *int, agc *bool) err
 		return fmt.Errorf("unexpected YAML structure: expected mapping node at root")
 	}
 
-	commsMapping := findOrCreateMapping(root, "comms")
-	audioMapping := findOrCreateMapping(commsMapping, "audio")
+	commsMapping, err := findOrCreateMapping(root, "comms")
+	if err != nil {
+		return err
+	}
+
+	audioMapping, err := findOrCreateMapping(commsMapping, "audio")
+	if err != nil {
+		return err
+	}
 
 	if speakerVolume != nil {
 		setScalarWithTag(audioMapping, "speakerVolume", strconv.Itoa(*speakerVolume), "!!int")
@@ -446,8 +490,15 @@ func setCommsLinkAlerts(doc *yaml.Node, noPeersBlock, restoredTone *bool, restor
 		return errors.New("unexpected YAML structure: expected mapping node at root")
 	}
 
-	commsMapping := findOrCreateMapping(root, "comms")
-	alertsMapping := findOrCreateMapping(commsMapping, "linkAlerts")
+	commsMapping, err := findOrCreateMapping(root, "comms")
+	if err != nil {
+		return err
+	}
+
+	alertsMapping, err := findOrCreateMapping(commsMapping, "linkAlerts")
+	if err != nil {
+		return err
+	}
 
 	if noPeersBlock != nil {
 		setScalarWithTag(alertsMapping, "noPeersBlock", fmt.Sprintf("%t", *noPeersBlock), "!!bool")
@@ -576,10 +627,18 @@ func setSetupAndAuth(doc *yaml.Node, setupComplete, authEnable bool) error {
 		return fmt.Errorf("unexpected YAML structure: expected mapping node at root")
 	}
 
-	setupMapping := findOrCreateMapping(root, "setup")
+	setupMapping, err := findOrCreateMapping(root, "setup")
+	if err != nil {
+		return err
+	}
+
 	setScalarValue(setupMapping, "complete", strconv.FormatBool(setupComplete))
 
-	authMapping := findOrCreateMapping(root, "auth")
+	authMapping, err := findOrCreateMapping(root, "auth")
+	if err != nil {
+		return err
+	}
+
 	setScalarValue(authMapping, "enable", strconv.FormatBool(authEnable))
 
 	return nil
@@ -597,11 +656,19 @@ func setGNSSConfig(doc *yaml.Node, enable, sendAsNMEA, sendAsCoT bool, cotUID, s
 		return fmt.Errorf("unexpected YAML structure: expected mapping node at root")
 	}
 
-	gnssMapping := findOrCreateMapping(root, "gnss")
+	gnssMapping, err := findOrCreateMapping(root, "gnss")
+	if err != nil {
+		return err
+	}
+
 	setScalarValue(gnssMapping, "enable", strconv.FormatBool(enable))
 	setScalarWithTag(gnssMapping, "source", source, "!!str")
 
-	sendMapping := findOrCreateMapping(gnssMapping, "sendAsExternalGNSSSource")
+	sendMapping, err := findOrCreateMapping(gnssMapping, "sendAsExternalGNSSSource")
+	if err != nil {
+		return err
+	}
+
 	setScalarValue(sendMapping, "sendAsNMEA", strconv.FormatBool(sendAsNMEA))
 	setScalarValue(sendMapping, "sendAsCoT", strconv.FormatBool(sendAsCoT))
 	setScalarWithTag(sendMapping, "cotUID", cotUID, "!!str")

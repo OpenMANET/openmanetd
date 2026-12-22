@@ -46,6 +46,12 @@ func TestPersistCommsRoapiTalkgroup(t *testing.T) {
 	assert.Contains(t, string(data), "# keep me")
 	assert.Contains(t, string(data), "talkgroup: 3")
 	assert.Contains(t, string(data), "controlSource: openvlm")
+
+	// Overwrite the saved value and read the file back on its own, without
+	// the in-memory override.
+	require.NoError(t, c.PersistCommsRoapiTalkgroup(5))
+	assert.Equal(t, 5, c.GetCommsRoapiTalkgroup())
+	assert.Equal(t, 5, rereadConfig(t, c).GetCommsRoapiTalkgroup())
 }
 
 func TestPersistCommsConfig_Roapi(t *testing.T) {
@@ -82,11 +88,114 @@ func TestPersistCommsConfig_Roapi(t *testing.T) {
 			require.NoError(t, c.PersistCommsConfig(true, "openvlm", &want))
 			assert.Equal(t, want, c.GetCommsRoapiEnable())
 
-			// Read the file back on its own, without the in-memory override.
-			reread := setupTestConfigFromYAML(t, read(t, c))
-			assert.Equal(t, want, reread.GetCommsRoapiEnable())
+			assert.Equal(t, want, rereadConfig(t, c).GetCommsRoapiEnable())
 		}
 	})
+}
+
+// rereadConfig loads the saved file into a fresh Config, so that nothing comes
+// from the in-memory override.
+func rereadConfig(t *testing.T, c *Config) *Config {
+	t.Helper()
+
+	data, err := os.ReadFile(c.GetConfigFilePath())
+	require.NoError(t, err)
+
+	return setupTestConfigFromYAML(t, string(data))
+}
+
+// A key written with no value, such as "roapi:" with every child commented
+// out, must still take a save.
+func TestPersist_KeyWithoutValue(t *testing.T) {
+	on, volume := true, 40
+
+	tests := []struct {
+		name, yaml string
+		save       func(*Config) error
+		check      func(*testing.T, *Config)
+	}{
+		{
+			"roapi enable", "comms:\n  roapi:\n",
+			func(c *Config) error { return c.PersistCommsConfig(true, "openvlm", &on) },
+			func(t *testing.T, c *Config) { assert.True(t, c.GetCommsRoapiEnable()) },
+		},
+		{
+			"roapi talkgroup", "comms:\n  roapi:\n",
+			func(c *Config) error { return c.PersistCommsRoapiTalkgroup(3) },
+			func(t *testing.T, c *Config) { assert.Equal(t, 3, c.GetCommsRoapiTalkgroup()) },
+		},
+		{
+			"comms", "comms:\n",
+			func(c *Config) error { return c.PersistCommsRoapiTalkgroup(3) },
+			func(t *testing.T, c *Config) { assert.Equal(t, 3, c.GetCommsRoapiTalkgroup()) },
+		},
+		{
+			"audio", "comms:\n  audio: null\n",
+			func(c *Config) error { return c.PersistCommsAudio(&volume, nil, nil) },
+			func(t *testing.T, c *Config) { assert.Equal(t, 40, c.GetCommsAudioSpeakerVolume()) },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := setupTestConfigFromYAML(t, tt.yaml)
+
+			require.NoError(t, tt.save(c))
+
+			tt.check(t, rereadConfig(t, c))
+		})
+	}
+}
+
+func TestPersist_KeyWithoutValueKeepsComments(t *testing.T) {
+	c := setupTestConfigFromYAML(t,
+		"comms:\n  # above roapi\n  roapi: # beside roapi\n  # enable: false\n  controlSource: openvlm\n")
+
+	require.NoError(t, c.PersistCommsRoapiTalkgroup(3))
+
+	data, err := os.ReadFile(c.GetConfigFilePath())
+	require.NoError(t, err)
+
+	for _, comment := range []string{"# above roapi", "# beside roapi", "# enable: false"} {
+		assert.Contains(t, string(data), comment)
+	}
+
+	reread := rereadConfig(t, c)
+	assert.Equal(t, 3, reread.GetCommsRoapiTalkgroup())
+	assert.Equal(t, "openvlm", reread.GetCommsControlSource())
+}
+
+// A section that holds a value or a list is left as it is and the save fails.
+func TestPersist_KeyHoldsData(t *testing.T) {
+	on := true
+
+	tests := []struct {
+		name, yaml, key string
+		save            func(*Config) error
+	}{
+		{
+			"roapi scalar", "comms:\n  roapi: yes please\n", "roapi",
+			func(c *Config) error { return c.PersistCommsConfig(true, "openvlm", &on) },
+		},
+		{
+			"roapi list", "comms:\n  roapi:\n    - 3\n", "roapi",
+			func(c *Config) error { return c.PersistCommsRoapiTalkgroup(3) },
+		},
+		{
+			"comms scalar", "comms: off\n", "comms",
+			func(c *Config) error { return c.PersistCommsRoapiTalkgroup(3) },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := setupTestConfigFromYAML(t, tt.yaml)
+
+			require.ErrorContains(t, tt.save(c), `"`+tt.key+`"`)
+
+			data, err := os.ReadFile(c.GetConfigFilePath())
+			require.NoError(t, err)
+			assert.Equal(t, tt.yaml, string(data))
+		})
+	}
 }
 
 func TestBluetoothManaged(t *testing.T) {

@@ -1729,8 +1729,9 @@ func clampDuration(d, lo, hi time.Duration) time.Duration {
 	return min(max(d, lo), hi)
 }
 
-// clampedSeconds reads a whole-seconds key and clamps it to [lo, hi]. An unset or non-numeric value (such as "10s" or abc) returns
-// def, not lo. The config package has no logger, so that fallback is silent.
+// clampedSeconds reads a whole-seconds key and clamps it to [lo, hi]. An
+// unset or non-numeric value (such as "10s" or abc) returns def, not lo. The
+// config package has no logger, so that fallback is silent.
 //
 // The clamp runs on the bare number, before any conversion to an integer or a
 // time.Duration, so an absurd value cannot wrap on the way (int is 32 bits on
