@@ -633,6 +633,37 @@ func TestOpenVLMSource_StartsFromTheStateAtTheOpen(t *testing.T) {
 	}
 }
 
+// A device that does not answer the request for its state would hold up the stop by up to 5 s.
+func TestOpenVLMSource_StopDuringTheOpen(t *testing.T) {
+	var logs bytes.Buffer
+
+	ctx, cancel := context.WithCancel(t.Context())
+	dev := &statefulHIDDevice{mockHIDDevice: newMockHIDDevice(), state: makeOpenVLMReport(true)}
+	src := NewOpenVLMSourceWithOpener(func(uint16, uint16, string) (HIDDevice, error) {
+		cancel()
+
+		return dev, nil
+	}, zerolog.New(&logs).Level(zerolog.WarnLevel))
+
+	for ev := range src.Events(ctx) {
+		t.Errorf("got event %v", ev)
+	}
+
+	if dev.requests != 0 {
+		t.Errorf("asked for the state %d times", dev.requests)
+	}
+
+	select {
+	case <-dev.closed:
+	default:
+		t.Error("the device is still open")
+	}
+
+	if logs.Len() != 0 {
+		t.Errorf("logged: %s", &logs)
+	}
+}
+
 // ─── OpenReporter ─────────────────────────────────────────────────────────────
 
 func TestOpenVLM_Opened(t *testing.T) {

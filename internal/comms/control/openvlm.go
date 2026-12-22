@@ -377,6 +377,11 @@ func (s *OpenVLMSource) Events(ctx context.Context) <-chan PTTEvent { //nolint:g
 		s.log.Info().Msgf("OpenVLM: opened HID device VID=0x%04X PID=0x%04X",
 			OpenVLMVendorID, OpenVLMProductID)
 
+		// The device can take 5 s to answer heldAtOpen, and the close waits for that.
+		if ctx.Err() != nil {
+			return
+		}
+
 		prevGPIO3, prevVolUp, prevVolDn := s.heldAtOpen(dev)
 
 		close(s.opened)
