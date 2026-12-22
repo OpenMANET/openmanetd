@@ -489,7 +489,8 @@ func (jb *JitterBuffer) Flush() bool {
 // which costs the reader one prebuffer of silence.
 //
 // A gap that a cut passes over is counted as when it is read, because the network lost it.
-// What CatchUp drops is not.
+// What CatchUp drops is not. After a cut, the gap that empties the buffer is not counted
+// either, because the stream starts over there.
 func (jb *JitterBuffer) CatchUp() (dropped int) {
 	jb.mu.Lock()
 	defer jb.mu.Unlock()

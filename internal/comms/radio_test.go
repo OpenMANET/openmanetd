@@ -969,6 +969,8 @@ func TestPlayout_RadioNotLateAfterRace(t *testing.T) {
 				if rt.radio.speaker.Get(own) {
 					late.Store(true)
 				}
+
+				runtime.Gosched() // or the other goroutines wait very long on one or two processors
 			}
 		})
 	}
@@ -1490,6 +1492,7 @@ func TestSetDeviceOnAndHeadsetOn_KeepsWhatComesNext(t *testing.T) {
 				others.Go(func() {
 					for !done.Load() {
 						tt.queue.Finish()
+						runtime.Gosched() // or the test takes minutes on one processor
 					}
 				})
 			}
