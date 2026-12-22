@@ -220,6 +220,9 @@ A radio left keyed blocks its channel for everyone. These rules prevent that.
   time with a new `talk_id`. A handheld user who starts just before the channel
   goes quiet is then heard late rather than not at all. The node drops the audio
   of a refused talk, so send the audio of the granted `talk_id` from then on.
+- **A `talk_start` during a granted talk** is granted too and continues that talk.
+  Its `talk_id` replaces the earlier one, and audio must carry it from then on. The
+  time limit goes on from the first `talk_start` that was granted.
 - **`TALK_REASON_NOT_PERMITTED`** means the node cannot send at all. The operator
   has to turn sending on for a talk group.
 - **After `talk_stopped`**, the node no longer uses the audio of that talk.

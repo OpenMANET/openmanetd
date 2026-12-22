@@ -245,19 +245,25 @@ func TestUplink_RateLimitedAudioCounts(t *testing.T) {
 	})
 }
 
-// TestUplink_StallIsNotSilence: the engine is busy for more than 500 ms while the
-// device keeps talking. As with the 15 s of a session, the engine may look at the
-// clock or at the waiting audio first, hence the rounds.
+// TestUplink_StallIsNotSilence: carrying one frame takes more than 500 ms while the
+// device keeps talking. Afterwards the engine may look at the clock or at the waiting
+// audio first, and the frame itself may have been one that it took before it looked
+// at the clock, hence the rounds.
 func TestUplink_StallIsNotSilence(t *testing.T) {
-	for range 20 {
-		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
-			d := dial(t, e)
-			d.talkStart(1)
-			n.stallSend(600 * time.Millisecond)
-			d.audio(1, 40)
+	for name, before := range map[string]int{"first frame": 0, "in the middle of the talk": 5} {
+		t.Run(name, func(t *testing.T) {
+			for range 50 {
+				runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+					d := dial(t, e)
+					d.talkStart(1)
+					d.audio(1, before)
+					n.stallSend(600 * time.Millisecond)
+					d.audio(1, 40)
 
-			assert.Equal(t, []roapi.NodeMessage{granted(1)}, d.answers())
-			assert.True(t, n.deviceTransmits())
+					assert.Equal(t, []roapi.NodeMessage{granted(1)}, d.answers())
+					assert.True(t, n.deviceTransmits())
+				})
+			}
 		})
 	}
 }
@@ -271,9 +277,9 @@ func TestUplink_TimeLimit(t *testing.T) {
 		assert.True(t, n.deviceTransmits(), "59.98 s")
 		assert.Equal(t, 2999, n.sentFrames(), "50 frames a second never hit the rate limit")
 
-		d.audio(1, 2)
+		d.audio(1, 1)
 		assert.Equal(t, []roapi.NodeMessage{stopped(1, roapi.ReasonTimeLimit)}, d.answers())
-		assert.False(t, n.deviceTransmits(), "60.02 s")
+		assert.False(t, n.deviceTransmits(), "60 s")
 		assert.Equal(t, each(1), n.talkTotals())
 		assert.EqualValues(t, 1, snapshot(e).TimeLimits)
 

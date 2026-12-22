@@ -483,10 +483,11 @@ func TestKind_ZeroIsNoMessage(t *testing.T) {
 
 // TestSession_EndedFromAllSides is for the race detector: Close, the end of the
 // engine, two Deliver callers and Next all meet at the end of a session, often in
-// the middle of a talk, while someone asks for the status. A caller that does not
-// return fails the test, because nothing else would wake it.
+// the middle of a talk, while someone asks for the status. In one session nobody
+// calls Next, so that the engine ends it as stalled at about the time of Close. A
+// caller that does not return fails the test, because nothing else would wake it.
 func TestSession_EndedFromAllSides(t *testing.T) {
-	const rounds, sessions = 200, 4
+	const rounds, sessions, unread = 200, 5, 1
 
 	for range rounds {
 		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
@@ -499,13 +500,18 @@ func TestSession_EndedFromAllSides(t *testing.T) {
 					synctest.Wait() // half of the sessions are being served when they end
 				}
 
-				for id := range uint32(2) {
-					wg.Go(func() { talkUntilTheEnd(s, id+1) })
-				}
-
-				wg.Go(func() { readUntilTheEnd(s) })
 				wg.Go(func() { askUntilTheEnd(s, e) })
-				wg.Go(s.Close)
+
+				if i == unread {
+					wg.Go(func() { floodThenClose(s, &wg) })
+				} else {
+					for id := range uint32(2) {
+						wg.Go(func() { talkUntilTheEnd(s, id+1) })
+					}
+
+					wg.Go(func() { readUntilTheEnd(s) })
+					wg.Go(s.Close)
+				}
 
 				if i == sessions-1 {
 					wg.Go(n.stop)
@@ -540,6 +546,22 @@ func talkUntilTheEnd(s *roapi.Session, id uint32) {
 			if s.Deliver(context.Background(), m) != nil {
 				return
 			}
+		}
+	}
+}
+
+// floodThenClose sends TalkStart without a pause until the session has ended. Each
+// gets an answer that nobody reads, and one answer more than 64 ends the session. Close
+// is called at about that time: the engine is a few messages behind, so that either
+// of the two may come first.
+func floodThenClose(s *roapi.Session, wg *sync.WaitGroup) {
+	const closeAt = 70
+
+	for id := uint32(1); s.Deliver(context.Background(), roapi.DeviceMessage{
+		Kind: roapi.KindTalkStart, TalkID: id,
+	}) == nil; id++ {
+		if id == closeAt {
+			wg.Go(s.Close)
 		}
 	}
 }

@@ -138,20 +138,21 @@ func (l *loop) endDeviceTalk(id uint32) {
 	}
 }
 
-// limitDeviceTalk stops a talk that has reached the time limit or has no more audio.
-func (l *loop) limitDeviceTalk() {
+// limitDeviceTalk stops a talk that by now has reached the time limit or has no more
+// audio.
+func (l *loop) limitDeviceTalk(now time.Time) {
 	up := &l.uplink
 
 	switch {
 	case !up.granted:
-	case time.Since(up.started) >= l.engine.deps.MaxTalk:
+	case now.Sub(up.started) >= l.engine.deps.MaxTalk:
 		up.blocked = true
 
 		l.engine.counters.timeLimits.Add(1)
 		l.engine.deps.Log.Warn().Str("device", l.session.device.Name).Dur("limit", l.engine.deps.MaxTalk).
 			Msg("roapi: device talk stopped at the time limit")
 		l.stopDeviceTalk(ReasonTimeLimit)
-	case time.Since(up.lastAudio) >= audioStopsAfter:
+	case now.Sub(up.lastAudio) >= audioStopsAfter:
 		l.stopDeviceTalk(ReasonAudioStopped)
 	}
 }

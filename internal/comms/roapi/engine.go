@@ -70,9 +70,11 @@ func (e *Engine) Run(ctx context.Context) {
 			l.follow()
 			l.hear(d)
 		case <-l.ticker.C:
+			now := time.Now() // before hearWaiting, see there
+
 			l.follow()
-			l.hearWaiting(l.session) // tick judges how long no audio came
-			l.tick()
+			l.hearWaiting(l.session)
+			l.tick(now)
 		case <-l.silence.C:
 			l.fallSilent()
 		}
@@ -283,7 +285,9 @@ func (l *loop) hear(d delivery) {
 //
 // After a stall of the engine, a timer and messages that arrived in good time are
 // ready together, and select picks at random. A rule about how long the device sent
-// nothing must therefore call this before it judges.
+// nothing must therefore call this before it judges. It must also judge by the time
+// before the call: the stall can happen in here, and what arrives during it is not
+// heard until the next call.
 func (l *loop) hearWaiting(s *Session) (heard bool) {
 	for range len(l.engine.inbound) {
 		d := <-l.engine.inbound
@@ -307,13 +311,14 @@ func (l *loop) fallSilent() {
 	}
 }
 
-// tick runs every 20 ms while a device is active.
-func (l *loop) tick() {
+// tick runs every 20 ms while a device is active. Everything that the device sent
+// before now has been heard.
+func (l *loop) tick(now time.Time) {
 	if !l.active {
 		return // the session ended between the tick and follow
 	}
 
-	l.limitDeviceTalk()
+	l.limitDeviceTalk(now)
 
 	// The talk rules for voice to the device belong here, before the heartbeat: what
 	// they send makes it unnecessary.
