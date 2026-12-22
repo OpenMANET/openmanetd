@@ -113,7 +113,7 @@ func (s *NanoPTTSource) closeDevice() error {
 // which switches it to blocking mode: a read waits in read(2), and closing the file does
 // not end it. Nothing may call File.Fd after this.
 func (s *NanoPTTSource) waitInPoller() {
-	if s.dev == nil || s.dev.File == nil {
+	if s.dev == nil {
 		return
 	}
 
