@@ -35,6 +35,8 @@ const (
 	ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT ControlSource = 5
 	// Wired analog radio bridge.
 	ControlSource_CONTROL_SOURCE_ROIP ControlSource = 6
+	// No headset or other local audio.
+	ControlSource_CONTROL_SOURCE_NONE ControlSource = 7
 )
 
 // Enum value maps for ControlSource.
@@ -47,6 +49,7 @@ var (
 		4: "CONTROL_SOURCE_BS22",
 		5: "CONTROL_SOURCE_BLUEALSA_XEVENT",
 		6: "CONTROL_SOURCE_ROIP",
+		7: "CONTROL_SOURCE_NONE",
 	}
 	ControlSource_value = map[string]int32{
 		"CONTROL_SOURCE_UNSPECIFIED":     0,
@@ -56,6 +59,7 @@ var (
 		"CONTROL_SOURCE_BS22":            4,
 		"CONTROL_SOURCE_BLUEALSA_XEVENT": 5,
 		"CONTROL_SOURCE_ROIP":            6,
+		"CONTROL_SOURCE_NONE":            7,
 	}
 )
 
@@ -94,9 +98,14 @@ type GetCommsConfigResponse struct {
 	// The source of control for the comms subsystem.
 	ControlSource ControlSource `protobuf:"varint,2,opt,name=control_source,json=controlSource,proto3,enum=openmanet.comms.v1.ControlSource" json:"control_source,omitempty"`
 	// Operator callsign attached to outgoing RTP packets (max 12 ASCII characters).
-	Callsign      string `protobuf:"bytes,3,opt,name=callsign,proto3" json:"callsign,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Callsign string `protobuf:"bytes,3,opt,name=callsign,proto3" json:"callsign,omitempty"`
+	// Whether Radio over API (ROAPI) is turned on.
+	RoapiEnabled bool `protobuf:"varint,4,opt,name=roapi_enabled,json=roapiEnabled,proto3" json:"roapi_enabled,omitempty"`
+	// Whether the saved settings allow ROAPI, which depends on the control source
+	// and on Bluetooth PTT.
+	RoapiAvailable bool `protobuf:"varint,5,opt,name=roapi_available,json=roapiAvailable,proto3" json:"roapi_available,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *GetCommsConfigResponse) Reset() {
@@ -150,6 +159,20 @@ func (x *GetCommsConfigResponse) GetCallsign() string {
 	return ""
 }
 
+func (x *GetCommsConfigResponse) GetRoapiEnabled() bool {
+	if x != nil {
+		return x.RoapiEnabled
+	}
+	return false
+}
+
+func (x *GetCommsConfigResponse) GetRoapiAvailable() bool {
+	if x != nil {
+		return x.RoapiAvailable
+	}
+	return false
+}
+
 // UpdateCommsConfigRequest is used to update the communications configuration.
 type UpdateCommsConfigRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -159,7 +182,9 @@ type UpdateCommsConfigRequest struct {
 	ControlSource ControlSource `protobuf:"varint,2,opt,name=control_source,json=controlSource,proto3,enum=openmanet.comms.v1.ControlSource" json:"control_source,omitempty"`
 	// Operator callsign attached to outgoing RTP packets (max 12 ASCII characters).
 	// Truncated server-side if longer than 12 characters.
-	Callsign      string `protobuf:"bytes,3,opt,name=callsign,proto3" json:"callsign,omitempty"`
+	Callsign string `protobuf:"bytes,3,opt,name=callsign,proto3" json:"callsign,omitempty"`
+	// Whether to turn Radio over API (ROAPI) on or off. Left out means unchanged.
+	RoapiEnabled  *bool `protobuf:"varint,4,opt,name=roapi_enabled,json=roapiEnabled,proto3,oneof" json:"roapi_enabled,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -213,6 +238,13 @@ func (x *UpdateCommsConfigRequest) GetCallsign() string {
 		return x.Callsign
 	}
 	return ""
+}
+
+func (x *UpdateCommsConfigRequest) GetRoapiEnabled() bool {
+	if x != nil && x.RoapiEnabled != nil {
+		return *x.RoapiEnabled
+	}
+	return false
 }
 
 // UpdateCommsConfigResponse is returned after an UpdateCommsConfig request.
@@ -362,12 +394,14 @@ type GetLinkAlertsConfigResponse struct {
 	Config *LinkAlertsConfig `protobuf:"bytes,1,opt,name=config,proto3" json:"config,omitempty"`
 	// The current mesh link state.
 	Link *LinkState `protobuf:"bytes,2,opt,name=link,proto3" json:"link,omitempty"`
-	// true when the control source ignores link alerts (ROIP).
+	// true when the control source ignores link alerts (ROIP, none).
 	AlertsSuppressed bool `protobuf:"varint,3,opt,name=alerts_suppressed,json=alertsSuppressed,proto3" json:"alerts_suppressed,omitempty"`
 	// How long a mesh peer may stay silent before it counts as lost. Read-only:
 	// configured in YAML (comms.linkAlerts.peerTimeoutSeconds), not updatable
 	// through this API.
-	PeerTimeout   *durationpb.Duration `protobuf:"bytes,4,opt,name=peer_timeout,json=peerTimeout,proto3" json:"peer_timeout,omitempty"`
+	PeerTimeout *durationpb.Duration `protobuf:"bytes,4,opt,name=peer_timeout,json=peerTimeout,proto3" json:"peer_timeout,omitempty"`
+	// The control source in use, which says why alerts are suppressed.
+	ControlSource ControlSource `protobuf:"varint,5,opt,name=control_source,json=controlSource,proto3,enum=openmanet.comms.v1.ControlSource" json:"control_source,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -428,6 +462,13 @@ func (x *GetLinkAlertsConfigResponse) GetPeerTimeout() *durationpb.Duration {
 		return x.PeerTimeout
 	}
 	return nil
+}
+
+func (x *GetLinkAlertsConfigResponse) GetControlSource() ControlSource {
+	if x != nil {
+		return x.ControlSource
+	}
+	return ControlSource_CONTROL_SOURCE_UNSPECIFIED
 }
 
 // UpdateLinkAlertsConfigRequest applies a partial link alerts update: only
@@ -547,26 +588,31 @@ var File_openmanet_comms_v1_config_proto protoreflect.FileDescriptor
 
 const file_openmanet_comms_v1_config_proto_rawDesc = "" +
 	"\n" +
-	"\x1fopenmanet/comms/v1/config.proto\x12\x12openmanet.comms.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1egoogle/protobuf/duration.proto\x1a!openmanet/common/v1/options.proto\x1a\x1fopenmanet/comms/v1/status.proto\"\xac\x01\n" +
+	"\x1fopenmanet/comms/v1/config.proto\x12\x12openmanet.comms.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1egoogle/protobuf/duration.proto\x1a!openmanet/common/v1/options.proto\x1a\x1fopenmanet/comms/v1/status.proto\"\xfa\x01\n" +
 	"\x16GetCommsConfigResponse\x12#\n" +
 	"\rcomms_enabled\x18\x01 \x01(\bR\fcommsEnabled\x12H\n" +
 	"\x0econtrol_source\x18\x02 \x01(\x0e2!.openmanet.comms.v1.ControlSourceR\rcontrolSource\x12#\n" +
-	"\bcallsign\x18\x03 \x01(\tB\a\xbaH\x04r\x02\x18\fR\bcallsign\"\xac\x01\n" +
+	"\bcallsign\x18\x03 \x01(\tB\a\xbaH\x04r\x02\x18\fR\bcallsign\x12#\n" +
+	"\rroapi_enabled\x18\x04 \x01(\bR\froapiEnabled\x12'\n" +
+	"\x0froapi_available\x18\x05 \x01(\bR\x0eroapiAvailable\"\xe8\x01\n" +
 	"\x18UpdateCommsConfigRequest\x12!\n" +
 	"\fenable_comms\x18\x01 \x01(\bR\venableComms\x12H\n" +
 	"\x0econtrol_source\x18\x02 \x01(\x0e2!.openmanet.comms.v1.ControlSourceR\rcontrolSource\x12#\n" +
-	"\bcallsign\x18\x03 \x01(\tB\a\xbaH\x04r\x02\x18\fR\bcallsign\"\x1b\n" +
+	"\bcallsign\x18\x03 \x01(\tB\a\xbaH\x04r\x02\x18\fR\bcallsign\x12(\n" +
+	"\rroapi_enabled\x18\x04 \x01(\bH\x00R\froapiEnabled\x88\x01\x01B\x10\n" +
+	"\x0e_roapi_enabled\"\x1b\n" +
 	"\x19UpdateCommsConfigResponse\"\xbd\x01\n" +
 	"\x10LinkAlertsConfig\x123\n" +
 	"\x16no_peers_block_enabled\x18\x01 \x01(\bR\x13noPeersBlockEnabled\x122\n" +
 	"\x15restored_tone_enabled\x18\x02 \x01(\bR\x13restoredToneEnabled\x12@\n" +
 	"\x0erestored_after\x18\x03 \x01(\v2\x19.google.protobuf.DurationR\rrestoredAfter\"\x1c\n" +
-	"\x1aGetLinkAlertsConfigRequest\"\xf9\x01\n" +
+	"\x1aGetLinkAlertsConfigRequest\"\xc3\x02\n" +
 	"\x1bGetLinkAlertsConfigResponse\x12<\n" +
 	"\x06config\x18\x01 \x01(\v2$.openmanet.comms.v1.LinkAlertsConfigR\x06config\x121\n" +
 	"\x04link\x18\x02 \x01(\v2\x1d.openmanet.comms.v1.LinkStateR\x04link\x12+\n" +
 	"\x11alerts_suppressed\x18\x03 \x01(\bR\x10alertsSuppressed\x12<\n" +
-	"\fpeer_timeout\x18\x04 \x01(\v2\x19.google.protobuf.DurationR\vpeerTimeout\"\x9a\x02\n" +
+	"\fpeer_timeout\x18\x04 \x01(\v2\x19.google.protobuf.DurationR\vpeerTimeout\x12H\n" +
+	"\x0econtrol_source\x18\x05 \x01(\x0e2!.openmanet.comms.v1.ControlSourceR\rcontrolSource\"\x9a\x02\n" +
 	"\x1dUpdateLinkAlertsConfigRequest\x128\n" +
 	"\x16no_peers_block_enabled\x18\x01 \x01(\bH\x00R\x13noPeersBlockEnabled\x88\x01\x01\x127\n" +
 	"\x15restored_tone_enabled\x18\x02 \x01(\bH\x01R\x13restoredToneEnabled\x88\x01\x01\x12Q\n" +
@@ -574,7 +620,7 @@ const file_openmanet_comms_v1_config_proto_rawDesc = "" +
 	"\x17_no_peers_block_enabledB\x18\n" +
 	"\x16_restored_tone_enabled\"^\n" +
 	"\x1eUpdateLinkAlertsConfigResponse\x12<\n" +
-	"\x06config\x18\x01 \x01(\v2$.openmanet.comms.v1.LinkAlertsConfigR\x06config*\xad\x02\n" +
+	"\x06config\x18\x01 \x01(\v2$.openmanet.comms.v1.LinkAlertsConfigR\x06config*\xd2\x02\n" +
 	"\rControlSource\x12\x1e\n" +
 	"\x1aCONTROL_SOURCE_UNSPECIFIED\x10\x00\x12)\n" +
 	"\x16CONTROL_SOURCE_OPENVLM\x10\x01\x1a\r\xaa\xd1\xf9\xd6\x03\aopenvlm\x12)\n" +
@@ -584,7 +630,9 @@ const file_openmanet_comms_v1_config_proto_rawDesc = "" +
 	"\xaa\xd1\xf9\xd6\x03\x04bs22\x129\n" +
 	"\x1eCONTROL_SOURCE_BLUEALSA_XEVENT\x10\x05\x1a\x15\xaa\xd1\xf9\xd6\x03\x0fbluealsa_xevent\x12#\n" +
 	"\x13CONTROL_SOURCE_ROIP\x10\x06\x1a\n" +
-	"\xaa\xd1\xf9\xd6\x03\x04roipB\xd8\x01\n" +
+	"\xaa\xd1\xf9\xd6\x03\x04roip\x12#\n" +
+	"\x13CONTROL_SOURCE_NONE\x10\a\x1a\n" +
+	"\xaa\xd1\xf9\xd6\x03\x04noneB\xd8\x01\n" +
 	"\x16com.openmanet.comms.v1B\vConfigProtoP\x01ZGgithub.com/openmanet/openmanetd/internal/api/openmanet/comms/v1;commsv1\xa2\x02\x03OCX\xaa\x02\x12Openmanet.Comms.V1\xca\x02\x12Openmanet\\Comms\\V1\xe2\x02\x1eOpenmanet\\Comms\\V1\\GPBMetadata\xea\x02\x14Openmanet::Comms::V1b\x06proto3"
 
 var (
@@ -621,13 +669,14 @@ var file_openmanet_comms_v1_config_proto_depIdxs = []int32{
 	4,  // 3: openmanet.comms.v1.GetLinkAlertsConfigResponse.config:type_name -> openmanet.comms.v1.LinkAlertsConfig
 	10, // 4: openmanet.comms.v1.GetLinkAlertsConfigResponse.link:type_name -> openmanet.comms.v1.LinkState
 	9,  // 5: openmanet.comms.v1.GetLinkAlertsConfigResponse.peer_timeout:type_name -> google.protobuf.Duration
-	9,  // 6: openmanet.comms.v1.UpdateLinkAlertsConfigRequest.restored_after:type_name -> google.protobuf.Duration
-	4,  // 7: openmanet.comms.v1.UpdateLinkAlertsConfigResponse.config:type_name -> openmanet.comms.v1.LinkAlertsConfig
-	8,  // [8:8] is the sub-list for method output_type
-	8,  // [8:8] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	0,  // 6: openmanet.comms.v1.GetLinkAlertsConfigResponse.control_source:type_name -> openmanet.comms.v1.ControlSource
+	9,  // 7: openmanet.comms.v1.UpdateLinkAlertsConfigRequest.restored_after:type_name -> google.protobuf.Duration
+	4,  // 8: openmanet.comms.v1.UpdateLinkAlertsConfigResponse.config:type_name -> openmanet.comms.v1.LinkAlertsConfig
+	9,  // [9:9] is the sub-list for method output_type
+	9,  // [9:9] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_openmanet_comms_v1_config_proto_init() }
@@ -636,6 +685,7 @@ func file_openmanet_comms_v1_config_proto_init() {
 		return
 	}
 	file_openmanet_comms_v1_status_proto_init()
+	file_openmanet_comms_v1_config_proto_msgTypes[1].OneofWrappers = []any{}
 	file_openmanet_comms_v1_config_proto_msgTypes[6].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

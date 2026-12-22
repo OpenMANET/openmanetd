@@ -1,0 +1,321 @@
+# Radio over API (ROAPI)
+
+This is the protocol for device authors. With this page and the proto files you
+can write a client without reading openmanetd's source.
+
+The proto files are in the
+[OpenMANET protobufs](https://github.com/OpenMANET/protobufs) repository, under
+`openmanet/roapi/v1/`:
+
+- `roapi_service.proto`: the service `openmanet.roapi.v1.RoapiService`
+- `roapi.proto`: the messages
+
+Words used here: the **node** is the OpenMANET radio that runs openmanetd. The
+**device** is your program and the radio it drives. A **talk** is one stretch of
+voice from one talker.
+
+## What it is for
+
+ROAPI turns a node into a gateway between another radio network and the mesh. An
+example client is `uvpro`, which drives a handheld radio.
+
+- When the device's radio hears someone, the mesh hears them.
+- When someone talks on the mesh, the device transmits it.
+- A headset at the node keeps working. The headset, the device and the mesh all
+  hear each other.
+
+One device can be connected at a time. One talker is carried at a time.
+
+## Connecting
+
+A session is one call of `RoapiService.StreamAudio`, a two-way stream. The device
+sends `StreamAudioRequest` messages and receives `StreamAudioResponse` messages.
+
+**Address.** The node's API port, 8087 by default. From a program on the node use
+`http://127.0.0.1:8087`. From elsewhere use the node's address. The path of the
+call is `/openmanet.roapi.v1.RoapiService/StreamAudio`.
+
+**Transport.** HTTP/2 without TLS (h2c). Two-way streams do not work over
+HTTP/1.1, so your client must speak HTTP/2 from the first byte ("prior
+knowledge"). The node accepts the Connect and gRPC protocols, so a ConnectRPC or
+gRPC library generated from the proto files works.
+
+Without TLS, the token and the audio are not encrypted by the connection itself.
+
+**Token.** Send it as a request header:
+
+```
+Authorization: Bearer <token>
+```
+
+- The node creates the token when comms starts with ROAPI on. It is in the file
+  `roapi.token`, next to openmanetd's `config.yml`
+  (`/etc/openmanetd/roapi.token` on a node). Only root can read it.
+- A program on the node reads that file. For a device elsewhere, an
+  administrator copies the token over by hand.
+- **Read the token file at every connection attempt.** The token can be
+  replaced, and the file may not exist yet when your program starts.
+- The token works for `StreamAudio` and nothing else, and `StreamAudio` accepts
+  nothing else. A normal login is refused.
+- If authentication is turned off on the node (`auth.enable: false`), no token
+  is needed.
+- To replace the token, delete the file and restart openmanetd.
+
+**First message.** Send `hello` at once. The node waits 5 s for it. It answers
+with `ready`.
+
+**Reconnecting.** When the session is lost or refused, try again after 1 s. Double
+the wait after each failure, up to 30 s. Unkey your radio first.
+
+## The messages
+
+Each direction is one message type that holds a `oneof`. Ignore any message you
+do not know. The node does the same.
+
+### Device to node (`StreamAudioRequest`)
+
+| Field | Type | Contents | Meaning |
+|---|---|---|---|
+| `hello` | `Hello` | `name`, `version`, `format`, `talkgroup` | Always first, exactly once |
+| `talk_start` | `DeviceTalkStart` | `talk_id` | Your radio is hearing someone |
+| `audio` | `Audio` | `talk_id`, `sequence`, `data` | One 20 ms frame |
+| `talk_end` | `DeviceTalkEnd` | `talk_id` | Your radio stopped hearing them |
+| `heartbeat` | `Heartbeat` | none | You have sent nothing else for 5 s |
+
+`Hello` fields:
+
+| Field | Rule |
+|---|---|
+| `name` | 1 to 32 characters. Shown on the node, and to a second device that is refused |
+| `version` | Up to 32 characters. May be empty |
+| `format` | `AUDIO_FORMAT_PCM_S16LE_48K_MONO_20MS` |
+| `talkgroup` | 0 to 32. See below |
+
+`talkgroup` 0 means "whatever the node has active". **Send 0 unless your device
+has a talk group selector of its own.** Any other value selects that group on the
+node at every connection, and replaces the choice the operator made. A group that
+is not provisioned on the node is refused with `InvalidArgument`.
+
+### Node to device (`StreamAudioResponse`)
+
+| Field | Type | Contents | Meaning |
+|---|---|---|---|
+| `ready` | `Ready` | `active_talkgroup`, `max_talk` | The session is open |
+| `talk_result` | `TalkResult` | `talk_id`, `granted`, `reason` | Answer to your `talk_start` |
+| `talk_stopped` | `TalkStopped` | `talk_id`, `reason` | The node ended your talk early |
+| `talk_start` | `NodeTalkStart` | `talk_id`, `talkgroup` | Voice from the node begins: key the radio |
+| `audio` | `Audio` | `talk_id`, `sequence`, `data` | One 20 ms frame |
+| `talk_end` | `NodeTalkEnd` | `talk_id`, `reason` | That voice ended: unkey |
+| `heartbeat` | `Heartbeat` | none | The node has sent nothing else for 5 s |
+
+`max_talk` is the longest one talk may last, in either direction.
+
+Voice from the node is either a mesh talker or the headset at the node. Both look
+the same to you. For a headset talk, `talkgroup` is the node's active group.
+
+### Numbering
+
+- `talk_id` is chosen by the side that talks. It counts up from 1 in each
+  session. Your numbers and the node's numbers are separate.
+- `sequence` counts the frames of one talk, starting at 0.
+
+### Reasons (`TalkReason`)
+
+| Value | Meaning |
+|---|---|
+| `TALK_REASON_UNSPECIFIED` | Granted or ended normally |
+| `TALK_REASON_CHANNEL_BUSY` | Someone else holds the channel |
+| `TALK_REASON_TIME_LIMIT` | The talk reached the time limit |
+| `TALK_REASON_AUDIO_STOPPED` | No audio arrived from you for 500 ms |
+| `TALK_REASON_NOT_PERMITTED` | No talk group on the node has sending turned on |
+
+## Audio format
+
+The same in both directions:
+
+- 16-bit signed PCM, little-endian
+- 48,000 samples per second, mono
+- 20 ms per frame: 960 samples, **1920 bytes** in `data`
+
+The node drops a frame of any other length. The session stays open. Send frames
+as your radio delivers them, one every 20 ms.
+
+`format` has only this value in this version. A `hello` with an unspecified or
+unknown format is refused with `InvalidArgument`.
+
+## A talk in each direction
+
+Your radio hears a handheld:
+
+```
+device                                     node
+  |-- hello{name, format, talkgroup:0} ---->|
+  |<---- ready{active_talkgroup, max_talk} -|
+  |                                         |
+  |  radio starts receiving                 |
+  |-- talk_start{talk_id:1} --------------->|
+  |-- audio{talk_id:1, sequence:0} -------->|
+  |<------ talk_result{talk_id:1, granted} -|
+  |-- audio{talk_id:1, sequence:1} -------->|
+  |              ... every 20 ms ...        |
+  |  radio goes quiet                       |
+  |-- talk_end{talk_id:1} ----------------->|
+```
+
+You may send audio straight after `talk_start`, without waiting for
+`talk_result`. Nothing is clipped, because the node decides on `talk_start`
+before it reads the audio.
+
+Someone talks on the mesh:
+
+```
+device                                     node
+  |<------- talk_start{talk_id:1, talkgroup}|
+  |  key the radio                          |
+  |<------------ audio{talk_id:1, sequence:0}
+  |<------------ audio{talk_id:1, sequence:1}
+  |              ... every 20 ms ...        |
+  |<--------------------- talk_end{talk_id:1}
+  |  unkey the radio                        |
+```
+
+The node ends its talk when the talker has had no voice for 200 ms, or at the
+time limit.
+
+If your connection is slow, the node keeps at most 10 audio frames (200 ms) for
+you and drops the oldest, so `sequence` may skip. `talk_start`, `talk_end` and
+`talk_result` are never dropped.
+
+## Refused and ended sessions
+
+| Situation | Result |
+|---|---|
+| Comms is off, ROAPI is off, or ROAPI is not available with the control source | `FailedPrecondition`, saying which |
+| Another device is connected | `ResourceExhausted`, "in use by <name>" |
+| First message is not `hello`, or `hello` is invalid | `InvalidArgument` |
+| No `hello` within 5 s | `DeadlineExceeded` |
+| Wrong or missing token | HTTP 401 |
+| Comms stops or restarts during a session | `Unavailable` |
+
+Comms restarts when its settings are saved on the node, so expect to reconnect.
+
+## Rules a device must follow
+
+A radio left keyed blocks its channel for everyone. These rules prevent that.
+
+### Keying your radio
+
+1. **Unkey when `talk_end` arrives.**
+2. **Unkey when the stream ends**, for any reason.
+3. **Unkey when no audio has arrived for 500 ms** during a talk from the node.
+4. **If your radio was already receiving when a talk from the node started,
+   refuse the whole talk.** Do not key later in that talk.
+5. **Never send the node audio that came from the node.** If your radio hears its
+   own transmission, or a repeat of it, do not pass it back.
+
+### Talking to the node
+
+- **If `talk_result` refuses you as busy** (`TALK_REASON_CHANNEL_BUSY`) and your
+  radio is still hearing someone, **send `talk_start` again every 200 ms**, each
+  time with a new `talk_id`. A handheld user who starts just before the channel
+  goes quiet is then heard late rather than not at all. The node drops the audio
+  of a refused talk, so send the audio of the granted `talk_id` from then on.
+- **`TALK_REASON_NOT_PERMITTED`** means the node cannot send at all. The operator
+  has to turn sending on for a talk group.
+- **After `talk_stopped`**, the node no longer uses the audio of that talk.
+- **After a time limit, send `talk_end` only when your radio has gone quiet.** Do
+  not send it just because the node stopped your talk. Until the node gets
+  `talk_end`, or you open a new session, it refuses every new talk from you with
+  `TALK_REASON_TIME_LIMIT`. This keeps a stuck squelch from holding the mesh. A
+  repeater that keeps its signal up across several speakers is cut off until it
+  drops.
+
+### Keeping the session alive
+
+- **Send `heartbeat` when you have sent nothing else for 5 s.**
+- **Drop the session when you have received nothing for 15 s**, then reconnect.
+  The node does the same to a silent device.
+
+## Who may talk
+
+- First come, first served. Only one of the headset, the device and the mesh
+  talks at a time.
+- Your `talk_start` is refused as busy while the mesh is talking on a talk group
+  that has sending on, while the headset is transmitting, or while the node is
+  sending you someone's voice.
+- While you talk, the node sends you no voice. Mesh audio that arrives in that
+  time is thrown away, not saved for later.
+- Among voices on the node's side, the first to speak keeps your radio until it
+  ends. The others are dropped, not queued. A headset talk can take over from a
+  talk group that the node only receives. You then get `talk_end` and a new
+  `talk_start`.
+- After a node talk hits the time limit, that talker is not sent to you again
+  until they have gone quiet.
+- If the node's talk group changes while you talk, the rest of your talk goes to
+  the new group.
+
+The node's tones, announcements and link alerts are never sent to you.
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| Devices connected | 1 |
+| `hello` must arrive within | 5 s |
+| Audio frames from the device | 50 a second, with a burst of 25. More are dropped |
+| Length of one talk, either direction | 60 s, set on the node (10 to 600 s). `ready.max_talk` gives the value |
+| Your talk ends without audio for | 500 ms |
+| The node's talk ends without voice for | 200 ms |
+| Heartbeat | after 5 s of sending nothing |
+| Session dropped | after 15 s of receiving nothing |
+| Audio frames queued for a slow device | 10 (200 ms), the oldest dropped |
+
+## Who is connected
+
+`RoapiService.GetRoapiStatus` returns whether a device is connected, its name,
+version and address, how long it has been connected, and who is talking now. It
+is for the node's web page and takes the normal login, not the device token.
+
+## Node settings
+
+These are in the node's `config.yml`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `comms.roapi.enable` | `false` | Turns ROAPI on. Also on the Settings page. Saving it restarts comms |
+| `comms.roapi.maxTalkSeconds` | `60` | Longest talk, kept within 10 to 600 |
+| `comms.roapi.talkgroup` | none | Written by the node: the last selected talk group, restored when comms starts |
+| `bluetooth.managed` | `true` | Whether openmanetd controls the node's Bluetooth adapters |
+
+Comms itself must be on.
+
+Whether ROAPI is available depends on the control source:
+
+| Control source | With ROAPI on |
+|---|---|
+| `openvlm`, `nanoptt` | Headset, device and mesh |
+| `none` | Device and mesh only. For a gateway with no headset |
+| `web`, `roip`, `bs22`, `bluealsa_xevent` | Not available |
+
+ROAPI is also not available when `comms.bluetoothPtt.enable` is `true`, whatever
+the control source. Where it is not available, comms runs as usual, logs one
+warning and refuses devices. The setting is kept, so changing the control source
+back is enough.
+
+### A device that uses the node's Bluetooth adapter
+
+openmanetd normally powers off any Bluetooth adapter it did not turn on itself.
+If your program uses the node's adapter, set:
+
+```yaml
+bluetooth:
+  managed: false
+comms:
+  roapi:
+    enable: true
+```
+
+With `managed: false`, openmanetd never touches an adapter. It does not power one
+on either, so **your program must power the adapter on itself** each time it
+starts. A Bluetooth headset cannot be used on the node in that case. Pairing is a
+manual step with `bluetoothctl`.
