@@ -70,6 +70,10 @@ const (
 
 	startToneHz = 1000
 	stopToneHz  = 600
+
+	// lowestHz and highestHz enclose startToneHz, stopToneHz and every roapidevice.Pitch.
+	lowestHz  = 500
+	highestHz = 3500
 )
 
 const (
@@ -287,6 +291,9 @@ func toneInOrder(pcm []int16) (frames int, level float64) {
 		}
 
 		frames, level = good, sum/float64(sounding)
+		if frames == talkFrames {
+			break // no later beginning can hold more, and looking at each costs time
+		}
 	}
 
 	return frames, level
@@ -378,7 +385,9 @@ func sounds(pcm []int16) []int {
 }
 
 // pitch looks for the strongest frequency of a frame in steps of 25 Hz, half of what a frame
-// can tell apart, and then around it in steps of 1 Hz.
+// can tell apart, and then around it in steps of 1 Hz. It looks only where the tones of the
+// tests are, the node's beeps and the talk, because every other step costs time. A frame
+// with a sound outside that range still counts as one with sound.
 func pitch(frame []int16) int {
 	peak := int16(0)
 	for _, sample := range frame {
@@ -389,31 +398,56 @@ func pitch(frame []int16) int {
 		return 0
 	}
 
-	best, most := 0, 0.0
+	best, most := lowestHz, 0.0 // not 0, which says that the frame is silent
 	scan := func(from, to, step int) {
-		for hz := from; hz <= to; hz += step {
-			if p := power(frame, hz); p > most {
-				best, most = hz, p
+		for first := from; first <= to; first += together * step {
+			for i, p := range powers(frame, first, step) {
+				if hz := first + i*step; hz <= to && p > most {
+					best, most = hz, p
+				}
 			}
 		}
 	}
 
-	scan(25, audiopool.SampleRate/2, 25)
+	scan(lowestHz, highestHz, 25)
 	scan(best-24, best+24, 1)
 
 	return best
 }
 
-// power is the Goertzel algorithm: how strong one frequency is in a frame.
-func power(frame []int16, hz int) float64 {
-	turn := 2 * math.Cos(2*math.Pi*float64(hz)/float64(audiopool.SampleRate))
+// together is how many frequencies powers judges in one pass over a frame. The processor
+// works on them side by side, so they cost little more than one.
+const together = 4
 
-	var last, before float64
-	for _, sample := range frame {
-		last, before = float64(sample)+turn*last-before, last
+// powers returns how strong each of the frequencies first, first+step and so on is in frame,
+// by the Goertzel algorithm.
+func powers(frame []int16, first, step int) (found [together]float64) {
+	var turn [together]float64
+
+	for i := range turn {
+		turn[i] = 2 * math.Cos(2*math.Pi*float64(first+i*step)/float64(audiopool.SampleRate))
 	}
 
-	return last*last + before*before - turn*last*before
+	// Spelled out, because a loop over the frequencies for each sample is several times slower.
+	t0, t1, t2, t3 := turn[0], turn[1], turn[2], turn[3]
+
+	var a0, a1, a2, a3, b0, b1, b2, b3 float64
+
+	for _, sample := range frame {
+		s := float64(sample)
+		a0, b0 = s+t0*a0-b0, a0
+		a1, b1 = s+t1*a1-b1, a1
+		a2, b2 = s+t2*a2-b2, a2
+		a3, b3 = s+t3*a3-b3, a3
+	}
+
+	last, before := [together]float64{a0, a1, a2, a3}, [together]float64{b0, b1, b2, b3}
+
+	for i := range found {
+		found[i] = last[i]*last[i] + before[i]*before[i] - turn[i]*last[i]*before[i]
+	}
+
+	return found
 }
 
 // ─── The mesh ────────────────────────────────────────────────────────────────
