@@ -23,6 +23,16 @@ import (
 	"github.com/openmanet/openmanetd/internal/util/board"
 )
 
+// openHardwareAudio opens the sound card through cfg.startHardwareAudioFn when
+// set (test seam), and otherwise with startHardwareAudio.
+func (cfg *CommsConfig) openHardwareAudio(rt *CommsRuntime) (func(), error) {
+	if cfg.startHardwareAudioFn != nil {
+		return cfg.startHardwareAudioFn(rt)
+	}
+
+	return cfg.startHardwareAudio(rt)
+}
+
 // startHardwareAudio constructs an audio.Init bound to cfg/rt, builds the
 // per-port playback slots, and starts the malgo streams. Returns the cleanup
 // function that StartHardware produced (which the caller defers).
@@ -225,15 +235,10 @@ func (cfg *CommsConfig) initAudioIO(ctx context.Context, rt *CommsRuntime) func(
 		return nil
 	}
 
-	startHA := cfg.startHardwareAudioFn
-	if startHA == nil {
-		startHA = cfg.startHardwareAudio
-	}
-
 	var lastErr error
 
 	for attempt := 1; attempt <= audioInitAttempts; attempt++ {
-		cleanup, hwErr := startHA(rt)
+		cleanup, hwErr := cfg.openHardwareAudio(rt)
 		if hwErr == nil {
 			if attempt > 1 {
 				cfg.Log.Info().Int("attempt", attempt).Msg("comms: hardware audio init succeeded after retry")
@@ -304,12 +309,7 @@ func (cfg *CommsConfig) tryAudioRecovery(rt *CommsRuntime, attempt int) bool {
 		cfg.detectALSACard()
 	}
 
-	startHA := cfg.startHardwareAudioFn
-	if startHA == nil {
-		startHA = cfg.startHardwareAudio
-	}
-
-	cleanup, err := startHA(rt)
+	cleanup, err := cfg.openHardwareAudio(rt)
 	if err != nil {
 		logEvent := cfg.Log.Debug()
 		if attempt == 1 {

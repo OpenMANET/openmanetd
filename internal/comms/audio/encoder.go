@@ -217,6 +217,7 @@ type captureOpener func(onFrame func(samples []int16)) (captureStream, error)
 // ROIP control source can drive PTT off the same always-on capture.
 type BroadcastEncoder struct {
 	s                captureStream
+	created          time.Time // never written again
 	encCh            chan *[]int16
 	done             chan struct{}
 	deps             Deps
@@ -232,6 +233,7 @@ type BroadcastEncoder struct {
 	encodeDurCount   atomic.Int64
 	captureLateCount atomic.Int64
 	lastCaptureNs    atomic.Int64
+	lastFrame        atomic.Int64 // when the last frame came, in ns after created
 	txEnabled        atomic.Bool
 	overBudgetWarned atomic.Bool
 }
@@ -247,9 +249,10 @@ var _ device.AudioStream = (*BroadcastEncoder)(nil)
 // encoder itself has no dependency on the audio backend.
 func NewBroadcastEncoder(deps Deps, open captureOpener) (*BroadcastEncoder, error) {
 	be := &BroadcastEncoder{
-		deps:  deps,
-		encCh: make(chan *[]int16, broadcastEncoderChanDepth),
-		done:  make(chan struct{}),
+		created: time.Now(),
+		deps:    deps,
+		encCh:   make(chan *[]int16, broadcastEncoderChanDepth),
+		done:    make(chan struct{}),
 	}
 
 	s, err := open(be.captureCallback)
@@ -340,7 +343,9 @@ func (be *BroadcastEncoder) SetTxEnabled(v bool) {
 //  3. Copy the int16 frame into a pooled buffer and non-blockingly hand
 //     it to the encode goroutine via encCh.
 func (be *BroadcastEncoder) captureCallback(in []int16) {
-	be.recordCaptureArrival(time.Now())
+	now := time.Now()
+	be.recordCaptureArrival(now)
+	be.recordLastFrame(now)
 
 	// Optional VOX tap. The ROIP VOX consumer (control/roip.go) operates on
 	// float32 frames for RMS energy. This is a boundary conversion off the
@@ -503,6 +508,20 @@ func (be *BroadcastEncoder) recordCaptureArrival(now time.Time) {
 	}
 }
 
+// LastFrameAt returns when the last frame came from the sound card, and the time of Start
+// until the first one. Frames come whether the TX gate is open or not, so a time that
+// stands still means that the card is gone. Unlike the statistics of a TX cycle, it is not
+// reset by SetTxEnabled.
+func (be *BroadcastEncoder) LastFrameAt() time.Time {
+	return be.created.Add(time.Duration(be.lastFrame.Load()))
+}
+
+// recordLastFrame keeps the distance to created instead of the time itself. That way
+// LastFrameAt returns a monotonic time, which does not move when the clock is set.
+func (be *BroadcastEncoder) recordLastFrame(now time.Time) {
+	be.lastFrame.Store(int64(now.Sub(be.created)))
+}
+
 // recordEncodeDuration accumulates the encode-time stats and emits a
 // one-shot Warn the first time a frame crosses the per-frame budget
 // within a Start/Stop cycle. Lock-free: max is updated via a CAS loop,
@@ -540,6 +559,8 @@ func (be *BroadcastEncoder) recordEncodeDuration(d time.Duration) {
 // to Stop; SetTxEnabled gates whether captured frames are forwarded to
 // the Opus encoder.
 func (be *BroadcastEncoder) Start() error {
+	be.recordLastFrame(time.Now()) // before the first frame can come
+
 	if err := be.s.Start(); err != nil {
 		return fmt.Errorf("broadcast stream start: %w", err)
 	}

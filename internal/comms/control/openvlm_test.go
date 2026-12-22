@@ -462,6 +462,74 @@ func TestOpenVLMSource_AuxChannel_ClosedOnContextCancel(t *testing.T) {
 	}
 }
 
+// ─── OpenReporter ─────────────────────────────────────────────────────────────
+
+func TestOpenVLM_Opened(t *testing.T) {
+	// opened returns the source's channel, and fails when it has none.
+	opened := func(t *testing.T, src EventSource) <-chan struct{} {
+		t.Helper()
+
+		reporter, ok := src.(OpenReporter)
+		if !ok {
+			t.Fatalf("%T does not implement OpenReporter", src)
+		}
+
+		return reporter.Opened()
+	}
+
+	t.Run("opened", func(t *testing.T) {
+		release := make(chan struct{})
+		src := NewOpenVLMSourceWithOpener(func(_, _ uint16, _ string) (HIDDevice, error) {
+			<-release
+
+			return newMockHIDDevice(), nil
+		}, zerolog.Nop())
+
+		ctx, cancel := context.WithCancel(context.Background())
+		events := src.Events(ctx)
+
+		t.Cleanup(func() {
+			cancel()
+
+			for range events {
+			}
+		})
+
+		select {
+		case <-opened(t, src):
+			t.Error("Opened was closed before the device was open")
+		default:
+		}
+
+		close(release)
+
+		select {
+		case <-opened(t, src):
+		case <-time.After(5 * time.Second):
+			t.Error("Opened was not closed after the device was open")
+		}
+	})
+
+	t.Run("open fails", func(t *testing.T) {
+		src := NewOpenVLMSourceWithOpener(openerFailing(errors.New("no device")), zerolog.Nop())
+
+		for range src.Events(context.Background()) {
+		}
+
+		select {
+		case <-opened(t, src):
+			t.Error("Opened was closed although the device could not be opened")
+		default:
+		}
+	})
+
+	t.Run("production constructor", func(t *testing.T) {
+		if opened(t, NewOpenVLMSource(zerolog.Nop())) == nil {
+			t.Error("Opened is nil, so it would never be closed")
+		}
+	})
+}
+
 // ─── ALSA card detection tests ───────────────────────────────────────────────
 
 func TestDetectAndSetALSACardFromRoot_NoCards(t *testing.T) {
@@ -655,6 +723,88 @@ func TestDetectAndSetALSACard_FallsBackToRoot(t *testing.T) {
 	// both the FromSys (likely false) and FromRoot fallback paths without
 	// crashing.
 	DetectAndSetALSACard(zerolog.Nop())
+}
+
+// ─── ForgetDetectedALSACard ───────────────────────────────────────────────────
+
+func TestForgetDetectedALSACard(t *testing.T) {
+	fromSys := func(t *testing.T) {
+		t.Helper()
+
+		if !DetectAndSetALSACardFromSys(mkOpenVLMSysFS("1-1", "0d8c", "0012", "1-1:1.0", 4), zerolog.Nop()) {
+			t.Fatal("no card found")
+		}
+	}
+
+	fromRoot := func(t *testing.T) {
+		t.Helper()
+
+		root := t.TempDir()
+		if err := os.Mkdir(filepath.Join(root, "card3"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(filepath.Join(root, "card3", "usbid"), []byte("0d8c:0012\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		DetectAndSetALSACardFromRoot(root, zerolog.Nop())
+	}
+
+	setenv := func(value string) func(t *testing.T) {
+		return func(t *testing.T) {
+			t.Helper()
+
+			if err := os.Setenv("ALSA_CARD", value); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	tests := []struct {
+		name  string
+		steps []func(t *testing.T)
+		want  string // "" means not set
+	}{
+		{"found in sysfs", []func(t *testing.T){fromSys}, ""},
+		{"found in procfs", []func(t *testing.T){fromRoot}, ""},
+		{"nothing set", nil, ""},
+		{"set by the operator", []func(t *testing.T){setenv("7")}, "7"},
+		{"set by the operator before detection", []func(t *testing.T){setenv("7"), fromSys, fromRoot}, "7"},
+		{"changed after detection", []func(t *testing.T){fromSys, setenv("7")}, "7"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ALSA_CARD", "") // puts the old value back after the test
+			os.Unsetenv("ALSA_CARD")  //nolint:errcheck
+
+			for _, step := range tc.steps {
+				step(t)
+			}
+
+			ForgetDetectedALSACard()
+
+			if got, set := os.LookupEnv("ALSA_CARD"); got != tc.want || set != (tc.want != "") {
+				t.Errorf("ALSA_CARD = %q (set: %t), want %q", got, set, tc.want)
+			}
+		})
+	}
+
+	// What was forgotten once is not forgotten again: the operator may set the number that
+	// detection had found.
+	t.Run("only once", func(t *testing.T) {
+		t.Setenv("ALSA_CARD", "")
+		os.Unsetenv("ALSA_CARD") //nolint:errcheck
+
+		fromSys(t)
+		ForgetDetectedALSACard()
+		setenv("4")(t)
+		ForgetDetectedALSACard()
+
+		if got := os.Getenv("ALSA_CARD"); got != "4" {
+			t.Errorf("ALSA_CARD = %q, want 4", got)
+		}
+	})
 }
 
 // ─── OpenVLM short-report test ─────────────────────────────────────────────────

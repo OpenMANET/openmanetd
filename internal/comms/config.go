@@ -118,6 +118,10 @@ type CommsRuntime struct { //nolint:govet // fieldalignment: mu must sit directl
 	// never written again.
 	radio *radioPath
 
+	// deviceConnected reports whether a radio device is connected through ROAPI. Read by
+	// runHeadset only, set before Run and never written again. Nil means that none is.
+	deviceConnected func() bool
+
 	// mu protects broadcastStream. It is written at startup by
 	// initAudioIO/startHardwareAudio and again by the Run loop's audio
 	// recovery path; it is read from the Run goroutine (transmit paths)
@@ -190,6 +194,7 @@ type CommsConfig struct {
 	// value, defaulting to disabled), and clears mute switches. Invoked
 	// after ALSA card detection in Start and again after every successful
 	// in-run audio recovery — a USB replug resets the card's mixer state.
+	// runHeadset invokes it each time it has opened the sound card.
 	// The manager wires it whenever a hardware mixer accessor exists; the
 	// closure re-reads config at every invocation, so levels first
 	// persisted mid-run still reach later recoveries. Nil only when no
@@ -202,6 +207,9 @@ type CommsConfig struct {
 	// detectALSACardFn overrides ALSA card auto-detection for tests. When
 	// nil, detectALSACard falls back to control.DetectAndSetALSACard(cfg.Log).
 	detectALSACardFn func()
+	// eventSourceFn overrides buildEventSource in runHeadset for tests. It gets the
+	// logger that the source has to use.
+	eventSourceFn func(log zerolog.Logger) (control.EventSource, error)
 	// readUDPDropsFn overrides the /proc/net/udp kernel-drop scan for
 	// tests. When nil, readUDPDrops falls back to readUDPSocketDrops.
 	readUDPDropsFn func(localPort int) (int64, error)
@@ -238,6 +246,9 @@ type CommsConfig struct {
 	CaptureFramesPerBuffer   int
 	CaptureLatencyMs         int
 	PacketLossPerc           int
+	// RoapiMaxTalk ends a talk of the headset that has gone on for this long while a
+	// radio device is connected, which cannot transmit meanwhile. Zero means no limit.
+	RoapiMaxTalk time.Duration
 	// DSCP is applied to both sender sockets of every Send-enabled port
 	// at build time (IP_TOS = DSCP<<2, SO_PRIORITY = 256 + DSCP>>3). The
 	// config layer resolves absent-vs-zero before this struct is built:
@@ -248,7 +259,8 @@ type CommsConfig struct {
 	// audioRecoveryInterval is the Run-loop ticker period for re-attempting
 	// hardware audio init after startup failed (OpenVLM unplugged at boot,
 	// transient ALSA error). <= 0 disables in-run recovery; applyDefaults
-	// sets the production value.
+	// sets the production value. runHeadset, which must have a value > 0,
+	// waits as long between two attempts.
 	audioRecoveryInterval time.Duration
 	// webStatInterval overrides the webPlayoutLoop stat-reporting ticker
 	// period for tests. <= 0 (production) uses webStatDefaultInterval.
@@ -299,6 +311,7 @@ func NewComms(cfg CommsConfig) *CommsConfig {
 		ROIPVOXThreshold:         cfg.ROIPVOXThreshold,
 		ROIPVOXHoldTime:          cfg.ROIPVOXHoldTime,
 		ROIPMaxTXDuration:        cfg.ROIPMaxTXDuration,
+		RoapiMaxTalk:             cfg.RoapiMaxTalk,
 		HalfDuplexThreshold:      cfg.HalfDuplexThreshold,
 		EncoderComplexity:        cfg.EncoderComplexity,
 		PacketLossPerc:           cfg.PacketLossPerc,

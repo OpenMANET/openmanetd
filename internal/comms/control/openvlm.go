@@ -135,7 +135,10 @@ type OpenVLMSource struct {
 	log    zerolog.Logger
 	opener HIDOpener
 	auxCh  chan AuxEvent
+	opened chan struct{} // closed once the device is open
 }
+
+var _ OpenReporter = (*OpenVLMSource)(nil)
 
 const openvlmAuxBufSize = 8
 
@@ -148,6 +151,7 @@ func NewOpenVLMSource(log zerolog.Logger) EventSource {
 		log:    log,
 		opener: DefaultHIDOpener,
 		auxCh:  make(chan AuxEvent, openvlmAuxBufSize),
+		opened: make(chan struct{}),
 	}
 }
 
@@ -158,12 +162,16 @@ func NewOpenVLMSourceWithOpener(opener HIDOpener, log zerolog.Logger) EventSourc
 		log:    log,
 		opener: opener,
 		auxCh:  make(chan AuxEvent, openvlmAuxBufSize),
+		opened: make(chan struct{}),
 	}
 }
 
 // AuxEvents implements AuxEventSource. The returned channel is closed when
 // the goroutine started by Events exits (context cancel or read error).
 func (s *OpenVLMSource) AuxEvents() <-chan AuxEvent { return s.auxCh }
+
+// Opened implements OpenReporter.
+func (s *OpenVLMSource) Opened() <-chan struct{} { return s.opened }
 
 // emitAux performs a non-blocking send to the aux channel. If no consumer
 // is attached or the buffer is full, the event is dropped with a debug log;
@@ -240,6 +248,7 @@ func (s *OpenVLMSource) Events(ctx context.Context) <-chan PTTEvent { //nolint:g
 
 		s.log.Info().Msgf("OpenVLM: opened HID device VID=0x%04X PID=0x%04X",
 			OpenVLMVendorID, OpenVLMProductID)
+		close(s.opened)
 
 		buf := make([]byte, OpenVLMReportSize)
 		prevGPIO3 := false
@@ -334,6 +343,43 @@ func (s *OpenVLMSource) Events(ctx context.Context) <-chan PTTEvent { //nolint:g
 
 // ─── OpenVLM ALSA card detection ──────────────────────────────────────────────
 
+// detectedALSACard is the number that detection last put into ALSA_CARD, whoever asked for
+// the detection, or "" when there is none to forget.
+//
+//nolint:gochecknoglobals,govet // the environment variable that it describes outlives a restart of comms; fieldalignment: mu stays above the field that it protects
+var detectedALSACard struct {
+	mu     sync.Mutex // protects number, and ALSA_CARD while it is compared with number
+	number string
+}
+
+// setDetectedALSACard puts the number of the card that was found into ALSA_CARD.
+func setDetectedALSACard(number string) error {
+	detectedALSACard.mu.Lock()
+	defer detectedALSACard.mu.Unlock()
+
+	if err := os.Setenv("ALSA_CARD", number); err != nil {
+		return fmt.Errorf("set ALSA_CARD: %w", err)
+	}
+
+	detectedALSACard.number = number
+
+	return nil
+}
+
+// ForgetDetectedALSACard unsets ALSA_CARD if detection has set its current value, so that
+// the next detection looks again: a card that is unplugged can come back under another
+// number. A value that the operator has set stays.
+func ForgetDetectedALSACard() {
+	detectedALSACard.mu.Lock()
+	defer detectedALSACard.mu.Unlock()
+
+	if detectedALSACard.number != "" && os.Getenv("ALSA_CARD") == detectedALSACard.number {
+		_ = os.Unsetenv("ALSA_CARD") // cannot fail on Linux
+	}
+
+	detectedALSACard.number = ""
+}
+
 // DetectAndSetALSACard probes /proc/asound/card*/usbid to locate the OpenVLM
 // by its VID:PID and sets the ALSA_CARD environment variable to its card
 // number. If ALSA_CARD is already present it is left unchanged.
@@ -369,7 +415,7 @@ func DetectAndSetALSACardFromSys(fsys fs.FS, log zerolog.Logger) bool {
 		}
 
 		cardNum := strconv.Itoa(d.ALSACardIdx)
-		if setErr := os.Setenv("ALSA_CARD", cardNum); setErr != nil {
+		if setErr := setDetectedALSACard(cardNum); setErr != nil {
 			log.Error().Err(setErr).Msg("OpenVLM: failed to set ALSA_CARD")
 
 			return false
@@ -429,7 +475,7 @@ func DetectAndSetALSACardFromRoot(root string, log zerolog.Logger) {
 			continue
 		}
 
-		if setErr := os.Setenv("ALSA_CARD", cardNum); setErr != nil {
+		if setErr := setDetectedALSACard(cardNum); setErr != nil {
 			log.Error().Err(setErr).Msg("OpenVLM: failed to set ALSA_CARD")
 
 			return
