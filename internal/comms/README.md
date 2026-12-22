@@ -838,13 +838,13 @@ What the node does while ROAPI is active:
   [API Authentication](../../docs/api-authentication.md#the-roapi-device-token).
 - **Talk group.** The node saves the last selection in `comms.roapi.talkgroup`
   once it has stood for 3 s, and when comms stops. A power cut within those 3 s
-  loses it. After a restart the node comes back with the saved group. The selector of a Raven has the
-  last word: its position is applied after that. Turning sending or receiving on
-  or off for a single group is not saved. A saved group that no longer exists is
-  warned about at every start. To clear it, select a group other than the active
-  one: selecting the active group changes nothing and saves nothing. Or stop
-  openmanetd, delete `comms.roapi.talkgroup` from the config file and start it
-  again.
+  loses it. After a restart the node comes back with the saved group. The
+  selector of a Raven has the last word: its position is applied after that.
+  Turning sending or receiving on or off for a single group is not saved. A
+  saved group that no longer exists is warned about at every start. To clear it,
+  select a group other than the active one: selecting the active group changes
+  nothing and saves nothing. Or stop openmanetd, delete `comms.roapi.talkgroup`
+  from the config file and start it again.
 - **Time limit.** `comms.roapi.maxTalkSeconds` limits a talk of the device and
   each talk that is sent to it. While a device is connected, it also ends a talk
   of the headset, with the stop tone, because the device cannot talk meanwhile.
@@ -1022,19 +1022,20 @@ maximum, overriding the EEPROM's +8 dB boot value by design. AGC
 defaults to **disabled** when `comms.audio.agc` is unset, so the
 CM108B's automatic capture gain never rides along silently on a fresh
 install or after a USB replug resets the chip. The re-apply runs once
-after `control.DetectAndSetALSACard` in `Start()`, and again after every
-successful in-run audio recovery (a USB replug resets the card's mixer
-state). While ROAPI is active with a headset, it runs instead each time the
-headset's sound card is opened. With the `none` source it never runs. `ApplyStartup` applies the speaker, mic, and AGC fields as three
-independent `Apply` calls rather than one combined write, so a missing
-control for one field cannot block the others from landing. It then
-forces every resolvable playback/capture switch control on — with no
-mute exposed anywhere in the API, this is the only recovery from an
-out-of-band `alsamixer` mute — and finally logs the card's full mixer
-control enumeration at Debug, which is the field diagnostic for
-matching an unfamiliar card's raw element names against the candidate
-lists above. Every step swallows and logs its own errors; a mixer
-failure at startup must never block audio.
+after `control.DetectAndSetALSACard` in `Start()`, and again after
+every successful in-run audio recovery (a USB replug resets the card's
+mixer state). While ROAPI is active with a headset, it runs instead
+each time the headset's sound card is opened. With the `none` source
+it never runs. `ApplyStartup` applies the speaker, mic, and AGC fields
+as three independent `Apply` calls rather than one combined write, so
+a missing control for one field cannot block the others from landing.
+It then forces every resolvable playback/capture switch control on —
+with no mute exposed anywhere in the API, this is the only recovery
+from an out-of-band `alsamixer` mute — and finally logs the card's
+full mixer control enumeration at Debug, which is the field diagnostic
+for matching an unfamiliar card's raw element names against the
+candidate lists above. Every step swallows and logs its own errors; a
+mixer failure at startup must never block audio.
 
 ### AGC and manual mic volume
 

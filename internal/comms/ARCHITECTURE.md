@@ -470,7 +470,7 @@ Owns the start/stop lifecycle.
 ```go
 type CommsManager struct { … }
 
-func NewCommsManager(cfg *config.Config, log zerolog.Logger) *CommsManager
+func NewCommsManager(cfg *config.Config, logger zerolog.Logger, mixer *alsa.Volume) *CommsManager
 func (m *CommsManager) Enable() error  // synchronous Validate; bg Start
 func (m *CommsManager) Disable()       // cancels ctx and waits
 func (m *CommsManager) IsRunning() bool
@@ -837,10 +837,12 @@ malgo capture callback (audio thread, every 20 ms for as long as the capture
     select { case *tapPtr <- fp: | default: audiopool.ReturnFloat32(fp) }
   │
   ▼
+  framesCaptured.Add(1)                      ← counted with the gate closed, too
+  │
+  ▼
   TX gate (txEnabled) closed?  → return
   │
   ▼
-  framesCaptured.Add(1)
   fp := audiopool.Int16Pool.Get(); copy(*fp, in)
   │
   ▼
@@ -2174,8 +2176,8 @@ true: ROAPI is active and the source has a sound card. Each round builds a new
 (`control.OpenReporter`), opens the sound card, and waits for the microphone's
 first frame. Closing it ends only the headset's transmission. The next round
 begins `audioRecoveryInterval` (10 s) later. After the first failure the source,
-the sound code and the mixer's startup re-apply log at debug level (`quietLog`), or a node without a headset
-would fill its log.
+the sound code and the mixer's startup re-apply log at debug level (`quietLog`),
+or a node without a headset would fill its log.
 
 ### Shutdown
 

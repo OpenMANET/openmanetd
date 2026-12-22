@@ -268,7 +268,8 @@ A radio left keyed blocks its channel for everyone. These rules prevent that.
    the same talk then goes on, you may key again, but not while your radio is
    receiving. You may also ignore the rest of it.
 4. **If your radio was already receiving when a talk from the node started,
-   refuse the whole talk.** Do not key later in that talk.
+   refuse the whole talk.** Do not key later in that talk. There is no message for
+   this: send the node nothing about it.
 5. **Never send the node audio that came from the node.** If your radio hears its
    own transmission, or a repeat of it, do not pass it back.
 
@@ -280,11 +281,15 @@ A radio left keyed blocks its channel for everyone. These rules prevent that.
   goes quiet is then heard late rather than not at all. The node drops the audio
   of a refused talk, so send the audio of the granted `talk_id` from then on.
 - **A `talk_start` during a granted talk** is granted too and continues that talk.
-  Its `talk_id` replaces the earlier one, and audio must carry it from then on. The
-  time limit goes on from the first `talk_start` that was granted.
+  Its `talk_id` replaces the earlier one, and `audio` and `talk_end` must carry it
+  from then on. A `talk_end` with the earlier number does not end the talk, which
+  then holds the channel until 500 ms have passed without audio. The time limit
+  goes on from the first `talk_start` that was granted.
 - **`TALK_REASON_NOT_PERMITTED`** means the node cannot send at all. The operator
   has to turn sending on for a talk group. It refuses a `talk_start`, or comes in
-  `talk_stopped` when sending is turned off while you talk.
+  `talk_stopped` when sending is turned off while you talk. The node does not tell
+  you when sending is on again, so send a `talk_start` the next time your radio
+  hears someone.
 - **After `talk_stopped`**, the node no longer uses the audio of that talk.
 - **After `TALK_REASON_AUDIO_STOPPED`**, you may send `talk_start` again at once,
   with a new `talk_id`, if your radio still hears someone. The stopped talk needs
