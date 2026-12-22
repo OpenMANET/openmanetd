@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -240,9 +241,31 @@ func (h *headset) discardPresses() (stop func() bool) {
 	}
 }
 
+// findCard points ALSA_CARD at the headset's sound card. The button of an OpenVLM can be
+// there a moment before its sound card is listed, and without ALSA_CARD the sound can open
+// on another card, so there it looks a second time. With other sources, finding none is
+// normal.
+func (h *headset) findCard(ctx context.Context) error {
+	h.cfg.detectALSACard()
+
+	if h.cfg.ControlSource != defaultCtrlSrc || os.Getenv("ALSA_CARD") != "" {
+		return nil
+	}
+
+	if !sleepCtx(ctx, h.cfg.audioInitRetryDelay) {
+		return fmt.Errorf("find the sound card: %w", ctx.Err())
+	}
+
+	h.cfg.detectALSACard()
+
+	return nil
+}
+
 // openSound finds the sound card, opens it and sets its levels.
 func (h *headset) openSound(ctx context.Context, tries int) error {
-	h.cfg.detectALSACard()
+	if err := h.findCard(ctx); err != nil {
+		return err
+	}
 
 	for {
 		cleanup, err := h.cfg.openHardwareAudio(h.rt)

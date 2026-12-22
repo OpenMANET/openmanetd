@@ -657,6 +657,133 @@ func TestHeadset_CardMissing(t *testing.T) {
 	})
 }
 
+// The button of an OpenVLM can be there before its sound card is listed.
+func TestHeadset_CardListedLate(t *testing.T) {
+	// newHeadset returns a headset with this ControlSource, whose card is listed in root.
+	newHeadset := func(t *testing.T, source, root string) *fakeHeadset {
+		t.Helper()
+
+		h := newFakeHeadset(t)
+		h.cfg.ControlSource = source
+		h.cfg.detectALSACardFn = func() {
+			h.step("card detected")
+			control.DetectAndSetALSACardFromRoot(root, zerolog.Nop())
+		}
+
+		return h
+	}
+
+	// search returns the detections and the tries of the sound since the last call, and the
+	// card that was tried last.
+	search := func(h *fakeHeadset) (names []string, card string) {
+		for _, s := range h.takeSteps() {
+			switch s.name {
+			case "card detected":
+				names = append(names, s.name)
+			case "sound opens":
+				names = append(names, s.name)
+				card = s.card
+			}
+		}
+
+		return names, card
+	}
+
+	const wait = defaultAudioInitRetryDelay
+
+	t.Run("listed after the first look", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			root := t.TempDir()
+			h := newHeadset(t, defaultCtrlSrc, root)
+			h.run()
+
+			plugInCard(t, root, "1")
+			time.Sleep(wait - 1)
+
+			names, _ := search(h)
+			assert.Equal(t, []string{"card detected"}, names)
+			assert.False(t, h.rt.radio.headsetOn.Load())
+
+			time.Sleep(1)
+
+			names, card := search(h)
+			assert.Equal(t, []string{"card detected", "sound opens"}, names)
+			assert.Equal(t, "1", card)
+			h.requirePresent()
+		})
+	})
+
+	t.Run("never listed", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := newHeadset(t, defaultCtrlSrc, t.TempDir())
+			h.nextSound(func() error { return errors.New("no card") })
+			h.run()
+
+			// The first attempt looks twice and then tries the default card three times.
+			for i, want := range [][]string{
+				{"card detected"}, {"card detected", "sound opens"}, {"sound opens"}, {"sound opens"},
+			} {
+				names, card := search(h)
+				assert.Equal(t, want, names, "after %d waits", i)
+				assert.Empty(t, card)
+				time.Sleep(wait)
+			}
+
+			// Later attempts look twice as well, and try it once.
+			time.Sleep(defaultAudioRecoveryInterval)
+
+			names, _ := search(h)
+			assert.Equal(t, []string{"card detected", "card detected", "sound opens"}, names)
+
+			h.nextSound(nil)
+			time.Sleep(defaultAudioRecoveryInterval + wait)
+			h.requirePresent()
+		})
+	})
+
+	for name, tc := range map[string]struct {
+		source string
+		listed bool
+		value  string // ALSA_CARD before the start
+		want   string // the card that is opened
+	}{
+		"listed at the first look": {source: defaultCtrlSrc, listed: true, want: "1"},
+		"operator's value":         {source: defaultCtrlSrc, value: "7", want: "7"},
+		"nanoptt":                  {source: defaultControlSourceNanoPTT},
+	} {
+		t.Run("one look: "+name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				root := t.TempDir()
+				if tc.listed {
+					plugInCard(t, root, "1")
+				}
+
+				h := newHeadset(t, tc.source, root)
+				t.Setenv("ALSA_CARD", tc.value) // empty counts as unset
+				h.run()
+
+				names, card := search(h)
+				assert.Equal(t, []string{"card detected", "sound opens"}, names)
+				assert.Equal(t, tc.want, card)
+				h.requirePresent()
+			})
+		})
+	}
+
+	t.Run("stopped between the looks", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := newHeadset(t, defaultCtrlSrc, t.TempDir())
+			stop := h.run()
+
+			time.Sleep(wait - 1)
+			h.takeSteps()
+			stop() // which must take no time
+			assert.Equal(t, []string{"button closed"}, h.takeNames())
+			h.assertGone()
+		})
+	})
+}
+
 func TestHeadset_CardOpensOnTheLastTry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var logs headsetLog
@@ -864,23 +991,23 @@ func TestHeadset_BackAfterLoss(t *testing.T) {
 	})
 }
 
-func TestHeadset_BackUnderAnotherCard(t *testing.T) {
-	// plugIn makes the OpenVLM card n, and the only card.
-	plugIn := func(t *testing.T, root, n string) {
-		t.Helper()
+// plugInCard makes the OpenVLM card n, and the only card that root lists.
+func plugInCard(t *testing.T, root, n string) {
+	t.Helper()
 
-		old, err := filepath.Glob(filepath.Join(root, "card*"))
-		require.NoError(t, err)
+	old, err := filepath.Glob(filepath.Join(root, "card*"))
+	require.NoError(t, err)
 
-		for _, dir := range old {
-			require.NoError(t, os.RemoveAll(dir))
-		}
-
-		dir := filepath.Join(root, "card"+n)
-		require.NoError(t, os.Mkdir(dir, 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "usbid"), []byte("0d8c:0012\n"), 0o644))
+	for _, dir := range old {
+		require.NoError(t, os.RemoveAll(dir))
 	}
 
+	dir := filepath.Join(root, "card"+n)
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "usbid"), []byte("0d8c:0012\n"), 0o644))
+}
+
+func TestHeadset_BackUnderAnotherCard(t *testing.T) {
 	// cards returns the value of ALSA_CARD at each step of this name.
 	cards := func(steps []headsetStep, name string) []string {
 		var found []string
@@ -896,7 +1023,7 @@ func TestHeadset_BackUnderAnotherCard(t *testing.T) {
 
 	eachLoss(t, func(t *testing.T, h *fakeHeadset, lose func()) {
 		root := t.TempDir()
-		plugIn(t, root, "1")
+		plugInCard(t, root, "1")
 
 		h.cfg.detectALSACardFn = func() { control.DetectAndSetALSACardFromRoot(root, zerolog.Nop()) }
 		h.run()
@@ -910,7 +1037,7 @@ func TestHeadset_BackUnderAnotherCard(t *testing.T) {
 		assert.False(t, set)
 		assert.Equal(t, []string{"1"}, cards(h.takeSteps(), "sound closed"), "forgotten only after the sound is closed")
 
-		plugIn(t, root, "2")
+		plugInCard(t, root, "2")
 		time.Sleep(defaultAudioRecoveryInterval)
 		h.requirePresent()
 		assert.Equal(t, []string{"2"}, cards(h.takeSteps(), "sound opens"))
@@ -920,7 +1047,7 @@ func TestHeadset_BackUnderAnotherCard(t *testing.T) {
 	t.Run("sound never opened", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			root := t.TempDir()
-			plugIn(t, root, "1")
+			plugInCard(t, root, "1")
 
 			h := newFakeHeadset(t)
 			h.cfg.detectALSACardFn = func() { control.DetectAndSetALSACardFromRoot(root, zerolog.Nop()) }
@@ -936,7 +1063,7 @@ func TestHeadset_BackUnderAnotherCard(t *testing.T) {
 			time.Sleep(2 * defaultAudioInitRetryDelay)
 			h.assertGone()
 
-			plugIn(t, root, "2")
+			plugInCard(t, root, "2")
 			time.Sleep(defaultAudioRecoveryInterval)
 			h.requirePresent()
 		})
@@ -945,7 +1072,7 @@ func TestHeadset_BackUnderAnotherCard(t *testing.T) {
 	t.Run("operator's value", func(t *testing.T) {
 		eachLoss(t, func(t *testing.T, h *fakeHeadset, lose func()) {
 			root := t.TempDir()
-			plugIn(t, root, "1")
+			plugInCard(t, root, "1")
 			t.Setenv("ALSA_CARD", "7")
 
 			h.cfg.detectALSACardFn = func() { control.DetectAndSetALSACardFromRoot(root, zerolog.Nop()) }
