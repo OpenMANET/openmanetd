@@ -389,3 +389,14 @@
   }
   .topo-node circle { transition: none; }
 }
+
+.topo-ip-link {
+  color: var(--accent);
+  text-decoration: none;
+  border-bottom: 1px dashed rgba(0, 229, 255, 0.45);
+}
+
+.topo-ip-link:hover {
+  color: var(--text);
+  border-bottom-style: solid;
+}
