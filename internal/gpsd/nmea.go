@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"net/netip"
 )
 
 // ToNMEA converts the current position to NMEA GGA format
@@ -117,9 +118,8 @@ func calculateNMEAChecksum(sentence string) byte {
 	return checksum
 }
 
-// sendRawNMEAToActiveDevices sends a raw NMEA sentence to all active DHCP lease devices.
+// sendRawNMEAToActiveDevices forwards a sentence to locally connected DHCP lease addresses.
 func (g *GPSService) sendRawNMEAToActiveDevices(sentence string) {
-	// Get current DHCP leases
 	leases, err := g.getDHCPLeases()
 	if err != nil {
 		g.Log.Debug().Err(err).Msg("Failed to get DHCP leases for NMEA distribution")
@@ -127,43 +127,37 @@ func (g *GPSService) sendRawNMEAToActiveDevices(sentence string) {
 		return
 	}
 
-	if len(leases.DHCPLeases) == 0 {
+	dial := g.dialNMEA
+	if dial == nil {
+		dial = net.Dial
+	}
+
+	payload := sentence + "\r\n"
+
+	for _, lease := range leases.DHCPLeases {
+		// Let the kernel resolve and cache neighbors instead of probing each
+		// leased address for every GPS sentence.
+		target, parseErr := netip.ParseAddr(lease.IPAddr)
+		if parseErr != nil || !target.Is4() || g.interfaceForAddr(target) == nil {
+			continue
+		}
+
+		g.sendNMEADatagram(dial, lease.IPAddr, payload)
+	}
+}
+
+func (g *GPSService) sendNMEADatagram(dial func(network, address string) (net.Conn, error), ipAddr, payload string) {
+	conn, err := dial("udp4", net.JoinHostPort(ipAddr, DefaultTAKGPSPort))
+	if err != nil {
+		g.Log.Debug().Err(err).Str("ip", ipAddr).Msg("Failed to dial UDP for NMEA")
+
 		return
 	}
 
-	// Send to each active device
-	for _, lease := range leases.DHCPLeases {
-		ipAddr := lease.IPAddr
+	_, err = conn.Write([]byte(payload))
+	_ = conn.Close() // The write result is reported below; the socket is not reused.
 
-		// Check if device is active via ARP
-		isActive := g.checkDeviceActive(ipAddr)
-		if !isActive {
-			continue
-		}
-
-		// Send raw NMEA sentence via UDP
-		addr, err := net.ResolveUDPAddr("udp", fmt.Sprintf("%s:%s", ipAddr, DefaultTAKGPSPort))
-		if err != nil {
-			g.Log.Debug().Err(err).Str("ip", ipAddr).Msg("Failed to resolve address for NMEA")
-
-			continue
-		}
-
-		conn, err := net.DialUDP("udp", nil, addr)
-		if err != nil {
-			g.Log.Debug().Err(err).Str("ip", ipAddr).Msg("Failed to dial UDP for NMEA")
-
-			continue
-		}
-
-		// Add newline to NMEA sentence
-		nmeaWithNewline := sentence + "\r\n"
-
-		_, err = conn.Write([]byte(nmeaWithNewline))
-		conn.Close()
-
-		if err != nil {
-			g.Log.Debug().Err(err).Str("ip", ipAddr).Msg("Failed to send raw NMEA")
-		}
+	if err != nil {
+		g.Log.Debug().Err(err).Str("ip", ipAddr).Msg("Failed to send raw NMEA")
 	}
 }
