@@ -45,12 +45,13 @@ const (
 type RoapiServiceClient interface {
 	// Carries one device's session. The first request must be Hello.
 	//
-	// The call is refused with FailedPrecondition when comms or ROAPI is off or
-	// ROAPI is not available with the node's control source, with
-	// ResourceExhausted when another device is connected, with InvalidArgument
-	// when the first message is not a valid Hello, and with DeadlineExceeded when
-	// no Hello arrives within 5 seconds. A wrong or missing token is HTTP 401. The
-	// call ends with Unavailable when comms stops or restarts.
+	// The call is refused with FailedPrecondition when comms or ROAPI is off, comms
+	// has failed, or ROAPI is not available with the node's control source, with
+	// Unavailable while comms starts, with ResourceExhausted when another device is
+	// connected, with InvalidArgument when the first message is not a valid Hello,
+	// and with DeadlineExceeded when no Hello arrives within 5 seconds. A wrong or
+	// missing token is HTTP 401. The call ends with Unavailable when comms stops or
+	// restarts.
 	//
 	// It needs HTTP/2. It accepts the device token and no other credential. No
 	// token is needed when authentication is turned off on the node.
@@ -110,12 +111,13 @@ func (c *roapiServiceClient) GetRoapiStatus(ctx context.Context, req *v1.GetRoap
 type RoapiServiceHandler interface {
 	// Carries one device's session. The first request must be Hello.
 	//
-	// The call is refused with FailedPrecondition when comms or ROAPI is off or
-	// ROAPI is not available with the node's control source, with
-	// ResourceExhausted when another device is connected, with InvalidArgument
-	// when the first message is not a valid Hello, and with DeadlineExceeded when
-	// no Hello arrives within 5 seconds. A wrong or missing token is HTTP 401. The
-	// call ends with Unavailable when comms stops or restarts.
+	// The call is refused with FailedPrecondition when comms or ROAPI is off, comms
+	// has failed, or ROAPI is not available with the node's control source, with
+	// Unavailable while comms starts, with ResourceExhausted when another device is
+	// connected, with InvalidArgument when the first message is not a valid Hello,
+	// and with DeadlineExceeded when no Hello arrives within 5 seconds. A wrong or
+	// missing token is HTTP 401. The call ends with Unavailable when comms stops or
+	// restarts.
 	//
 	// It needs HTTP/2. It accepts the device token and no other credential. No
 	// token is needed when authentication is turned off on the node.
