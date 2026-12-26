@@ -523,9 +523,12 @@ func TestSession_StallIsNotSilence(t *testing.T) {
 	}
 }
 
+// TestSession_AnyMessageKeepsItAlive: each kind of message restarts the 15 s. The device
+// answers no heartbeat, because the answer would keep the session alive by itself, so the
+// session ends after 20 s in any case.
 func TestSession_AnyMessageKeepsItAlive(t *testing.T) {
 	sends := map[string]func(d *fakeDevice){
-		"heartbeat":    func(d *fakeDevice) { d.heartbeat() },
+		"heartbeat":    func(d *fakeDevice) { d.answer(0) },
 		"talk start":   func(d *fakeDevice) { d.talkStart(1) },
 		"audio":        func(d *fakeDevice) { d.audio(1, 1) },
 		"bad audio":    func(d *fakeDevice) { d.burst(1, 1, 3) },
@@ -536,18 +539,15 @@ func TestSession_AnyMessageKeepsItAlive(t *testing.T) {
 
 	for name, send := range sends {
 		t.Run(name, func(t *testing.T) {
-			runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
-				d := dial(t, e).between()
-				// A node that talks sends no heartbeats, so the device owes no answer to one.
-				// The answer would keep the session alive by itself.
-				n.mesh[0].say(roapi.FrameVoice, 57*50)
-
-				for range 3 {
-					time.Sleep(14 * time.Second)
-					send(d)
-				}
+			runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
+				d := dial(t, e)
 
 				time.Sleep(14 * time.Second)
+
+				d.answered = d.newestBeat() // or audio would answer it
+				send(d)
+
+				time.Sleep(5900 * time.Millisecond)
 				assert.False(t, ended(d.session))
 			})
 		})
@@ -573,8 +573,8 @@ func TestSession_NodeHeartbeat(t *testing.T) {
 }
 
 // TestSession_UnansweredHeartbeat: the node's heartbeats leave 5, 10, 15 s after the start
-// and so on, because nobody talks. The device sends its own all the time, so it is not
-// silent, and it reads everything, so nothing waits for it. Only its answers count.
+// and so on. The device sends its own all the time, so it is not silent, and it reads
+// everything, so nothing waits for it. Only its answers count.
 func TestSession_UnansweredHeartbeat(t *testing.T) {
 	const beat, limit, moment = 5 * time.Second, 15 * time.Second, time.Nanosecond
 
@@ -652,7 +652,9 @@ func TestSession_UnansweredHeartbeat(t *testing.T) {
 	// A device that has stopped reading in a talk must still get the end of it.
 	// Ending the talk takes a moment here. If the session ended first, the device would be
 	// gone by the time the end of the talk is queued.
-	run("while someone talks", func(t *testing.T, _ *roapi.Engine, n *fakeNode, d *fakeDevice) {
+	run("while the node talks", func(t *testing.T, _ *roapi.Engine, n *fakeNode, d *fakeDevice) {
+		began := time.Now()
+
 		d.owe(beat + time.Second)
 		n.mesh[0].say(roapi.FrameVoice, 20*50)
 		d.owe(limit - time.Second - moment)
@@ -660,10 +662,35 @@ func TestSession_UnansweredHeartbeat(t *testing.T) {
 
 		n.mesh[0].stall(time.Millisecond)
 		<-d.finished
+		assert.Equal(t, beat+limit+time.Millisecond, time.Since(began), "at once, and not after the talk")
 		require.ErrorIs(t, d.session.Err(), roapi.ErrHeartbeatUnanswered)
 
 		got := d.heard()
 		assert.Equal(t, "end 1", got[len(got)-1], "the talk ends before the session")
+	})
+
+	run("while the device talks", func(t *testing.T, e *roapi.Engine, n *fakeNode, d *fakeDevice) {
+		talk := func(total time.Duration) {
+			for range total / tick {
+				d.frame(1, roapi.FrameBytes)
+				time.Sleep(tick)
+			}
+		}
+
+		d.owe(beat + limit - 2*time.Second)
+		d.talkStart(1)
+		talk(2*time.Second - tick)
+		d.frame(1, roapi.FrameBytes)
+		time.Sleep(tick - moment)
+		require.False(t, ended(d.session), "too early")
+		require.True(t, n.deviceTransmits())
+
+		time.Sleep(moment)
+		require.True(t, ended(d.session), "too late")
+		require.ErrorIs(t, d.session.Err(), roapi.ErrHeartbeatUnanswered)
+		assert.False(t, n.deviceTransmits())
+		assert.Equal(t, each(1), n.talkTotals())
+		assert.Equal(t, roapi.TalkerNobody, e.Status().Talker)
 	})
 }
 
@@ -944,14 +971,14 @@ func TestSession_StalledReader(t *testing.T) {
 		})
 	})
 
-	// The longest it can take: the node has nothing to say until the next heartbeat.
+	// The longest it can take: nothing goes out until the next heartbeat.
 	t.Run("it took everything before", func(t *testing.T) {
 		runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
 			d := &fakeDevice{t: t, session: open(t, e)}
 			d.idle(5100 * time.Millisecond)
 			d.answer(takeOne(t, d))
 
-			d.idle(5*time.Second + almost)
+			d.idle(4900*time.Millisecond + almost)
 			assert.False(t, ended(d.session))
 
 			time.Sleep(past)
@@ -959,18 +986,20 @@ func TestSession_StalledReader(t *testing.T) {
 		})
 	})
 
-	// The shortest: the next message waits already. The messages are answers to requests to
-	// talk, so close together that the node sends no heartbeats. The device would answer
-	// those too late.
+	// The shortest: the next message waits already. Most are answers to requests to talk. An
+	// honest device could not answer the heartbeats yet, which wait as well. This one does, or
+	// the session would end for that reason.
 	t.Run("it takes a message now and then", func(t *testing.T) {
 		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
 			n.setBusy(true)
 
+			began := time.Now()
 			d := &fakeDevice{t: t, session: open(t, e)}
 			ask := func(total time.Duration) {
 				for i := range total / (100 * time.Millisecond) {
 					if i%20 == 0 {
 						d.talkStart(1)
+						d.answer(uint32(time.Since(began) / (5 * time.Second)))
 					}
 
 					time.Sleep(100 * time.Millisecond)
@@ -980,7 +1009,7 @@ func TestSession_StalledReader(t *testing.T) {
 			for range 5 {
 				ask(14 * time.Second)
 				require.False(t, ended(d.session), "slow, but not gone")
-				require.Zero(t, takeOne(t, d), "a heartbeat")
+				takeOne(t, d)
 			}
 
 			ask(almost)

@@ -11,16 +11,18 @@ import (
 const (
 	// frameInterval is the length of one frame, and the engine's tick.
 	frameInterval = 20 * time.Millisecond
-	// heartbeatAfter is how long the node sends nothing before it sends a heartbeat.
-	heartbeatAfter = 5 * time.Second
+	// heartbeatEvery is how often the node sends a heartbeat, whatever else it sends. If it
+	// did so only in a quiet moment, a device that has stopped reading could keep the slot for
+	// as long as something else goes out to it.
+	heartbeatEvery = 5 * time.Second
 	// silentAfter is how long the engine waits for any message from the device
 	// before it gives the device up.
 	silentAfter = 15 * time.Second
 	// stalledAfter is how long a message may wait for a device that takes none before the
 	// engine gives the device up. The stream handler takes one more than the device does,
-	// the one that it cannot send. What counts is the message, not the reading: while
-	// nobody talks, the connection's buffers can take all that the node sends to a device
-	// that has stopped reading. unansweredAfter is for that one.
+	// the one that it cannot send. What counts is the message, not the reading: the
+	// connection's buffers can take what the node sends in many seconds of a talk, or in
+	// hours without one. unansweredAfter is for a device that has stopped reading meanwhile.
 	stalledAfter = 15 * time.Second
 	// unansweredAfter is how long a heartbeat of the node may go without an answer before
 	// the engine gives the device up. Only the device can say that it still reads.
@@ -277,6 +279,7 @@ func (l *loop) activate() {
 	l.engine.deps.Connected(true)
 
 	l.downlink.asked = time.Now() // before the ticker starts, so that its first tick finds a frame due
+	l.beats.sent = l.downlink.asked
 	l.ticker.Reset(frameInterval)
 
 	l.logDevice().Msg("roapi: device connected")
@@ -367,9 +370,8 @@ func (l *loop) tick(now time.Time) {
 	l.limitDeviceTalk(now)
 	l.carryNodeVoice(now)
 
-	// Last, because anything sent above makes it unnecessary.
-	if l.session.out.quietFor() >= heartbeatAfter {
-		l.send(NodeMessage{Kind: KindHeartbeat, HeartbeatID: l.beats.next()})
+	if now.Sub(l.beats.sent) >= heartbeatEvery {
+		l.send(NodeMessage{Kind: KindHeartbeat, HeartbeatID: l.beats.next(now)})
 	}
 }
 

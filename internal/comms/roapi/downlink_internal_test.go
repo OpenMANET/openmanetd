@@ -83,7 +83,7 @@ func TestDownlink_TickAfterTheSession(t *testing.T) {
 }
 
 // TestDownlink_ZeroAllocPerFrame: a talk is 50 frames a second on small boards. The
-// frames are taken out again, as a device that keeps up does.
+// messages are taken out again and the heartbeats answered, as a device that keeps up does.
 func TestDownlink_ZeroAllocPerFrame(t *testing.T) {
 	source := &fakeSource{}
 	l := serve(t, source)
@@ -99,6 +99,7 @@ func TestDownlink_ZeroAllocPerFrame(t *testing.T) {
 				break
 			}
 
+			l.beats.answer(m.HeartbeatID)
 			m.Release()
 		}
 	}))

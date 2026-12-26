@@ -37,8 +37,6 @@ type Session struct {
 // Activate says that Ready was sent: from now on the device counts as connected
 // and talks may start.
 func (s *Session) Activate() {
-	// Ready is a message like any other, so the first heartbeat is due 5 s after it.
-	s.out.restartQuiet()
 	s.engine.markActivated(s)
 	s.engine.wakeUp()
 }
@@ -138,16 +136,15 @@ type outbox struct {
 	// that is still waiting covers everything queued after it.
 	wake chan struct{}
 
-	quietSince   time.Time     // when a message was last queued or handed out; protected by mu
 	waitingSince time.Time     // since when Next has taken nothing although something waited; protected by mu
 	messages     []NodeMessage // protected by mu
 
-	mu    sync.Mutex // protects quietSince, waitingSince, messages and the field below
+	mu    sync.Mutex // protects waitingSince, messages and the field below
 	audio int        // how many of messages are audio
 }
 
 func newOutbox() *outbox {
-	return &outbox{wake: make(chan struct{}, 1), quietSince: time.Now()}
+	return &outbox{wake: make(chan struct{}, 1)}
 }
 
 // push queues any message but audio. It returns false, and queues nothing, when
@@ -221,23 +218,9 @@ func (o *outbox) pop() (NodeMessage, bool) {
 	// Moving the rest up keeps the backing array, so a steady talk does not
 	// allocate. The queue is short, and nearly always empty after this.
 	o.messages = slices.Delete(o.messages, 0, 1)
-	o.quietSince = time.Now()
-	o.waitingSince = o.quietSince
+	o.waitingSince = time.Now()
 
 	return m, true
-}
-
-// quietFor is how long nothing was queued or handed out.
-//
-// Queueing counts as well as handing out. A message that waits will be sent as
-// soon as the reader is free, so a heartbeat next to it would be pointless. If the
-// reader does not come back at all, a heartbeat still joins the queue every 5 s, until
-// waitingFor shows that the device has stalled.
-func (o *outbox) quietFor() time.Duration {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-
-	return time.Since(o.quietSince)
 }
 
 // waitingFor is how long Next has taken nothing although a message waited, 0 when none
@@ -253,18 +236,10 @@ func (o *outbox) waitingFor() time.Duration {
 	return time.Since(o.waitingSince)
 }
 
-func (o *outbox) restartQuiet() {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-
-	o.quietSince = time.Now()
-}
-
 // add appends one message. The caller holds mu.
 func (o *outbox) add(m NodeMessage) {
-	o.quietSince = time.Now()
 	if len(o.messages) == 0 {
-		o.waitingSince = o.quietSince
+		o.waitingSince = time.Now()
 	}
 
 	o.messages = append(o.messages, m)

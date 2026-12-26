@@ -166,7 +166,9 @@ func TestRoapi_DeviceSetsATimeLimit(t *testing.T) {
 }
 
 // TestRoapi_StalledDevice has a device that asks to talk over and over without reading
-// the answers. It starts to read when the node gives it up, so that it learns why.
+// the answers. It starts to read when the node gives it up, so that it learns why. The small
+// window has the node stuck at once. The default takes 4 MiB first, and what the node does
+// until then is in TestRoapi_DeviceThatStopsReading.
 func TestRoapi_StalledDevice(t *testing.T) {
 	small := &http.HTTP2Config{MaxReceiveBufferPerStream: 64 << 10}
 
@@ -188,33 +190,53 @@ func TestRoapi_StalledDevice(t *testing.T) {
 	})
 }
 
-// TestRoapi_DeviceThatStopsReading has a device that goes on sending heartbeats but reads
-// nothing. The next device then gets in. The device is not silent, and the node queues far
-// fewer than 64 messages for it.
+// TestRoapi_DeviceThatStopsReading has a device that goes on sending but reads nothing. The
+// next device then gets in, whatever else goes on in the meantime.
+//
+// The window of the client decides what the node can see by itself. Go's default takes 4 MiB,
+// more than 40 s of audio, so only the missing answers to the heartbeats tell in good time. A
+// window of 64 KiB is full in less than a second. The older limit then acts first, for a
+// message that has waited for 15 s, and hides whether the heartbeats work.
 func TestRoapi_DeviceThatStopsReading(t *testing.T) {
-	small := &http.HTTP2Config{MaxReceiveBufferPerStream: 64 << 10}
+	const (
+		oneSecond = int(time.Second / frameTime)
+		unheard   = 20*time.Second - 100*time.Millisecond // the first heartbeat leaves after 5 s
+	)
 
 	for name, tt := range map[string]struct {
-		talk          int // frames
-		shortest, max time.Duration
-		reason        string
+		window   int  // 0 for the default
+		talk     int  // seconds that the mesh talks, from the start
+		pause    int  // seconds of silence after which it does that again, 0 for never
+		asks     bool // the device asks to talk every 4 s, instead of sending a heartbeat
+		shortest time.Duration
+		reason   string
 	}{
-		// The buffers are full at some point, and a message has waited for 15 s after that.
-		"while the mesh talks": {2000, 15 * time.Second, 20 * time.Second, "does not read"},
-		// They have room for all heartbeats. The first leaves after 5 s and gets no answer.
-		"while nobody talks": {0, 20*time.Second - 100*time.Millisecond, 20 * time.Second, "had no answer"},
+		"nobody talks":             {shortest: unheard, reason: "had no answer"},
+		"the mesh talks":           {talk: 60, shortest: unheard, reason: "had no answer"},
+		"the mesh talks at times":  {talk: 1, pause: 4, shortest: unheard, reason: "had no answer"},
+		"the device asks to talk":  {asks: true, shortest: unheard, reason: "had no answer"},
+		"the mesh, a small window": {window: 64 << 10, talk: 60, shortest: 15 * time.Second, reason: "does not read"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			inBubble(t, serverOptions{clientHTTP2: small}, func(t *testing.T, srv *testServer) {
+			inBubble(t, serverOptions{clientHTTP2: &http.HTTP2Config{MaxReceiveBufferPerStream: tt.window}}, func(t *testing.T, srv *testServer) {
 				d := srv.connect(t, "gateway")
 				began := time.Now()
 
-				srv.node.mesh.say(tt.talk)
+				srv.node.mesh.say(tt.talk * oneSecond)
 
 				for step := 1; srv.comms.status().Connected; step++ {
-					require.Less(t, time.Since(began), tt.max, "the session is still there")
+					require.LessOrEqual(t, time.Since(began), 20*time.Second, "the session is still there")
 
-					if step%40 == 0 { // every 4 s
+					if tt.pause > 0 && step%(10*(tt.talk+tt.pause)) == 0 {
+						srv.node.mesh.say(tt.talk * oneSecond)
+					}
+
+					switch {
+					case step%40 != 0: // every 4 s
+					case tt.asks:
+						d.send(t, talkStart(uint32(step)))
+						d.send(t, talkEnd(uint32(step)))
+					default:
 						d.send(t, heartbeat(0))
 					}
 

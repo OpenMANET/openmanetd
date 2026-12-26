@@ -638,15 +638,35 @@ func (d *fakeDevice) loses(total time.Duration, s *fakeSource) {
 	}
 }
 
-// shortTalks lets s talk for one frame, again and again. Each talk leaves two messages
-// besides its audio, the TalkStart and the TalkEnd.
-func (d *fakeDevice) shortTalks(count int, s *fakeSource) {
+// shortTalks lets s talk for one frame, again and again, until so many messages wait for a
+// device that reads nothing. Each talk leaves two besides its audio, the TalkStart and the
+// TalkEnd. They take more than 5 s, so the node's first heartbeat is among them. It
+// returns the number of talks.
+func (d *fakeDevice) shortTalks(messages int, s *fakeSource) int {
 	d.t.Helper()
+
+	began := time.Now()
+	count := (messages - 1) / 2
 
 	for range count {
 		d.live(20*time.Millisecond, s)
 		time.Sleep(200 * time.Millisecond)
 	}
+
+	took := time.Since(began)
+	require.True(d.t, took > 5*time.Second && took < 9*time.Second, "one heartbeat, not %s", took)
+
+	return count
+}
+
+// refusal leaves one more message, the answer to a request to talk while the mesh is busy.
+func (d *fakeDevice) refusal(n *fakeNode) {
+	d.t.Helper()
+
+	n.setBusy(true)
+	d.talkStart(1)
+	synctest.Wait()
+	n.setBusy(false)
 }
 
 func (d *fakeDevice) collect() {
@@ -730,6 +750,15 @@ func (d *fakeDevice) answer(id uint32) {
 	d.deliver(roapi.DeviceMessage{Kind: roapi.KindHeartbeat, HeartbeatID: id})
 }
 
+// answerNew answers the node's heartbeats if there is one that was not answered yet.
+func (d *fakeDevice) answerNew() {
+	d.t.Helper()
+
+	if d.newestBeat() != d.answered {
+		d.heartbeat()
+	}
+}
+
 // idle lets time pass the way a healthy, quiet device does: with a heartbeat
 // every 5 s.
 func (d *fakeDevice) idle(total time.Duration) {
@@ -776,11 +805,7 @@ func (d *fakeDevice) audio(id uint32, frames int) {
 
 	for range frames {
 		d.frame(id, roapi.FrameBytes)
-
-		if d.newestBeat() != d.answered {
-			d.heartbeat()
-		}
-
+		d.answerNew()
 		time.Sleep(20 * time.Millisecond)
 	}
 }

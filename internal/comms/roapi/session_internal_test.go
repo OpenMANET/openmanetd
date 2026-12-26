@@ -3,8 +3,6 @@ package roapi
 import (
 	"encoding/binary"
 	"testing"
-	"testing/synctest"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -85,31 +83,4 @@ func TestOutbox_LimitsOtherMessages(t *testing.T) {
 
 	assert.True(t, o.push(NodeMessage{Kind: KindTalkResult}), "reading makes room again")
 	assert.Len(t, popAll(o), maxControls)
-}
-
-// TestOutbox_QuietFor: both queueing and handing out a message restart the wait
-// for the next heartbeat.
-func TestOutbox_QuietFor(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		o := newOutbox()
-
-		time.Sleep(3 * time.Second)
-		assert.Equal(t, 3*time.Second, o.quietFor())
-
-		o.push(NodeMessage{Kind: KindTalkEnd})
-		assert.Zero(t, o.quietFor())
-
-		time.Sleep(time.Second)
-		assert.Equal(t, time.Second, o.quietFor())
-
-		_, ok := o.pop()
-		require.True(t, ok)
-		assert.Zero(t, o.quietFor())
-
-		time.Sleep(time.Second)
-
-		_, ok = o.pop()
-		require.False(t, ok)
-		assert.Equal(t, time.Second, o.quietFor(), "an empty queue hands nothing out")
-	})
 }

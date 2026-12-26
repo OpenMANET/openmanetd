@@ -133,7 +133,7 @@ is not provisioned on the node is refused with `InvalidArgument`.
 | `talk_start` | `NodeTalkStart` | `talk_id`, `talkgroup` | Voice from the node begins: key the radio |
 | `audio` | `Audio` | `talk_id`, `sequence`, `data` | One 20 ms frame |
 | `talk_end` | `NodeTalkEnd` | `talk_id`, `reason` | That voice ended: unkey |
-| `heartbeat` | `Heartbeat` | `id` | The node has sent nothing else for 5 s. Send it back at once |
+| `heartbeat` | `Heartbeat` | `id` | Comes every 5 s, whatever else the node sends. Send it back at once |
 
 `max_talk` is the longest one talk may last, in either direction. The node
 enforces it, so your device does not have to.
@@ -236,8 +236,8 @@ for you and drops the oldest, so `sequence` may skip. The buffers of the connect
 come on top of that, and they can hold many seconds of audio. All other messages are
 never dropped. If more than 64 of them would have to wait, or the node could not pass
 you a message for 15 s, it takes it that you have stopped reading and ends the
-session. While nobody talks, the few bytes that it sends fit into the connection's
-buffers. Then it notices by your missing answers to its heartbeats.
+session. While those buffers take everything, it notices by your missing answers to its
+heartbeats, 20 s after you stopped reading at the latest.
 
 ## Refused and ended sessions
 
@@ -320,10 +320,10 @@ A radio left keyed blocks its channel for everyone. These rules prevent that.
 
 ### Keeping the session alive
 
-- **Send every `heartbeat` of the node back at once, with the same `id`**, also while
-  someone talks. The node cannot see whether your program still reads, so this tells
-  it. It ends the session when a heartbeat has had no answer for 15 s. An answer
-  counts for all earlier heartbeats too.
+- **Send every `heartbeat` of the node back at once, with the same `id`.** One comes
+  every 5 s, also while someone talks. The node cannot see whether your program still
+  reads, so this tells it. It ends the session when a heartbeat has had no answer for
+  15 s. An answer counts for all earlier heartbeats too.
 - **Send `heartbeat` with `id` 0 when you have sent nothing else for 5 s**, no answer
   either.
 - **Drop the session when you have received nothing for 15 s**, then reconnect.
@@ -366,7 +366,7 @@ The node's tones, announcements and link alerts are never sent to you.
 | Length of one talk, either direction | 60 s, set on the node (10 to 600 s). `ready.max_talk` gives the value |
 | Your talk ends without audio for | 500 ms |
 | The node's talk ends without voice for | 200 ms |
-| Heartbeat | after 5 s of sending nothing |
+| Heartbeat | from the node every 5 s, from you after 5 s of sending nothing else |
 | Session dropped | after 15 s of receiving nothing, of not being able to pass you a message, or of waiting for your answer to a heartbeat |
 | Audio frames queued for a slow device | 10 (200 ms), the oldest dropped |
 | Other messages queued for a slow device | 64, then the session ends |

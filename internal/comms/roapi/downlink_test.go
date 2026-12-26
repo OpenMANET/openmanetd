@@ -171,21 +171,32 @@ func TestDownlink_ShortPause(t *testing.T) {
 	})
 }
 
-// TestDownlink_TalkInsteadOfHeartbeat: the talk opens in the tick in which a heartbeat
-// is due, 5 s after the activation. TestSession_NodeHeartbeat has it without the talk.
-func TestDownlink_TalkInsteadOfHeartbeat(t *testing.T) {
+// TestDownlink_HeartbeatInATalk: the talk opens in the tick in which a heartbeat is due,
+// 5 s after the activation, and that one and the next come all the same.
+// TestSession_NodeHeartbeat has it without the talk.
+func TestDownlink_HeartbeatInATalk(t *testing.T) {
 	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
 		d := dial(t, e).between()
+
+		kinds := func() (all []roapi.Kind) {
+			for _, m := range d.take() {
+				all = append(all, m.Kind)
+			}
+
+			return all
+		}
 
 		time.Sleep(4980 * time.Millisecond)
 		require.Empty(t, d.take())
 
 		d.live(tick, n.mesh[0])
+		assert.Equal(t, []roapi.Kind{roapi.KindTalkStart, roapi.KindAudio, roapi.KindHeartbeat}, kinds())
 
-		got := d.take()
-		require.Len(t, got, 2)
-		assert.Equal(t, roapi.KindTalkStart, got[0].Kind)
-		assert.Equal(t, roapi.KindAudio, got[1].Kind)
+		d.live(4980*time.Millisecond, n.mesh[0])
+		assert.NotContains(t, kinds(), roapi.KindHeartbeat)
+
+		d.live(tick, n.mesh[0])
+		assert.Equal(t, []roapi.Kind{roapi.KindAudio, roapi.KindHeartbeat}, kinds())
 	})
 }
 
@@ -773,13 +784,14 @@ func TestDownlink_SlowReader(t *testing.T) {
 	})
 }
 
-// TestDownlink_NobodyReads: every talk leaves two messages that are never dropped.
-// The start of the 33rd is one too many.
+// TestDownlink_NobodyReads: every talk leaves two messages that are never dropped, and a
+// heartbeat and a refusal wait with them. The start of the last talk is one too many.
 func TestDownlink_NobodyReads(t *testing.T) {
 	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
 		d := unread(t, e).between()
 
-		d.shortTalks(mostControls/2, n.mesh[0])
+		d.shortTalks(mostControls-1, n.mesh[0])
+		d.refusal(n)
 		require.False(t, ended(d.session))
 
 		n.mesh[0].say(roapi.FrameVoice, 1)
@@ -794,13 +806,14 @@ func TestDownlink_NobodyReads(t *testing.T) {
 	})
 }
 
-// TestDownlink_NothingAfterARefusedStart: the TalkStart of talk 33 does not fit. Before
+// TestDownlink_NothingAfterARefusedStart: the TalkStart of the last talk does not fit. Before
 // that tick is over the device begins to read, so there is room again, but audio or a
 // TalkEnd would be of a talk that it knows nothing about.
 func TestDownlink_NothingAfterARefusedStart(t *testing.T) {
 	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
 		d := unread(t, e).between()
-		d.shortTalks(mostControls/2, n.mesh[0])
+		talks := d.shortTalks(mostControls-1, n.mesh[0])
+		d.refusal(n)
 
 		n.mesh[0].say(roapi.FrameVoice, 1)
 		n.mesh[1].stall(15 * time.Millisecond) // it is asked after group 1
@@ -809,7 +822,7 @@ func TestDownlink_NothingAfterARefusedStart(t *testing.T) {
 		require.Equal(t, []bool{true}, n.connectedCalls(), "the engine is still busy with the tick")
 
 		sent := snapshot(e).FramesToDevice
-		assert.EqualValues(t, mostControls/2, sent, "one for each talk that began")
+		assert.EqualValues(t, talks, sent, "one for each talk that began")
 
 		first, err := d.session.Next(t.Context())
 		require.NoError(t, err)
@@ -822,7 +835,9 @@ func TestDownlink_NothingAfterARefusedStart(t *testing.T) {
 		<-d.finished
 
 		got := d.heard()
-		assert.Equal(t, []string{"start 32 group 1", "audio 32 from 1: 0-0", "end 32"}, got[len(got)-3:])
+		assert.Equal(t, []string{
+			"start 31 group 1", "audio 31 from 1: 0-0", "end 31", "refused 1 busy",
+		}, got[len(got)-4:])
 	})
 }
 
@@ -835,15 +850,15 @@ func TestDownlink_StopWithAFullQueue(t *testing.T) {
 		want     error
 		last     string
 	}{
-		"room for the TalkEnd": {refusals: 0, want: roapi.ErrStopped, last: "end 32"},
-		"no room":              {refusals: 1, want: roapi.ErrDeviceStalled, last: "refused 1 busy"},
+		"room for the TalkEnd": {refusals: 1, want: roapi.ErrStopped, last: "end 31"},
+		"no room":              {refusals: 2, want: roapi.ErrDeviceStalled, last: "refused 1 busy"},
 	}
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
 				d := unread(t, e).between()
-				d.shortTalks(mostControls/2-1, n.mesh[0])
+				d.shortTalks(mostControls-3, n.mesh[0])
 				d.live(tick, n.mesh[0]) // the talk that goes on
 
 				for range tc.refusals {
@@ -1155,6 +1170,7 @@ func mixTalks(t *testing.T, random *rand.Rand, stalls bool) roapi.Snapshot {
 		}
 
 		time.Sleep(tick)
+		d.answerNew()
 
 		for _, s := range sources {
 			require.True(t, stalls || s.waiting() == 0, "nothing may wait for later")

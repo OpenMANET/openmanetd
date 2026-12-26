@@ -6,16 +6,19 @@ import (
 )
 
 // heartbeats numbers the node's heartbeats in one session and knows which of them the
-// device has not answered. Few wait at any time: one is sent every heartbeatAfter at most,
-// and the session ends once the oldest has waited for unansweredAfter.
+// device has not answered. Few wait at any time: one is sent every heartbeatEvery, and the
+// session ends once the oldest has waited for unansweredAfter.
 type heartbeats struct {
+	sent   time.Time   // when the newest was sent, or when the session began
 	queued []time.Time // when each unanswered one was queued, oldest first
 	last   uint32      // id of the newest, 0 before the first
 }
 
-// next returns the id of a heartbeat that is queued now.
-func (h *heartbeats) next() uint32 {
+// next returns the id of a heartbeat that is sent at the time now. A tick can take long, so
+// it may be queued much later.
+func (h *heartbeats) next(now time.Time) uint32 {
 	h.last++
+	h.sent = now
 	h.queued = append(h.queued, time.Now())
 
 	return h.last
