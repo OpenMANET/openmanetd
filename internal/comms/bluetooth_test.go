@@ -256,6 +256,34 @@ func TestBluetoothRuntimeState(t *testing.T) {
 	}
 }
 
+// Bluetooth is turned off again while comms stops for it, so it does not start.
+func TestBluetoothRuntimeFailedStartRestoresComms(t *testing.T) {
+	session := bluetooth.NewSession(true, false)
+	_, err := session.Begin()
+	require.NoError(t, err)
+
+	var started []string
+
+	m, _ := newStateManager(t, defaultCtrlSrc, nil)
+	m.startFn = func(cc *CommsConfig) startFunc {
+		started = append(started, cc.ControlSource)
+
+		return func(ctx context.Context) error {
+			<-ctx.Done()
+			session.Off()
+
+			return nil
+		}
+	}
+	require.NoError(t, m.Enable())
+
+	accessory := bluetooth.Accessory{Path: "/org/bluez/hci0/dev_41_42_86_99_1D_61"}
+	require.ErrorIs(t, m.StartBluetooth(t.Context(), accessory, session.Lease()), ErrBluetoothDisabled)
+	assert.Equal(t, []string{defaultCtrlSrc, defaultCtrlSrc}, started)
+	assert.True(t, m.IsRunning())
+	assert.Equal(t, StateOn, m.State())
+}
+
 // Somebody has written a wrong control source into the config file while comms ran.
 func TestBluetoothRuntimeCannotRestoreComms(t *testing.T) {
 	m, log := newStateManager(t, defaultCtrlSrc, func(ctx context.Context) error {
