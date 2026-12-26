@@ -41,6 +41,7 @@ type Option func(*settings)
 type settings struct {
 	dial      func(ctx context.Context, network, address string) (net.Conn, error)
 	talkgroup uint32
+	mute      bool
 }
 
 // WithTalkgroup has the device ask for a talk group. Without it the node keeps its own.
@@ -51,6 +52,12 @@ func WithTalkgroup(group uint32) Option {
 // WithDialer has the device open its connection with dial instead of over TCP.
 func WithDialer(dial func(ctx context.Context, network, address string) (net.Conn, error)) Option {
 	return func(s *settings) { s.dial = dial }
+}
+
+// WithoutAnswers has the device send none of the node's heartbeats back, as if its author did
+// not know that rule. It keeps all others.
+func WithoutAnswers() Option {
+	return func(s *settings) { s.mute = true }
 }
 
 // Talk is one talk from the node.
@@ -70,6 +77,7 @@ type Device struct {
 	line     *line
 	cancel   context.CancelFunc // ends the call and closes the connection
 	outgoing chan *roapiv1.StreamAudioRequest
+	beats    chan uint32   // the node's last heartbeat until it is answered; one slot, as an answer covers all before it
 	leave    chan struct{} // closed by Close
 	opened   chan struct{} // closed when Ready has come
 	done     chan struct{} // closed when the session is over
@@ -86,6 +94,7 @@ type Device struct {
 	lastID  uint32     // the last talk_id that the device has used
 	hearing bool       // the radio receives
 	keyed   bool       // the radio transmits
+	mute    bool       // no answers to heartbeats; does not change
 
 	loops   sync.WaitGroup
 	leaving sync.Once
@@ -114,6 +123,8 @@ func Dial(ctx context.Context, baseURL, token string, options ...Option) (*Devic
 	d := &Device{
 		line:     &line{dial: s.dial},
 		outgoing: make(chan *roapiv1.StreamAudioRequest),
+		beats:    make(chan uint32, 1),
+		mute:     s.mute,
 		leave:    make(chan struct{}),
 		opened:   make(chan struct{}),
 		done:     make(chan struct{}),
@@ -410,7 +421,8 @@ func (d *Device) send(m *roapiv1.StreamAudioRequest) error {
 	}
 }
 
-// sendLoop sends the messages, one at a time, and a heartbeat when there is none for long.
+// sendLoop sends the messages, one at a time, the answers to the node's heartbeats, and a
+// heartbeat when there is nothing else for long.
 func (d *Device) sendLoop() {
 	quiet := time.NewTimer(heartbeatAfter)
 	defer quiet.Stop()
@@ -426,14 +438,20 @@ func (d *Device) sendLoop() {
 
 			return
 		case m = <-d.outgoing:
+		case id := <-d.beats:
+			m = heartbeat(id)
 		case <-quiet.C:
-			m = &roapiv1.StreamAudioRequest{Message: &roapiv1.StreamAudioRequest_Heartbeat{Heartbeat: &roapiv1.Heartbeat{}}}
+			m = heartbeat(0)
 		}
 
 		_ = d.stream.Send(m) // receiveLoop gets the reason
 
 		quiet.Reset(heartbeatAfter)
 	}
+}
+
+func heartbeat(id uint32) *roapiv1.StreamAudioRequest {
+	return &roapiv1.StreamAudioRequest{Message: &roapiv1.StreamAudioRequest_Heartbeat{Heartbeat: &roapiv1.Heartbeat{Id: id}}}
 }
 
 // receiveLoop handles what the node sends until the session is over.
@@ -453,8 +471,24 @@ func (d *Device) receiveLoop() {
 		}
 
 		silence.Reset(silentAfter)
+
+		if beat := m.GetHeartbeat(); beat != nil && !d.mute {
+			d.answer(beat.GetId())
+		}
+
 		d.handle(m)
 	}
+}
+
+// answer has sendLoop send a heartbeat of the node back. It does not wait, so the device goes
+// on reading whatever sendLoop does. Only receiveLoop calls it.
+func (d *Device) answer(id uint32) {
+	select {
+	case <-d.beats: // the new one covers it
+	default:
+	}
+
+	d.beats <- id
 }
 
 // end notes why the session is over, and unkeys the radio.

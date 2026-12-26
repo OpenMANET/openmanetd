@@ -128,6 +128,7 @@ internal/comms/
 ├── roapi/                Engine of Radio over API (leaf but for audiopool)
 │   ├── engine.go             Engine, Run (the only goroutine), Connect
 │   ├── session.go            Session, outbox to the device
+│   ├── heartbeat.go          The node's heartbeats and their answers
 │   ├── uplink.go             The device's talk
 │   ├── downlink.go           Talks to the device: mesh and headset
 │   ├── framequeue.go         FrameQueue (200 ms ring)

@@ -50,6 +50,12 @@ library generated from the proto files works.
 - The node does not compress what it sends on this stream, because that would cost
   it far more CPU time than all else it does with the audio. It understands a
   device that compresses, but turn compression off if you can.
+- **The connection must carry about 820 kbit/s towards whoever listens**: 50 frames
+  a second of about 1950 bytes each, and the TCP and IP headers. The other direction
+  is nearly idle, because one talker is carried at a time. On a slower connection
+  the voice falls further behind with every second of a talk, and heartbeats and
+  their answers fall behind with it. Once they are about 15 s late, the node ends
+  the session.
 
 Without TLS, the token and the audio are not encrypted by the connection itself.
 
@@ -101,7 +107,7 @@ do not know. The node does the same.
 | `talk_start` | `DeviceTalkStart` | `talk_id` | Your radio is hearing someone |
 | `audio` | `Audio` | `talk_id`, `sequence`, `data` | One 20 ms frame |
 | `talk_end` | `DeviceTalkEnd` | `talk_id` | Your radio stopped hearing them |
-| `heartbeat` | `Heartbeat` | none | You have sent nothing else for 5 s |
+| `heartbeat` | `Heartbeat` | `id` | Answer to the node's heartbeat with that `id`. With `id` 0: you have sent nothing else for 5 s |
 
 `Hello` fields:
 
@@ -127,7 +133,7 @@ is not provisioned on the node is refused with `InvalidArgument`.
 | `talk_start` | `NodeTalkStart` | `talk_id`, `talkgroup` | Voice from the node begins: key the radio |
 | `audio` | `Audio` | `talk_id`, `sequence`, `data` | One 20 ms frame |
 | `talk_end` | `NodeTalkEnd` | `talk_id`, `reason` | That voice ended: unkey |
-| `heartbeat` | `Heartbeat` | none | The node has sent nothing else for 5 s |
+| `heartbeat` | `Heartbeat` | `id` | The node has sent nothing else for 5 s. Send it back at once |
 
 `max_talk` is the longest one talk may last, in either direction. The node
 enforces it, so your device does not have to.
@@ -141,6 +147,8 @@ the same to you. For a headset talk, `talkgroup` is the node's active group.
   session. Your numbers and the node's numbers are separate.
 - `sequence` counts the frames of one talk, starting at 0. The node does not check
   yours: it takes your frames in the order they arrive.
+- The `id` of the node's heartbeats counts up from 1 in each session. Your own
+  heartbeats have no number: their `id` is 0, or the one that you answer.
 
 ### Reasons (`TalkReason`)
 
@@ -223,12 +231,13 @@ Frames do not arrive exactly 20 ms apart. After a delay on the node, up to 5 com
 at once. Keep a queue that is shorter than 200 ms, and play them at the normal
 speed.
 
-If your connection is slow, the node keeps at most 10 audio frames (200 ms) for
-you and drops the oldest, so `sequence` may skip. All other messages are never
-dropped. If more than 64 of them would have to wait, or the node could not pass
+If you or your connection are slow, the node keeps at most 10 audio frames (200 ms)
+for you and drops the oldest, so `sequence` may skip. The buffers of the connection
+come on top of that, and they can hold many seconds of audio. All other messages are
+never dropped. If more than 64 of them would have to wait, or the node could not pass
 you a message for 15 s, it takes it that you have stopped reading and ends the
-session. While nobody talks, that can take far longer than 15 s from the moment
-you stop, because heartbeats still fit into the connection's buffers.
+session. While nobody talks, the few bytes that it sends fit into the connection's
+buffers. Then it notices by your missing answers to its heartbeats.
 
 ## Refused and ended sessions
 
@@ -250,6 +259,7 @@ It ends an open session with:
 |---|---|
 | Comms stops or restarts | `Unavailable` |
 | You sent nothing for 15 s, or the node could not pass you a message for 15 s | `DeadlineExceeded` |
+| You have not answered a heartbeat for 15 s | `DeadlineExceeded`, `"a heartbeat had no answer for 15 s: send each one back at once with its id"` |
 | A message is larger than 16 KiB | `ResourceExhausted` |
 | A message breaks a rule of the proto files, or is cut off | `InvalidArgument` |
 | You closed your side of the stream | No error |
@@ -311,7 +321,12 @@ A radio left keyed blocks its channel for everyone. These rules prevent that.
 
 ### Keeping the session alive
 
-- **Send `heartbeat` when you have sent nothing else for 5 s.**
+- **Send every `heartbeat` of the node back at once, with the same `id`**, also while
+  someone talks. The node cannot see whether your program still reads, so this tells
+  it. It ends the session when a heartbeat has had no answer for 15 s. An answer
+  counts for all earlier heartbeats too.
+- **Send `heartbeat` with `id` 0 when you have sent nothing else for 5 s**, no answer
+  either.
 - **Drop the session when you have received nothing for 15 s**, then reconnect.
   The node does the same to a silent device. Close the connection too, and do not
   rely on canceling the call. With Go's `net/http` and ConnectRPC, a canceled call
@@ -353,7 +368,7 @@ The node's tones, announcements and link alerts are never sent to you.
 | Your talk ends without audio for | 500 ms |
 | The node's talk ends without voice for | 200 ms |
 | Heartbeat | after 5 s of sending nothing |
-| Session dropped | after 15 s of receiving nothing, or of not being able to pass you a message |
+| Session dropped | after 15 s of receiving nothing, of not being able to pass you a message, or of waiting for your answer to a heartbeat |
 | Audio frames queued for a slow device | 10 (200 ms), the oldest dropped |
 | Other messages queued for a slow device | 64, then the session ends |
 | Size of one message from the device | 16 KiB, then the session ends |

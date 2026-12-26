@@ -146,6 +146,10 @@ func (n *fakeNode) stopTalk(id uint32, reason roapiv1.TalkReason) {
 	}})
 }
 
+func (n *fakeNode) heartbeat(id uint32) {
+	n.tell(&roapiv1.StreamAudioResponse{Message: &roapiv1.StreamAudioResponse_Heartbeat{Heartbeat: &roapiv1.Heartbeat{Id: id}}})
+}
+
 func (n *fakeNode) startTalk(id uint32) {
 	n.tell(&roapiv1.StreamAudioResponse{Message: &roapiv1.StreamAudioResponse_TalkStart{
 		TalkStart: &roapiv1.NodeTalkStart{TalkId: id, Talkgroup: 3},
@@ -258,10 +262,47 @@ func TestDevice_Heartbeat(t *testing.T) {
 		require.Len(t, beats, 2)
 
 		for i, beat := range beats {
-			assert.NotNil(t, beat.GetHeartbeat())
+			require.NotNil(t, beat.GetHeartbeat())
+			assert.Zero(t, beat.GetHeartbeat().GetId(), "it answers nothing")
 			assert.Equal(t, time.Duration(i+1)*5*time.Second, beat.at)
 		}
 	})
+}
+
+func TestDevice_AnswersHeartbeats(t *testing.T) {
+	type beat struct {
+		id uint32
+		at time.Duration
+	}
+
+	for name, tt := range map[string]struct {
+		options []roapidevice.Option
+		want    []beat
+	}{
+		"at once":    {nil, []beat{{1, 3 * time.Second}, {2, 7 * time.Second}, {0, 12 * time.Second}}},
+		"not at all": {[]roapidevice.Option{roapidevice.WithoutAnswers()}, []beat{{0, 5 * time.Second}, {0, 10 * time.Second}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onNode(t, func(t *testing.T, n *fakeNode) {
+				n.connect(t, tt.options...)
+				n.take()
+				pass(3 * time.Second)
+				n.heartbeat(1)
+				pass(4 * time.Second)
+				n.heartbeat(2)
+				pass(6 * time.Second)
+
+				var got []beat
+
+				for _, m := range n.take() {
+					require.NotNil(t, m.GetHeartbeat())
+					got = append(got, beat{m.GetHeartbeat().GetId(), m.at})
+				}
+
+				assert.Equal(t, tt.want, got)
+			})
+		})
+	}
 }
 
 func TestDevice_DropsASilentNode(t *testing.T) {

@@ -437,8 +437,8 @@ func TestSession_SilentDevice(t *testing.T) {
 		runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
 			d := dial(t, e)
 
-			time.Sleep(10 * time.Second)
-			d.heartbeat()
+			time.Sleep(11 * time.Second)
+			d.heartbeat() // answers the node's, so that the silence is what ends the session
 
 			time.Sleep(almost)
 			assert.False(t, ended(d.session))
@@ -536,8 +536,11 @@ func TestSession_AnyMessageKeepsItAlive(t *testing.T) {
 
 	for name, send := range sends {
 		t.Run(name, func(t *testing.T) {
-			runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
-				d := dial(t, e)
+			runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+				d := dial(t, e).between()
+				// A node that talks sends no heartbeats, so the device owes no answer to one.
+				// The answer would keep the session alive by itself.
+				n.mesh[0].say(roapi.FrameVoice, 57*50)
 
 				for range 3 {
 					time.Sleep(14 * time.Second)
@@ -554,19 +557,164 @@ func TestSession_AnyMessageKeepsItAlive(t *testing.T) {
 func TestSession_NodeHeartbeat(t *testing.T) {
 	runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
 		d := dial(t, e)
-		want := []roapi.NodeMessage{{Kind: roapi.KindHeartbeat}}
 
 		time.Sleep(4900 * time.Millisecond)
 		assert.Empty(t, d.take())
 
 		time.Sleep(200 * time.Millisecond) // 5.1 s
-		assert.Equal(t, want, d.take())
+		assert.Equal(t, []roapi.NodeMessage{{Kind: roapi.KindHeartbeat, HeartbeatID: 1}}, d.take())
 
 		time.Sleep(4800 * time.Millisecond) // 9.9 s
 		assert.Empty(t, d.take())
 
 		time.Sleep(200 * time.Millisecond) // 10.1 s
-		assert.Equal(t, want, d.take())
+		assert.Equal(t, []roapi.NodeMessage{{Kind: roapi.KindHeartbeat, HeartbeatID: 2}}, d.take())
+	})
+}
+
+// TestSession_UnansweredHeartbeat: the node's heartbeats leave 5, 10, 15 s after the start
+// and so on, because nobody talks. The device sends its own all the time, so it is not
+// silent, and it reads everything, so nothing waits for it. Only its answers count.
+func TestSession_UnansweredHeartbeat(t *testing.T) {
+	const beat, limit, moment = 5 * time.Second, 15 * time.Second, time.Nanosecond
+
+	// endsAfter lets the device owe its answers from now on, and says that the session ends
+	// after exactly that time.
+	endsAfter := func(t *testing.T, d *fakeDevice, left time.Duration) {
+		t.Helper()
+
+		d.owe(left - moment)
+		require.False(t, ended(d.session), "too early")
+
+		time.Sleep(moment)
+		require.True(t, ended(d.session), "too late")
+		require.ErrorIs(t, d.session.Err(), roapi.ErrHeartbeatUnanswered)
+	}
+
+	run := func(name string, fn func(t *testing.T, e *roapi.Engine, n *fakeNode, d *fakeDevice)) {
+		t.Run(name, func(t *testing.T) {
+			runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) { fn(t, e, n, dial(t, e)) })
+		})
+	}
+
+	run("no answer", func(t *testing.T, e *roapi.Engine, n *fakeNode, d *fakeDevice) {
+		endsAfter(t, d, beat+limit)
+		assert.Equal(t, []bool{true, false}, n.connectedCalls())
+
+		dial(t, e) // the slot is free again
+	})
+
+	run("an answer just in time", func(t *testing.T, _ *roapi.Engine, _ *fakeNode, d *fakeDevice) {
+		d.owe(beat + limit - moment)
+		d.answer(1)
+		endsAfter(t, d, beat+moment) // 15 s after the second heartbeat
+	})
+
+	run("an answer covers the earlier ones", func(t *testing.T, _ *roapi.Engine, _ *fakeNode, d *fakeDevice) {
+		d.owe(3*beat + time.Second)
+		d.answer(3)
+		endsAfter(t, d, beat+limit-time.Second) // 15 s after the fourth, at 20 s
+	})
+
+	run("an answer does not cover the later ones", func(t *testing.T, _ *roapi.Engine, _ *fakeNode, d *fakeDevice) {
+		d.owe(3*beat + time.Second)
+		d.answer(2)
+		d.answer(1) // again, and out of order
+		endsAfter(t, d, limit-time.Second)
+	})
+
+	run("an id that the node has not sent", func(t *testing.T, _ *roapi.Engine, _ *fakeNode, d *fakeDevice) {
+		d.owe(3*beat + time.Second)
+		d.answer(4)
+		d.answer(1 << 31)
+		endsAfter(t, d, beat-time.Second)
+	})
+
+	// The device keeps its session with these alone, as with any other message.
+	run("an unknown id is a message", func(t *testing.T, _ *roapi.Engine, _ *fakeNode, d *fakeDevice) {
+		time.Sleep(limit - moment)
+		d.answer(9)
+		time.Sleep(beat)
+		assert.False(t, ended(d.session))
+	})
+
+	run("the next session", func(t *testing.T, e *roapi.Engine, _ *fakeNode, d *fakeDevice) {
+		d.owe(3 * beat)
+		d.session.Close()
+
+		next := dial(t, e)
+
+		time.Sleep(beat)
+		assert.Equal(t, []roapi.NodeMessage{{Kind: roapi.KindHeartbeat, HeartbeatID: 1}}, next.take())
+		endsAfter(t, next, limit)
+	})
+
+	// A device that has stopped reading in a talk must still get the end of it.
+	// Ending the talk takes a moment here. If the session ended first, the device would be
+	// gone by the time the end of the talk is queued.
+	run("while someone talks", func(t *testing.T, _ *roapi.Engine, n *fakeNode, d *fakeDevice) {
+		d.owe(beat + time.Second)
+		n.mesh[0].say(roapi.FrameVoice, 20*50)
+		d.owe(limit - time.Second - moment)
+		require.False(t, ended(d.session), "too early")
+
+		n.mesh[0].stall(time.Millisecond)
+		<-d.finished
+		require.ErrorIs(t, d.session.Err(), roapi.ErrHeartbeatUnanswered)
+
+		got := d.heard()
+		assert.Equal(t, "end 1", got[len(got)-1], "the talk ends before the session")
+	})
+}
+
+// TestSession_StallIsNoMissingAnswer: the engine is busy for more than 15 s. Afterwards the
+// ticker and the messages are ready at the same time and the engine may look at either
+// first, hence the rounds.
+func TestSession_StallIsNoMissingAnswer(t *testing.T) {
+	// The answer came in good time. The engine must hear it before it judges.
+	for name, stall := range map[string]func(d *fakeDevice, n *fakeNode){
+		"the answer waits while the node's voice is read": func(_ *fakeDevice, n *fakeNode) {
+			n.mesh[0].stall(16 * time.Second)
+		},
+		"the answer waits while the device's voice is sent": func(d *fakeDevice, n *fakeNode) {
+			n.stallSend(16 * time.Second)
+			d.talkStart(1)
+			d.frame(1, roapi.FrameBytes)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for range 20 {
+				runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+					d := dial(t, e)
+					d.owe(5 * time.Second)
+					synctest.Wait()
+					time.Sleep(20 * time.Millisecond) // at the moment of a tick
+					stall(d, n)
+
+					time.Sleep(time.Second)
+					d.idle(16 * time.Second)
+
+					assert.False(t, ended(d.session))
+				})
+			}
+		})
+	}
+
+	// The tick that is stalled queues a heartbeat at its end. Its 15 s begin only then.
+	t.Run("the heartbeat comes late", func(t *testing.T) {
+		for range 20 {
+			runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+				d := dial(t, e).between()
+
+				n.mesh[0].stall(16 * time.Second)
+				d.owe(17 * time.Second)
+				assert.False(t, ended(d.session))
+
+				beats := d.take()
+				require.NotEmpty(t, beats)
+				assert.EqualValues(t, 1, beats[0].HeartbeatID)
+			})
+		}
 	})
 }
 
@@ -762,13 +910,15 @@ func askUntilTheEnd(s *roapi.Session, e *roapi.Engine) {
 func TestSession_StalledReader(t *testing.T) {
 	const almost, past = 14900 * time.Millisecond, 200 * time.Millisecond
 
-	// takeOne takes a single message.
-	takeOne := func(t *testing.T, d *fakeDevice) {
+	// takeOne takes a single message, and returns the id if it is a heartbeat.
+	takeOne := func(t *testing.T, d *fakeDevice) (heartbeat uint32) {
 		t.Helper()
 
 		m, err := d.session.Next(t.Context())
 		require.NoError(t, err)
 		m.Release()
+
+		return m.HeartbeatID
 	}
 
 	t.Run("it takes nothing", func(t *testing.T) {
@@ -799,7 +949,7 @@ func TestSession_StalledReader(t *testing.T) {
 		runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
 			d := &fakeDevice{t: t, session: open(t, e)}
 			d.idle(5100 * time.Millisecond)
-			takeOne(t, d)
+			d.answer(takeOne(t, d))
 
 			d.idle(5*time.Second + almost)
 			assert.False(t, ended(d.session))
@@ -809,18 +959,31 @@ func TestSession_StalledReader(t *testing.T) {
 		})
 	})
 
-	// The shortest: the next message waits already.
+	// The shortest: the next message waits already. The messages are answers to requests to
+	// talk, so close together that the node sends no heartbeats. The device would answer
+	// those too late.
 	t.Run("it takes a message now and then", func(t *testing.T) {
-		runEngine(t, func(t *testing.T, e *roapi.Engine, _ *fakeNode) {
-			d := &fakeDevice{t: t, session: open(t, e)}
+		runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+			n.setBusy(true)
 
-			for range 5 {
-				d.idle(14 * time.Second)
-				require.False(t, ended(d.session), "slow, but not gone")
-				takeOne(t, d)
+			d := &fakeDevice{t: t, session: open(t, e)}
+			ask := func(total time.Duration) {
+				for i := range total / (100 * time.Millisecond) {
+					if i%20 == 0 {
+						d.talkStart(1)
+					}
+
+					time.Sleep(100 * time.Millisecond)
+				}
 			}
 
-			d.idle(almost)
+			for range 5 {
+				ask(14 * time.Second)
+				require.False(t, ended(d.session), "slow, but not gone")
+				require.Zero(t, takeOne(t, d), "a heartbeat")
+			}
+
+			ask(almost)
 			assert.False(t, ended(d.session))
 
 			time.Sleep(past)

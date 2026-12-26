@@ -128,6 +128,7 @@ type Status struct {
 type DeviceMessage struct {
 	PCM              []byte // ownership passes to the engine
 	TalkID, Sequence uint32
+	HeartbeatID      uint32 // of the node's heartbeat that this one answers, 0 for none
 	Kind             Kind
 }
 
@@ -137,6 +138,7 @@ type NodeMessage struct {
 	PCM              []byte            // valid until Release
 	Talkgroup        int
 	TalkID, Sequence uint32
+	HeartbeatID      uint32 // counts the session's heartbeats up from 1
 	Kind             Kind
 	Reason           Reason
 	Granted          bool
@@ -150,6 +152,9 @@ var (
 	ErrDeviceSilent = errors.New("the device sent nothing for 15 s")
 	// ErrDeviceStalled means that the device does not read what the node sends.
 	ErrDeviceStalled = errors.New("the device does not read its messages")
+	// ErrHeartbeatUnanswered means that the device has not answered a heartbeat for 15 s. It
+	// reads nothing any more, or its author does not know the rule, so the text says it.
+	ErrHeartbeatUnanswered = errors.New("a heartbeat had no answer for 15 s: send each one back at once with its id")
 )
 
 // InUseError refuses a device because another one is connected.

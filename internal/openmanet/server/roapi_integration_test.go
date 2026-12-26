@@ -313,10 +313,11 @@ func eventually(t *testing.T, condition func() bool, message string) {
 
 // ── the device ───────────────────────────────────────────────────────────────
 
-// device is the other end of a stream.
+// device is the other end of a stream. One goroutine may send while another receives.
 type device struct {
-	stream *connect.BidiStreamForClientSimple[roapiv1.StreamAudioRequest, roapiv1.StreamAudioResponse]
-	conns  *connections
+	stream  *connect.BidiStreamForClientSimple[roapiv1.StreamAudioRequest, roapiv1.StreamAudioResponse]
+	conns   *connections
+	sending sync.Mutex // held during a Send, of which the stream allows one at a time
 }
 
 // open starts a stream and sends nothing yet.
@@ -367,8 +368,17 @@ func audio(id, sequence uint32, pcm []byte) *roapiv1.StreamAudioRequest {
 	return &roapiv1.StreamAudioRequest{Message: &roapiv1.StreamAudioRequest_Audio{Audio: &roapiv1.Audio{TalkId: id, Sequence: sequence, Data: pcm}}}
 }
 
+// heartbeat is the answer to the node's heartbeat with that id, or with 0 one of the
+// device's own.
+func heartbeat(id uint32) *roapiv1.StreamAudioRequest {
+	return &roapiv1.StreamAudioRequest{Message: &roapiv1.StreamAudioRequest_Heartbeat{Heartbeat: &roapiv1.Heartbeat{Id: id}}}
+}
+
 func (d *device) send(t *testing.T, m *roapiv1.StreamAudioRequest) {
 	t.Helper()
+
+	d.sending.Lock()
+	defer d.sending.Unlock()
 
 	require.NoError(t, d.stream.Send(m))
 }
@@ -383,7 +393,7 @@ func (d *device) sendLast(t *testing.T, m *roapiv1.StreamAudioRequest) {
 	}
 }
 
-// receive returns the next message from the node that is not a heartbeat.
+// receive returns the next message from the node that is not a heartbeat. It answers those.
 func (d *device) receive(t *testing.T) *roapiv1.StreamAudioResponse {
 	t.Helper()
 
@@ -394,6 +404,8 @@ func (d *device) receive(t *testing.T) *roapiv1.StreamAudioResponse {
 		if m.GetHeartbeat() == nil {
 			return m
 		}
+
+		d.send(t, heartbeat(m.GetHeartbeat().GetId()))
 	}
 }
 

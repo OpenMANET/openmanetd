@@ -19,9 +19,12 @@ const (
 	// stalledAfter is how long a message may wait for a device that takes none before the
 	// engine gives the device up. The stream handler takes one more than the device does,
 	// the one that it cannot send. What counts is the message, not the reading: while
-	// nobody talks, the connection's buffers can take the heartbeats of a device that has
-	// stopped reading, and it keeps its session until they are full.
+	// nobody talks, the connection's buffers can take all that the node sends to a device
+	// that has stopped reading. unansweredAfter is for that one.
 	stalledAfter = 15 * time.Second
+	// unansweredAfter is how long a heartbeat of the node may go without an answer before
+	// the engine gives the device up. Only the device can say that it still reads.
+	unansweredAfter = 15 * time.Second
 	// inboundDepth is how many messages from the device may wait for the engine.
 	// It is short on purpose: a slow engine then holds the device's stream back
 	// instead of collecting old audio.
@@ -216,6 +219,7 @@ type loop struct {
 	session  *Session     // the session being served; may have ended or been replaced already
 	ticker   *time.Ticker // runs only while active, so an idle node does not wake 50 times a second
 	silence  *time.Timer  // runs while there is a session; restarts with every message from it
+	beats    heartbeats   // the node's, and which of them the device has answered
 	uplink   uplink       // the device's talk
 	downlink downlink     // the node's talk; there is none while the device's is granted
 	active   bool         // the session is activated, and Connected(true) was called for it
@@ -302,8 +306,10 @@ func (l *loop) hear(d delivery) {
 		l.carryDeviceAudio(d.message)
 	case KindTalkEnd:
 		l.endDeviceTalk(d.message.TalkID)
+	case KindHeartbeat:
+		l.beats.answer(d.message.HeartbeatID)
 	default:
-		// A heartbeat, or a kind that means nothing coming from a device.
+		// A kind that means nothing coming from a device.
 	}
 }
 
@@ -352,12 +358,18 @@ func (l *loop) tick(now time.Time) {
 		return
 	}
 
+	if l.beats.waitingFor(now) >= unansweredAfter {
+		l.leave(ErrHeartbeatUnanswered)
+
+		return
+	}
+
 	l.limitDeviceTalk(now)
 	l.carryNodeVoice(now)
 
 	// Last, because anything sent above makes it unnecessary.
 	if l.session.out.quietFor() >= heartbeatAfter {
-		l.send(NodeMessage{Kind: KindHeartbeat})
+		l.send(NodeMessage{Kind: KindHeartbeat, HeartbeatID: l.beats.next()})
 	}
 }
 
@@ -393,7 +405,8 @@ func (l *loop) leave(reason error) {
 	}
 
 	l.session = nil
-	l.uplink = uplink{} // the next device starts with a clean slate
+	l.beats = heartbeats{} // the next device starts with a clean slate
+	l.uplink = uplink{}
 	l.downlink = newDownlink(&l.engine.deps)
 	l.stalled = false
 }

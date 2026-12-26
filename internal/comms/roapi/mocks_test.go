@@ -546,9 +546,11 @@ type fakeDevice struct {
 	session  *roapi.Session
 	finished chan struct{} // closed once the session ended and its last message is in the log
 	sequence uint32        // next frame of the current talk
+	answered uint32        // the last heartbeat that was answered
 
-	mu  sync.Mutex // protects log
-	log []roapi.NodeMessage
+	mu       sync.Mutex // protects the fields below
+	log      []roapi.NodeMessage
+	lastBeat uint32 // the node's newest heartbeat in the log, 0 for none
 }
 
 func devDevice() roapi.Device {
@@ -658,13 +660,14 @@ func (d *fakeDevice) collect() {
 
 		// The PCM goes back to the engine with Release, so the log keeps a copy.
 		kept := roapi.NodeMessage{
-			PCM:       bytes.Clone(m.PCM),
-			TalkID:    m.TalkID,
-			Sequence:  m.Sequence,
-			Talkgroup: m.Talkgroup,
-			Kind:      m.Kind,
-			Reason:    m.Reason,
-			Granted:   m.Granted,
+			PCM:         bytes.Clone(m.PCM),
+			TalkID:      m.TalkID,
+			Sequence:    m.Sequence,
+			HeartbeatID: m.HeartbeatID,
+			Talkgroup:   m.Talkgroup,
+			Kind:        m.Kind,
+			Reason:      m.Reason,
+			Granted:     m.Granted,
 		}
 		m.Release()
 		d.keep(kept)
@@ -676,6 +679,17 @@ func (d *fakeDevice) keep(m roapi.NodeMessage) {
 	defer d.mu.Unlock()
 
 	d.log = append(d.log, m)
+
+	if m.Kind == roapi.KindHeartbeat {
+		d.lastBeat = m.HeartbeatID
+	}
+}
+
+func (d *fakeDevice) newestBeat() uint32 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return d.lastBeat
 }
 
 // take waits until every goroutine is idle, then drains the log.
@@ -701,14 +715,35 @@ func (d *fakeDevice) deliver(m roapi.DeviceMessage) {
 	require.NoError(d.t, d.session.Deliver(d.t.Context(), m))
 }
 
+// heartbeat answers all the heartbeats that the device has read. Without one it is a
+// heartbeat of the device's own.
 func (d *fakeDevice) heartbeat() {
 	d.t.Helper()
-	d.deliver(roapi.DeviceMessage{Kind: roapi.KindHeartbeat})
+	d.answer(d.newestBeat())
+}
+
+// answer sends the node's heartbeat with that id back. An id of 0 answers none.
+func (d *fakeDevice) answer(id uint32) {
+	d.t.Helper()
+
+	d.answered = id
+	d.deliver(roapi.DeviceMessage{Kind: roapi.KindHeartbeat, HeartbeatID: id})
 }
 
 // idle lets time pass the way a healthy, quiet device does: with a heartbeat
 // every 5 s.
 func (d *fakeDevice) idle(total time.Duration) {
+	d.t.Helper()
+	d.beat(total, d.heartbeat)
+}
+
+// owe is idle for a device that sends heartbeats but answers none.
+func (d *fakeDevice) owe(total time.Duration) {
+	d.t.Helper()
+	d.beat(total, func() { d.answer(0) })
+}
+
+func (d *fakeDevice) beat(total time.Duration, heartbeat func()) {
 	d.t.Helper()
 
 	for total > 0 {
@@ -716,7 +751,7 @@ func (d *fakeDevice) idle(total time.Duration) {
 		total -= step
 
 		time.Sleep(step)
-		d.heartbeat()
+		heartbeat()
 	}
 }
 
@@ -734,12 +769,18 @@ func (d *fakeDevice) frame(id uint32, size int) {
 	d.sequence++
 }
 
-// audio sends good frames spaced 20 ms apart, and returns 20 ms after the last.
+// audio sends good frames spaced 20 ms apart, and returns 20 ms after the last. In
+// between it answers the node's heartbeats.
 func (d *fakeDevice) audio(id uint32, frames int) {
 	d.t.Helper()
 
 	for range frames {
 		d.frame(id, roapi.FrameBytes)
+
+		if d.newestBeat() != d.answered {
+			d.heartbeat()
+		}
+
 		time.Sleep(20 * time.Millisecond)
 	}
 }

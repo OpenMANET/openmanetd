@@ -991,6 +991,7 @@ func TestRoapiE2E_NodeSoundsStayOffTheRadio(t *testing.T) {
 			pass(10 * time.Second)
 
 			assert.NotEmpty(t, sounds(n.headset.heard()[before:]), "the node does not say that the link is back")
+			require.NoError(t, d.Err(), "the radio could have heard it")
 			assert.Empty(t, d.Talks())
 		})
 	})
@@ -1171,6 +1172,30 @@ func TestRoapiE2E_StopWhileTheDeviceTalks(t *testing.T) {
 }
 
 // ─── A side that vanishes ────────────────────────────────────────────────────
+
+// The node cannot see whether a device still reads. One that answers no heartbeat has to make
+// room for the next, and its author is told why. One that answers stays, though nobody talks.
+func TestRoapiE2E_DeviceThatDoesNotAnswer(t *testing.T) {
+	onNode(t, withHeadset, func(t *testing.T, n *node) {
+		d := n.connect(t, roapidevice.WithoutAnswers())
+		began := time.Now()
+
+		select {
+		case <-d.Done():
+		case <-time.After(time.Minute):
+			require.Fail(t, "the session goes on")
+		}
+
+		assert.InDelta(t, 20, time.Since(began).Seconds(), 0.1)
+		assert.ErrorContains(t, d.Err(), "deadline_exceeded: a heartbeat had no answer for 15 s: send each one back")
+
+		next := n.connect(t)
+
+		pass(5 * time.Minute)
+		require.NoError(t, next.Err())
+		require.NoError(t, next.SendTone(talkFrames))
+	})
+}
 
 func TestRoapiE2E_DeviceKilled(t *testing.T) {
 	for name, kill := range map[string]func(d *roapidevice.Device){

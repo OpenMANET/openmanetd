@@ -382,9 +382,11 @@ func deviceMessage(request *roapiv1.StreamAudioRequest) roapi.DeviceMessage {
 		}
 	case *roapiv1.StreamAudioRequest_TalkEnd:
 		return roapi.DeviceMessage{Kind: roapi.KindTalkEnd, TalkID: m.TalkEnd.GetTalkId()}
+	case *roapiv1.StreamAudioRequest_Heartbeat:
+		return roapi.DeviceMessage{Kind: roapi.KindHeartbeat, HeartbeatID: m.Heartbeat.GetId()}
 	default:
-		// A heartbeat, a second hello, or a message that this node does not know. Each only
-		// shows that the device is alive.
+		// A second hello, or a message that this node does not know. Each only shows that the
+		// device is alive.
 		return roapi.DeviceMessage{Kind: roapi.KindHeartbeat}
 	}
 }
@@ -409,7 +411,9 @@ func nodeMessage(m roapi.NodeMessage) *roapiv1.StreamAudioResponse {
 			TalkStopped: &roapiv1.TalkStopped{TalkId: m.TalkID, Reason: reasonToProto(m.Reason)},
 		}}
 	default: // KindHeartbeat, the only one left
-		return &roapiv1.StreamAudioResponse{Message: &roapiv1.StreamAudioResponse_Heartbeat{Heartbeat: &roapiv1.Heartbeat{}}}
+		return &roapiv1.StreamAudioResponse{Message: &roapiv1.StreamAudioResponse_Heartbeat{
+			Heartbeat: &roapiv1.Heartbeat{Id: m.HeartbeatID},
+		}}
 	}
 }
 
@@ -426,7 +430,8 @@ func streamError(reason error) error {
 		return connect.NewError(connect.CodeResourceExhausted, reason)
 	case errors.Is(reason, roapi.ErrStopped):
 		return connect.NewError(connect.CodeUnavailable, reason)
-	case errors.Is(reason, roapi.ErrDeviceSilent), errors.Is(reason, roapi.ErrDeviceStalled):
+	case errors.Is(reason, roapi.ErrDeviceSilent), errors.Is(reason, roapi.ErrDeviceStalled),
+		errors.Is(reason, roapi.ErrHeartbeatUnanswered):
 		return connect.NewError(connect.CodeDeadlineExceeded, reason)
 	default:
 		return reason
