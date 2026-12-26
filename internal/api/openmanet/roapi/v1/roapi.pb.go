@@ -319,7 +319,8 @@ type StreamAudioRequest_TalkEnd struct {
 }
 
 type StreamAudioRequest_Heartbeat struct {
-	// Sent when the device has sent nothing else for 5 seconds.
+	// Answers every heartbeat of the node at once. Also sent when the device has
+	// sent nothing else for 5 seconds.
 	Heartbeat *Heartbeat `protobuf:"bytes,5,opt,name=heartbeat,proto3,oneof"`
 }
 
@@ -487,7 +488,8 @@ type StreamAudioResponse_TalkEnd struct {
 }
 
 type StreamAudioResponse_Heartbeat struct {
-	// Sent when the node has sent nothing else for 5 seconds.
+	// Sent when the node has sent nothing else for 5 seconds. The device sends it
+	// back at once.
 	Heartbeat *Heartbeat `protobuf:"bytes,7,opt,name=heartbeat,proto3,oneof"`
 }
 
@@ -748,8 +750,16 @@ func (x *Audio) GetData() []byte {
 // Heartbeat keeps the session alive while there is nothing else to send. Each
 // side sends it after 5 seconds of sending nothing, and drops the session after
 // 15 seconds without any message.
+//
+// The node cannot see whether the device still reads, so the device has to say
+// it: it sends every heartbeat of the node back at once. The node ends the
+// session when one has had no answer for 15 seconds.
 type Heartbeat struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// From the node: counts its heartbeats up from 1 in each session. From the
+	// device: the id of the node's heartbeat that it answers, which answers all
+	// earlier ones too, or 0 when it answers none.
+	Id            uint32 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -782,6 +792,13 @@ func (x *Heartbeat) ProtoReflect() protoreflect.Message {
 // Deprecated: Use Heartbeat.ProtoReflect.Descriptor instead.
 func (*Heartbeat) Descriptor() ([]byte, []int) {
 	return file_openmanet_roapi_v1_roapi_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *Heartbeat) GetId() uint32 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
 }
 
 // Ready says that the session is open.
@@ -1243,8 +1260,9 @@ const file_openmanet_roapi_v1_roapi_proto_rawDesc = "" +
 	"\x05Audio\x12\x17\n" +
 	"\atalk_id\x18\x01 \x01(\rR\x06talkId\x12\x1a\n" +
 	"\bsequence\x18\x02 \x01(\rR\bsequence\x12\x12\n" +
-	"\x04data\x18\x03 \x01(\fR\x04data\"\v\n" +
-	"\tHeartbeat\"h\n" +
+	"\x04data\x18\x03 \x01(\fR\x04data\"\x1b\n" +
+	"\tHeartbeat\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\rR\x02id\"h\n" +
 	"\x05Ready\x12)\n" +
 	"\x10active_talkgroup\x18\x01 \x01(\rR\x0factiveTalkgroup\x124\n" +
 	"\bmax_talk\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\amaxTalk\"w\n" +
