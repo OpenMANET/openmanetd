@@ -48,7 +48,7 @@ export default function RoapiStatus() {
 
   return (
     <div className="kv" role="group" aria-label="Radio over API device">
-      <span className="k">Device</span>
+      <span className="k">Radio over API</span>
       <span className="v">
         <span aria-live="polite">{device}</span>
         {since}

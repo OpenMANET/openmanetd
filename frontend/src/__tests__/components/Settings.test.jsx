@@ -507,6 +507,25 @@ const roapiSwitch = () => screen.getByRole('switch', { name: 'Radio over API' })
 const sourceList = () => screen.getByRole('button', { name: 'Control Source' });
 const statusLine = () => screen.queryByRole('group', { name: 'Radio over API device' });
 
+// The device's line arrives late and wraps to the length of its name. Above the
+// message it would push it under the tab bar of a phone. jsdom lays nothing out,
+// so only the order can be seen here.
+describe('TestSettingsDeviceLinePlace', () => {
+  it('puts the device line after everything that a save shows', async () => {
+    const name = 'N'.repeat(32);
+    const version = 'V'.repeat(32);
+    mockGetRoapiStatus.mockResolvedValue({ connected: true, name, version, connectedFor: { seconds: 60n } });
+    await renderSaved({ roapiEnabled: true });
+    await screen.findByText(`${name} ${version}`);
+
+    const row = saveButton().parentElement;
+    expect(row.compareDocumentPosition(statusLine())).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(row).toContainElement(within(row).getByRole('status'));
+    // Read out as a whole, however long.
+    expect(statusLine()).toHaveTextContent(`${name} ${version}`);
+  });
+});
+
 function pickSource(name) {
   fireEvent.click(sourceList());
   fireEvent.click(screen.getByRole('option', { name: LABELS[name] }));

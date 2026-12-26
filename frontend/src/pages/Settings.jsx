@@ -624,7 +624,6 @@ export default function SettingsPage() {
                   )}
                 </div>
               )}
-              {showRoapiStatus && <RoapiStatus />}
             </div>
 
             <div className="lat-field">
@@ -652,6 +651,9 @@ export default function SettingsPage() {
             )}
             <FormNotice notice={noticeFor('config')} />
           </div>
+          {/* Last in the panel: its answer arrives late and can wrap to several
+              lines, which above the message would push it under a phone's tab bar. */}
+          {showRoapiStatus && <RoapiStatus />}
         </div>
 
         {/* Raw Config View */}

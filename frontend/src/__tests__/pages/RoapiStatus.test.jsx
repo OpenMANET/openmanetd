@@ -48,7 +48,7 @@ describe('RoapiStatus', () => {
     await advance(0);
 
     expect(value()).toBe(text);
-    expect(line()).toHaveTextContent('Device');
+    expect(line()).toHaveTextContent('Radio over API');
   });
 
   it('claims nothing before the first answer', () => {
