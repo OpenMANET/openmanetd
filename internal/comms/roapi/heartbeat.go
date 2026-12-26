@@ -9,17 +9,21 @@ import (
 // device has not answered. Few wait at any time: one is sent every heartbeatEvery, and the
 // session ends once the oldest has waited for unansweredAfter.
 type heartbeats struct {
-	sent   time.Time   // when the newest was sent, or when the session began
-	queued []time.Time // when each unanswered one was queued, oldest first
-	last   uint32      // id of the newest, 0 before the first
+	sent   time.Time       // when the newest was sent, or when the session began
+	queued []time.Duration // the clock when each unanswered one was queued, oldest first
+	// clock is how long the engine has served the session, in the frames that framesDue
+	// counts. Hardly any of the time in which the engine stands still is in there, and none
+	// of it may count as waiting: an answer that came meanwhile can be behind more messages
+	// than the engine hears before it judges.
+	clock time.Duration
+	last  uint32 // id of the newest, 0 before the first
 }
 
-// next returns the id of a heartbeat that is sent at the time now. A tick can take long, so
-// it may be queued much later.
+// next returns the id of a heartbeat that is sent at the time now.
 func (h *heartbeats) next(now time.Time) uint32 {
 	h.last++
 	h.sent = now
-	h.queued = append(h.queued, time.Now())
+	h.queued = append(h.queued, h.clock)
 
 	return h.last
 }
@@ -37,12 +41,11 @@ func (h *heartbeats) answer(id uint32) {
 	}
 }
 
-// waitingFor is how long the oldest unanswered one has waited at the time now, 0 when none
-// waits.
-func (h *heartbeats) waitingFor(now time.Time) time.Duration {
+// waitingFor is how long the oldest unanswered one has waited, 0 when none waits.
+func (h *heartbeats) waitingFor() time.Duration {
 	if len(h.queued) == 0 {
 		return 0
 	}
 
-	return now.Sub(h.queued[0])
+	return h.clock - h.queued[0]
 }

@@ -349,7 +349,8 @@ func (l *loop) fallSilent() {
 
 // tick runs every 20 ms while a device is active. The messages that waited in inbound
 // at the time now have been heard. There were at most inboundDepth of them: whatever
-// else a fast device has sent by then is held back in Deliver, or still on its way.
+// else a fast device has sent by then is held back in Deliver, or still on its way. The
+// clock of heartbeats leaves the time to hear that too.
 func (l *loop) tick(now time.Time) {
 	if !l.active {
 		return // the session ended between the tick and follow
@@ -361,14 +362,17 @@ func (l *loop) tick(now time.Time) {
 		return
 	}
 
-	if l.beats.waitingFor(now) >= unansweredAfter {
+	due := l.downlink.framesDue(now)
+	l.beats.clock += time.Duration(due) * frameInterval
+
+	if l.beats.waitingFor() >= unansweredAfter {
 		l.leave(ErrHeartbeatUnanswered)
 
 		return
 	}
 
 	l.limitDeviceTalk(now)
-	l.carryNodeVoice(now)
+	l.carryNodeVoice(now, due)
 
 	if now.Sub(l.beats.sent) >= heartbeatEvery {
 		l.send(NodeMessage{Kind: KindHeartbeat, HeartbeatID: l.beats.next(now)})

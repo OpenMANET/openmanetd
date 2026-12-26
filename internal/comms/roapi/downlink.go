@@ -64,9 +64,7 @@ func newDownlink(deps *Deps) downlink {
 
 // carryNodeVoice asks the sources for the sound since the last tick and passes the
 // voice of one of them on.
-func (l *loop) carryNodeVoice(now time.Time) {
-	due := l.downlink.framesDue(now)
-
+func (l *loop) carryNodeVoice(now time.Time, due int) {
 	l.limitNodeTalk(now)
 
 	for range due {

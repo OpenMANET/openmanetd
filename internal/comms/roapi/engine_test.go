@@ -708,6 +708,16 @@ func TestSession_StallIsNoMissingAnswer(t *testing.T) {
 			d.talkStart(1)
 			d.frame(1, roapi.FrameBytes)
 		},
+		// The engine hears 16 at once.
+		"the answer waits behind many messages": func(d *fakeDevice, n *fakeNode) {
+			n.stallSend(16 * time.Second)
+			d.talkStart(1)
+			d.frame(1, roapi.FrameBytes)
+
+			for range 40 {
+				go func() { _ = d.session.Deliver(context.Background(), roapi.DeviceMessage{Kind: roapi.KindHeartbeat}) }()
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for range 20 {
@@ -721,6 +731,38 @@ func TestSession_StallIsNoMissingAnswer(t *testing.T) {
 					time.Sleep(time.Second)
 					d.idle(16 * time.Second)
 
+					assert.False(t, ended(d.session))
+				})
+			}
+		})
+	}
+
+	// The answer comes 10 ms before the 15 s are over, and a shorter stall hides it until
+	// after that. The engine must hear what waits before it judges, and not judge by a time
+	// up to which it has not heard.
+	for name, stall := range map[string]func(d *fakeDevice, n *fakeNode){
+		"just in time, while the node's voice is read": func(_ *fakeDevice, n *fakeNode) {
+			n.mesh[0].stall(100 * time.Millisecond)
+			time.Sleep(40 * time.Millisecond)
+		},
+		"just in time, while the device's voice is sent": func(d *fakeDevice, n *fakeNode) {
+			n.mesh[0].stall(25 * time.Millisecond) // so that the audio waits when a tick is due
+			n.stallSend(100 * time.Millisecond)
+			time.Sleep(20 * time.Millisecond)
+			d.talkStart(1)
+			d.frame(1, roapi.FrameBytes)
+			time.Sleep(20 * time.Millisecond)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for range 20 {
+				runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+					d := dial(t, e)
+					d.owe(19950 * time.Millisecond)
+					stall(d, n)
+					d.answer(3)
+
+					d.idle(time.Second)
 					assert.False(t, ended(d.session))
 				})
 			}
