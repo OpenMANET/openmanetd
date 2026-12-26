@@ -488,7 +488,7 @@ type StreamAudioResponse_TalkEnd struct {
 }
 
 type StreamAudioResponse_Heartbeat struct {
-	// Sent when the node has sent nothing else for 5 seconds. The device sends it
+	// Sent every 5 seconds, whatever else the node sends. The device sends it
 	// back at once.
 	Heartbeat *Heartbeat `protobuf:"bytes,7,opt,name=heartbeat,proto3,oneof"`
 }
@@ -747,13 +747,14 @@ func (x *Audio) GetData() []byte {
 	return nil
 }
 
-// Heartbeat keeps the session alive while there is nothing else to send. Each
-// side sends it after 5 seconds of sending nothing, and drops the session after
-// 15 seconds without any message.
+// Heartbeat shows that the other side is still there. Each side drops the
+// session after 15 seconds without any message, so the device sends one after 5
+// seconds of sending nothing else.
 //
 // The node cannot see whether the device still reads, so the device has to say
-// it: it sends every heartbeat of the node back at once. The node ends the
-// session when one has had no answer for 15 seconds.
+// it: the node sends a heartbeat every 5 seconds, also while someone talks, and
+// the device sends each one back at once. The node ends the session when one
+// has had no answer for 15 seconds.
 type Heartbeat struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// From the node: counts its heartbeats up from 1 in each session. From the
