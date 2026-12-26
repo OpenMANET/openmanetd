@@ -787,6 +787,23 @@ func TestSession_StallIsNoMissingAnswer(t *testing.T) {
 	})
 }
 
+// TestSession_UnansweredOnASlowBoard: every tick is late, because its five frames take
+// 200 ms. It counts as 100 ms of waiting, so the 15 s become 30 s. A device that does not
+// answer still goes, and one that answers late has more time and not less.
+func TestSession_UnansweredOnASlowBoard(t *testing.T) {
+	runEngine(t, func(t *testing.T, e *roapi.Engine, n *fakeNode) {
+		n.mesh[0].slowDown(40 * time.Millisecond)
+
+		d := dial(t, e)
+		d.owe(34900 * time.Millisecond) // the first heartbeat leaves after 5 s, up to one tick late
+		assert.False(t, ended(d.session), "too early")
+
+		time.Sleep(600 * time.Millisecond)
+		assert.True(t, ended(d.session), "too late")
+		assert.ErrorIs(t, d.session.Err(), roapi.ErrHeartbeatUnanswered)
+	})
+}
+
 // TestSession_HeartbeatWaitsForActivate: Ready must be the first message, and the
 // 5 s count from it.
 func TestSession_HeartbeatWaitsForActivate(t *testing.T) {

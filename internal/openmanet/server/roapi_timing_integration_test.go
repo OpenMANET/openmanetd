@@ -208,6 +208,7 @@ func TestRoapi_DeviceThatStopsReading(t *testing.T) {
 		talk     int  // seconds that the mesh talks, from the start
 		pause    int  // seconds of silence after which it does that again, 0 for never
 		asks     bool // the device asks to talk every 4 s, instead of sending a heartbeat
+		talks    bool // the device talks all the time instead
 		shortest time.Duration
 		reason   string
 	}{
@@ -215,6 +216,7 @@ func TestRoapi_DeviceThatStopsReading(t *testing.T) {
 		"the mesh talks":           {talk: 60, shortest: unheard, reason: "had no answer"},
 		"the mesh talks at times":  {talk: 1, pause: 4, shortest: unheard, reason: "had no answer"},
 		"the device asks to talk":  {asks: true, shortest: unheard, reason: "had no answer"},
+		"the device talks":         {talks: true, shortest: unheard, reason: "had no answer"},
 		"the mesh, a small window": {window: 64 << 10, talk: 60, shortest: 15 * time.Second, reason: "does not read"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -224,6 +226,10 @@ func TestRoapi_DeviceThatStopsReading(t *testing.T) {
 
 				srv.node.mesh.say(tt.talk * oneSecond)
 
+				if tt.talks {
+					d.startTalk(t, 1)
+				}
+
 				for step := 1; srv.comms.status().Connected; step++ {
 					require.LessOrEqual(t, time.Since(began), 20*time.Second, "the session is still there")
 
@@ -232,6 +238,12 @@ func TestRoapi_DeviceThatStopsReading(t *testing.T) {
 					}
 
 					switch {
+					case tt.talks:
+						require.True(t, srv.node.isTransmitting())
+
+						for range 100 * time.Millisecond / frameTime {
+							d.send(t, audio(1, 0, frame(0)))
+						}
 					case step%40 != 0: // every 4 s
 					case tt.asks:
 						d.send(t, talkStart(uint32(step)))

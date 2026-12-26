@@ -360,6 +360,7 @@ type fakeSource struct {
 
 	script          []roapi.FrameKind
 	delay           time.Duration // how long the next call of Next or Discard takes
+	cost            time.Duration // how long every call of Next takes besides
 	prebuffer       int           // after a Discard, nothing plays until this many frames wait
 	tg              int
 	quiet           int  // frames without voice that Next gave in a row, while no voice waited
@@ -410,7 +411,7 @@ func (s *fakeSource) play() (kind roapi.FrameKind, sample int16, delay time.Dura
 
 	s.node.nextCalls++
 
-	delay = s.takeDelay()
+	delay = s.takeDelay() + s.cost
 	s.playing = s.playing || len(s.script) >= s.prebuffer
 
 	if !s.playing && len(s.script) > 0 {
@@ -489,6 +490,14 @@ func (s *fakeSource) stall(d time.Duration) {
 	defer s.node.mu.Unlock()
 
 	s.delay = d
+}
+
+// slowDown makes every call of Next take d from now on, as on a board that is too slow.
+func (s *fakeSource) slowDown(d time.Duration) {
+	s.node.mu.Lock()
+	defer s.node.mu.Unlock()
+
+	s.cost = d
 }
 
 // likeJitterBuffer gives s the prebuffer of a talk group's jitter buffer, see
