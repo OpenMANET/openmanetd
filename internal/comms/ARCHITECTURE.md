@@ -45,7 +45,7 @@ internal/comms/
 │                         seedActiveChannel, startAnnouncer,
 │                         startGPIOSelector, startLinkWatch
 ├── manager.go            CommsManager (Enable / Disable / IsRunning /
-│                         IsStarting)
+│                         State)
 ├── service.go            Service + Default()/SetDefault() singleton +
 │                         SelectTalkGroup / ActiveTalkGroup / Events /
 │                         forwardSelections + WebAudioBridge /
@@ -475,7 +475,7 @@ func NewCommsManager(cfg *config.Config, logger zerolog.Logger, mixer *alsa.Volu
 func (m *CommsManager) Enable() error  // synchronous Validate; bg Start
 func (m *CommsManager) Disable()       // cancels ctx and waits
 func (m *CommsManager) IsRunning() bool
-func (m *CommsManager) IsStarting() bool // turned on and not yet ended; never waits
+func (m *CommsManager) State() State // off, on (also in a restart) or failed; never waits
 ```
 
 `Enable()` calls `cfg.Validate()` on the same goroutine so an unknown

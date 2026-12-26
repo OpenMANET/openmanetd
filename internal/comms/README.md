@@ -1180,7 +1180,7 @@ audio refactor). ALSA card auto-detection runs for both `openvlm` and
 | [comms.go](comms.go) | `buildCodec`, `sendToAllPorts`, `buildEventSource`, `TargetBitrate`, package-level constants |
 | [config.go](config.go) | `CommsConfig`, `CommsRuntime`, `BroadcastCapture` interface, `NewComms`, `applyDefaults` |
 | [lifecycle.go](lifecycle.go) | `Start`, `startHardwareAudio` (`audio.Init` wiring) |
-| [manager.go](manager.go) | `CommsManager` (`Enable`/`Disable`/`IsRunning`, and `IsStarting`, which does not wait for the lock); wires `alsa.Controller` as the default `AuxHandler` |
+| [manager.go](manager.go) | `CommsManager` (`Enable`/`Disable`/`IsRunning`, and `State`, which does not wait for the lock); wires `alsa.Controller` as the default `AuxHandler` |
 | [service.go](service.go) | `Service` + `Default()`/`SetDefault()` singleton; per-handler accessors |
 | [transmit.go](transmit.go) | `Run`, `beginTransmission`, `endTransmission`, `drainPlaybackBuffer`, `pttStartDelay`, `transmitSettleWait`, `runAuxPump` |
 | [talker.go](talker.go) | Who holds the transmission: `claimTx`, `releaseTx`, `headsetGate`, `sendDeviceFrame` |

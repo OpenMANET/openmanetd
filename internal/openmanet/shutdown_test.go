@@ -49,7 +49,7 @@ func (f *fakeParts) Disable() {
 
 func (f *fakeParts) IsRunning() bool { return true }
 
-func (f *fakeParts) IsStarting() bool { return false }
+func (f *fakeParts) State() comms.State { return comms.StateOn }
 
 func (f *fakeParts) SetRoapiPrepare(prepare func() error) { f.prepare = prepare }
 

@@ -1295,6 +1295,39 @@ func TestRoapiE2E_CommsRestart(t *testing.T) {
 	})
 }
 
+// A device that asks during a restart must not be told that comms is off, because its user
+// would look for a setting that is wrong. It asks whenever there is no comms: before the new
+// one has been told to start, and before that is ready.
+func TestRoapiE2E_AsksDuringARestart(t *testing.T) {
+	onNode(t, withHeadset, func(t *testing.T, n *node) {
+		var asked int
+
+		ask := func() {
+			asked++
+
+			_, err := n.dial()
+			assert.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
+			assert.ErrorContains(t, err, "comms is starting")
+		}
+
+		n.manager.SetRoapiPrepare(func() error {
+			ask()
+
+			return n.token.Ensure()
+		})
+
+		for range 3 {
+			n.manager.Disable()
+			ask()
+			require.NoError(t, n.manager.Enable())
+			pass(frameTime)
+			n.connect(t).Close()
+		}
+
+		assert.Equal(t, 6, asked)
+	})
+}
+
 // The talk group that a device asked for is in the config file once it has stood for 3 s,
 // and at the latest when comms stops. openmanetd comes back with it.
 func TestRoapiE2E_TalkgroupOfHelloSurvivesARestart(t *testing.T) {

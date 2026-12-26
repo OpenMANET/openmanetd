@@ -230,11 +230,16 @@ func (s *RoapiService) refuse(stream *audioStream, err error) error {
 // notRunning says why there is no engine. That depends on the settings that comms runs
 // with. The saved ones may differ, for example while a Bluetooth headset is being set up.
 func (s *RoapiService) notRunning(service *comms.Service) error {
-	reason := "Radio over API is off"
+	reason, state := "Radio over API is off", comms.StateOff
+	if s.CommsManager != nil {
+		state = s.CommsManager.State()
+	}
 
 	switch {
-	case service == nil && s.CommsManager != nil && s.CommsManager.IsStarting():
+	case service == nil && state == comms.StateOn:
 		return connect.NewError(connect.CodeUnavailable, errors.New("comms is starting"))
+	case service == nil && state == comms.StateFailed:
+		reason = "comms has failed: the node's log has the reason"
 	case service == nil:
 		reason = "comms is off"
 	case service.Cfg.RoapiEnable && !comms.RoapiAvailable(service.Cfg.ControlSource, service.Cfg.EnableBluetoothPtt):

@@ -19,8 +19,21 @@ type CommsLifecycle interface {
 	Enable() error
 	Disable()
 	IsRunning() bool
-	IsStarting() bool
+	State() State
 }
+
+// State is what somebody who finds no Service has to know.
+type State int32
+
+const (
+	// StateOff means that comms is turned off, or that nobody has started it.
+	StateOff State = iota
+	// StateOn means that comms runs or will in a moment. It may be stopping to start again.
+	StateOn
+	// StateFailed means that comms is turned on but does not run: it could not start, or it
+	// ended by itself. The log says why.
+	StateFailed
+)
 
 // startFunc is the signature matching CommsConfig.Start for testability.
 type startFunc func(ctx context.Context) error
@@ -34,9 +47,9 @@ type CommsManager struct { //nolint:govet // fieldalignment: mu must sit directl
 	buildFn func() *CommsConfig
 	startFn func(*CommsConfig) startFunc
 
-	// launched is true from the moment when comms is told to start until it has ended,
-	// even if that was by itself. Not under mu, which Disable holds while comms stops.
-	launched atomic.Bool
+	// state is a State, apart from the setting, which State adds. Not under mu, which
+	// Disable holds while comms stops.
+	state atomic.Int32
 
 	// mu serializes Enable/Disable and protects the fields below.
 	// buildCommsConfig reads linkProbe and roapiPrepare and runs under mu (Enable
@@ -210,7 +223,13 @@ func (m *CommsManager) Enable() error {
 		return nil
 	}
 
-	return m.enableLocked(context.Background(), m.buildFn())
+	if err := m.enableLocked(context.Background(), m.buildFn()); err != nil {
+		m.settle(StateFailed) // the caller logs why
+
+		return err
+	}
+
+	return nil
 }
 
 // enableLocked is shared by ordinary comms and the Bluetooth lifecycle owner.
@@ -232,15 +251,27 @@ func (m *CommsManager) enableLocked(parent context.Context, cc *CommsConfig) err
 
 	start := m.startFn(cc)
 
-	m.launched.Store(true)
+	m.state.Store(int32(StateOn))
 
 	go func() {
 		defer close(done)
-		defer m.launched.Store(false) // before done, because comms may start again after that
 
-		if err := start(ctx); err != nil {
+		err := start(ctx)
+		if err != nil {
 			m.logger.Error().Err(err).Msg("comms: subsystem exited with error")
 		}
+
+		// It is no failure if somebody stops comms. Whoever does says what comes next, and
+		// that is StopBluetooth if the run has ended because Bluetooth may not go on.
+		if ctx.Err() != nil || !cc.bluetoothConnectionAllowed() {
+			return
+		}
+
+		if err == nil {
+			m.logger.Error().Msg("comms: subsystem ended by itself")
+		}
+
+		m.settle(StateFailed)
 	}()
 
 	m.cancel = cancel
@@ -252,7 +283,8 @@ func (m *CommsManager) enableLocked(parent context.Context, cc *CommsConfig) err
 }
 
 // Disable stops the comms subsystem and waits for cleanup to finish.
-// It is idempotent: no-op if not running.
+// It is idempotent: no-op if not running. If comms is still turned on in the config, it
+// expects that Enable follows.
 func (m *CommsManager) Disable() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -260,6 +292,7 @@ func (m *CommsManager) Disable() {
 	m.bluetoothRestore = nil
 	m.bluetoothRunning = false
 	m.disableLocked()
+	m.settle(StateOn)
 }
 
 func (m *CommsManager) disableLocked() {
@@ -284,9 +317,26 @@ func (m *CommsManager) IsRunning() bool {
 	return m.running
 }
 
-// IsStarting tells a caller that finds no Service whether to expect one: comms is turned on,
-// and was told to start and has not ended. That includes the moment in which it stops to
-// start again. It never waits for comms.
-func (m *CommsManager) IsStarting() bool {
-	return m.launched.Load() && m.cfg.GetCommsEnable()
+// State tells what became of comms. It never waits for it.
+func (m *CommsManager) State() State {
+	if !m.turnedOn() {
+		return StateOff
+	}
+
+	return State(m.state.Load())
+}
+
+// settle notes the state of a comms that does not run. If it is turned off, that is all there
+// is to say, also when somebody turns it on later.
+func (m *CommsManager) settle(state State) {
+	if !m.turnedOn() {
+		state = StateOff
+	}
+
+	m.state.Store(int32(state))
+}
+
+// turnedOn reports whether the config says that comms is to run. The config may be nil in tests.
+func (m *CommsManager) turnedOn() bool {
+	return m.cfg != nil && m.cfg.GetCommsEnable()
 }

@@ -247,10 +247,11 @@ The node refuses a session with:
 |---|---|
 | Wrong or missing token | HTTP 401, which a Connect or gRPC library reports as `Unauthenticated` |
 | Comms is off, ROAPI is off, or ROAPI is not available with the control source | `FailedPrecondition`, saying which |
+| Comms is on, but could not start or ended by itself | `FailedPrecondition`, `"comms has failed: the node's log has the reason"` |
 | Another device is connected | `ResourceExhausted`, `"in use by <name>"` |
 | First message is not `hello`, is larger than 16 KiB, or `hello` is invalid | `InvalidArgument` |
 | No `hello` within 5 s | `DeadlineExceeded` |
-| Comms is starting | `Unavailable`, `"comms is starting"` |
+| Comms is starting, also when it restarts | `Unavailable`, `"comms is starting"` |
 | Comms is stopping | `Unavailable` |
 
 It ends an open session with:
@@ -265,9 +266,7 @@ It ends an open session with:
 | You closed your side of the stream | No error |
 
 Comms restarts when its settings are saved on the node, so expect to reconnect.
-While it stops and starts again, a new call gets `Unavailable`. A call that
-arrives between the two can get `FailedPrecondition`, `"comms is off"`. The node
-also says that when comms is turned on but failed to start.
+Until it runs again, a new call gets `Unavailable`.
 
 The node waits only 1 s for you to take its last messages and the reason. After
 that it resets the stream, and you get an error of your library, such as

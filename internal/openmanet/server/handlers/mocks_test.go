@@ -16,6 +16,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/mdlayher/wifi"
 	"github.com/openmanet/openmanetd/internal/blos"
+	"github.com/openmanet/openmanetd/internal/comms"
 	"github.com/openmanet/openmanetd/internal/comms/control/alsa"
 	"github.com/openmanet/openmanetd/internal/comms/linkwatch"
 	"github.com/openmanet/openmanetd/internal/database/models"
@@ -249,7 +250,7 @@ func (f *fakeCommsManager) IsRunning() bool {
 	return f.running
 }
 
-func (f *fakeCommsManager) IsStarting() bool { return false }
+func (f *fakeCommsManager) State() comms.State { return comms.StateOff }
 
 func (f *fakeCommsManager) getEnableCalls() int {
 	f.mu.Lock()

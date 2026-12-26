@@ -1,6 +1,7 @@
 package comms
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -203,70 +204,117 @@ func TestCommsManager_StartError(t *testing.T) {
 	}
 }
 
+// newStateManager returns a manager with comms turned on in its config file, and its log.
+// start is what comms does while it runs.
+func newStateManager(t *testing.T, controlSource string, start startFunc) (*CommsManager, *bytes.Buffer) {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "config.yml")
+	require.NoError(t, os.WriteFile(path, []byte("comms:\n  enable: true\n  controlSource: "+controlSource+"\n"), 0o600))
+
+	v := viper.New()
+	v.SetConfigFile(path)
+	require.NoError(t, v.ReadInConfig())
+
+	var log bytes.Buffer // read it only while no run can write to it
+
+	m := NewCommsManager(config.NewWithoutWatch(v), zerolog.New(zerolog.SyncWriter(&log)), nil)
+	m.startFn = func(*CommsConfig) startFunc { return start }
+
+	t.Cleanup(m.Disable)
+
+	return m, &log
+}
+
 // The answer has to come at once, also while comms stops, because a radio device waits for it.
-func TestCommsManager_IsStarting(t *testing.T) {
-	newManager := func(t *testing.T, controlSource string, start startFunc) *CommsManager {
-		t.Helper()
+func TestCommsManager_State(t *testing.T) {
+	untilStopped := func(ctx context.Context) error {
+		<-ctx.Done()
 
-		path := filepath.Join(t.TempDir(), "config.yml")
-		require.NoError(t, os.WriteFile(path, []byte("comms:\n  enable: true\n  controlSource: "+controlSource+"\n"), 0o600))
-
-		v := viper.New()
-		v.SetConfigFile(path)
-		require.NoError(t, v.ReadInConfig())
-
-		m := NewCommsManager(config.NewWithoutWatch(v), zerolog.Nop(), nil)
-		m.startFn = func(*CommsConfig) startFunc { return start }
-
-		t.Cleanup(m.Disable)
-
-		return m
+		return nil
 	}
 
-	for name, on := range map[string]bool{"restarted": true, "turned off": false} {
+	for name, tt := range map[string]struct {
+		on   bool // the setting that is saved before comms stops
+		want State
+	}{
+		"restarted":  {true, StateOn},
+		"turned off": {false, StateOff},
+	} {
 		t.Run(name, func(t *testing.T) {
 			var (
 				m        *CommsManager
-				stopping bool
+				stopping State
 			)
 
-			m = newManager(t, "openvlm", func(ctx context.Context) error {
+			m, _ = newStateManager(t, "openvlm", func(ctx context.Context) error {
 				<-ctx.Done()
 
-				stopping = m.IsStarting()
+				stopping = m.State()
 
 				return nil
 			})
-			assert.False(t, m.IsStarting(), "not enabled yet")
+			assert.Equal(t, StateOff, m.State(), "not enabled yet")
 
 			require.NoError(t, m.Enable())
-			assert.True(t, m.IsStarting())
+			assert.Equal(t, StateOn, m.State())
 
-			require.NoError(t, m.cfg.PersistCommsConfig(on, "openvlm", nil))
+			require.NoError(t, m.cfg.PersistCommsConfig(tt.on, "openvlm", nil))
 			m.Disable()
-			assert.Equal(t, on, stopping, "while the old one stops")
-			assert.False(t, m.IsStarting())
+			assert.Equal(t, tt.want, stopping, "while the old one stops")
+			assert.Equal(t, tt.want, m.State(), "once it has stopped")
 
-			if on {
-				require.NoError(t, m.Enable())
-				assert.True(t, m.IsStarting())
-			}
+			// Turned on again, or only in the file, which does not start comms.
+			require.NoError(t, m.cfg.PersistCommsConfig(true, "openvlm", nil))
+			assert.Equal(t, tt.want, m.State(), "before the new one starts")
+
+			require.NoError(t, m.Enable())
+			assert.Equal(t, StateOn, m.State())
 		})
 	}
 
-	t.Run("could not be started", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			m := newManager(t, "openvlm", func(context.Context) error { return errors.New("no network") })
-			require.NoError(t, m.Enable())
-			synctest.Wait()
-			assert.False(t, m.IsStarting())
-		})
-	})
+	// How comms can fail. The log has to say why, because the device is told to look there.
+	failures := map[string]struct {
+		source string
+		start  startFunc
+		log    string
+	}{
+		"it could not start":     {"openvlm", func(context.Context) error { return errors.New("no network") }, "no network"},
+		"it ended by itself":     {"openvlm", func(context.Context) error { return nil }, "ended by itself"},
+		"its settings are wrong": {source: "unsupported-source"}, // whoever calls Enable logs that
+	}
+	for name, tt := range failures {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m, log := newStateManager(t, tt.source, tt.start)
 
-	t.Run("with settings that are wrong", func(t *testing.T) {
-		m := newManager(t, "unsupported-source", nil)
+				err := m.Enable()
+				assert.Equal(t, tt.start == nil, err != nil, "%v", err)
+				synctest.Wait()
+				assert.Equal(t, StateFailed, m.State())
+				assert.Contains(t, log.String(), tt.log)
+
+				// Somebody saves settings that are right.
+				m.startFn = func(*CommsConfig) startFunc { return untilStopped }
+				require.NoError(t, m.cfg.PersistCommsConfig(true, "openvlm", nil))
+				m.Disable()
+				assert.Equal(t, StateOn, m.State(), "before the new one starts")
+				require.NoError(t, m.Enable())
+				assert.Equal(t, StateOn, m.State())
+			})
+		})
+	}
+
+	t.Run("turned off after a failure", func(t *testing.T) {
+		m, _ := newStateManager(t, "unsupported-source", nil)
 		require.Error(t, m.Enable())
-		assert.False(t, m.IsStarting())
+
+		require.NoError(t, m.cfg.PersistCommsConfig(false, "openvlm", nil))
+		assert.Equal(t, StateOff, m.State())
+		m.Disable()
+
+		require.NoError(t, m.cfg.PersistCommsConfig(true, "openvlm", nil))
+		assert.Equal(t, StateOff, m.State(), "the failure is over")
 	})
 }
 
