@@ -72,6 +72,10 @@ Authorization: Bearer <token>
 - If authentication is turned off on the node (`auth.enable: false`), no token
   is needed.
 - To replace the token, delete the file and restart openmanetd.
+- If the node cannot create the file, its log says why, and devices are refused
+  while authentication is on. Make the file by hand then: one line of at least
+  32 printable ASCII characters without spaces, in a file of at most 4096 bytes.
+  Restart openmanetd afterwards. The node never replaces a file that is there.
 - A power cut while the node makes the token can leave a file
   `roapi.token.tmp-…` beside it. It can hold the token; delete it.
 
