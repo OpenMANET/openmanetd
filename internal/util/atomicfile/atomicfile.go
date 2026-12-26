@@ -22,10 +22,11 @@ type File interface {
 	Sync() error
 }
 
-// Create makes the file at path with data and mode. A file that is already there
-// is never replaced; the error is then fs.ErrExist. A file system without hard
-// links, such as vfat, has no way to move a file without replacing one, so
-// there a file that appears in the last moment is replaced.
+// Create makes the file at path with data and mode. A file that is there, or
+// appears meanwhile, is never replaced; the error is then fs.ErrExist. It moves
+// the new file into place with a hard link, or, where the file system has none,
+// such as vfat and exfat, with a rename that does not replace. A file system
+// that can do neither gets no file, and an error.
 func Create(path string, data []byte, mode os.FileMode) error {
 	return create(path, data, mode, os.Link, SyncDir)
 }
@@ -42,16 +43,12 @@ func create(path string, data []byte, mode os.FileMode,
 	// a second name of the new file, or a file that nothing reads, stays.
 	defer func() { _ = os.Remove(tmp) }()
 
-	// Unlike a rename, a link fails when the name is taken.
+	// Unlike a plain rename, a link fails when the name is taken.
 	if err = link(tmp, path); errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("link: %w", err)
 	} else if err != nil {
-		if _, statErr := os.Lstat(path); statErr == nil {
-			return fmt.Errorf("%s: %w", path, fs.ErrExist)
-		}
-
-		if err = os.Rename(tmp, path); err != nil {
-			return fmt.Errorf("rename: %w", err)
+		if moveErr := renameNoReplace(tmp, path); moveErr != nil {
+			return fmt.Errorf("link: %w, and rename without replacing: %w", err, moveErr)
 		}
 	}
 

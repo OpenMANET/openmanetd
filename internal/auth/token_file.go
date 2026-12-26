@@ -159,12 +159,15 @@ func notTokenRune(r rune) bool {
 }
 
 // createToken writes a new token to path. A power cut cannot leave half a token,
-// and a file that is already there stays; the error is then fs.ErrExist.
+// and a file that is already there stays; the error is then fs.ErrExist. Any
+// other error says how to make the file by hand, which also serves on a file
+// system that atomicfile cannot create a file on.
 func createToken(path string) (string, error) {
 	token := generateToken()
 
 	if err := atomicfile.Create(path, []byte(token+"\n"), tokenFileMode); err != nil {
-		return "", fmt.Errorf("create %s: %w", path, err)
+		return "", fmt.Errorf("create %s: %w; or make the file by hand, with a token of at least %d printable "+
+			"ASCII characters without spaces, and restart openmanetd", path, err, minTokenLen)
 	}
 
 	return token, nil

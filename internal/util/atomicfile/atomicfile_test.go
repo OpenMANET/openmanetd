@@ -37,11 +37,24 @@ func noLinks(from, to string) error {
 	return &os.LinkError{Op: "link", Old: from, New: to, Err: errors.ErrUnsupported}
 }
 
+// onlyLinux skips what needs a rename that does not replace.
+func onlyLinux(t *testing.T) {
+	t.Helper()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux can rename without replacing")
+	}
+}
+
 func TestCreate(t *testing.T) {
 	links := map[string]func(from, to string) error{"hard links": os.Link, "no hard links": noLinks}
 
 	for name, link := range links {
 		t.Run(name, func(t *testing.T) {
+			if name != "hard links" {
+				onlyLinux(t)
+			}
+
 			dir := t.TempDir()
 			path := filepath.Join(dir, "token")
 
@@ -67,6 +80,10 @@ func TestCreate(t *testing.T) {
 		})
 
 		t.Run(name+", file there", func(t *testing.T) {
+			if name != "hard links" {
+				onlyLinux(t)
+			}
+
 			dir := t.TempDir()
 			path := filepath.Join(dir, "token")
 
@@ -107,17 +124,42 @@ func TestCreate_Fails(t *testing.T) {
 		require.ErrorIs(t, err, fs.ErrNotExist)
 		require.ErrorContains(t, err, "create temporary file: ")
 	})
+}
 
-	// Neither a link nor a rename can give a directory's name to a file that is
-	// below a directory that is not there.
-	t.Run("cannot be moved", func(t *testing.T) {
-		dir := t.TempDir()
+// A file that appears after the link has failed, in the last moment before the
+// move, stays.
+func TestCreate_FileAppearsBeforeTheRename(t *testing.T) {
+	onlyLinux(t)
 
-		err := Create(dir+"/absent/../token", []byte("new"), 0o600)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "token")
+	late := func(from, to string) error {
+		require.NoError(t, os.WriteFile(to, []byte("theirs"), 0o600))
 
-		require.ErrorContains(t, err, "rename: ")
-		requireFiles(t, dir, map[string]string{})
-	})
+		return noLinks(from, to)
+	}
+
+	require.ErrorIs(t, create(path, []byte("new"), 0o600, late, SyncDir), fs.ErrExist)
+
+	requireFiles(t, dir, map[string]string{"token": "theirs"})
+}
+
+// Where neither way works there is an error, no file, and nothing left beside
+// it. Both ways fail here because a directory on the way is not there, while the
+// temporary file is made in the cleaned path.
+func TestCreate_NeitherWay(t *testing.T) {
+	dir := t.TempDir()
+	noSync := func(string) error {
+		t.Error("nothing was created")
+
+		return nil
+	}
+
+	err := create(dir+"/absent/../token", []byte("new"), 0o600, noLinks, noSync)
+
+	require.ErrorIs(t, err, errors.ErrUnsupported, "why the link failed")
+	require.ErrorContains(t, err, "rename without replacing: renameat2 ")
+	requireFiles(t, dir, map[string]string{})
 }
 
 func TestSetMode_Fails(t *testing.T) {

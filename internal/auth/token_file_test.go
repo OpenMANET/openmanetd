@@ -221,7 +221,8 @@ func TestTokenFile_FailedCreationLeavesNothing(t *testing.T) {
 
 	err := f.Ensure()
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "rename: ")
+	assert.Contains(t, err.Error(), "rename without replacing: ")
+	assert.Contains(t, err.Error(), "make the file by hand, with a token of at least 32 ")
 	assert.Contains(t, err.Error(), f.Path)
 	assert.True(t, f.Token() == "", "token after a failed Ensure")
 
