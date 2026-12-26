@@ -224,6 +224,44 @@ func TestSPAHandler_FallsBackToIndex(t *testing.T) {
 	}
 }
 
+// index.html names the assets of one build. A browser that reuses it without
+// asking runs the old page.
+func TestSPAHandler_PageIsRevalidated(t *testing.T) {
+	ts := httptest.NewServer(newTestServer().handler())
+	defer ts.Close()
+
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+
+	tests := []struct {
+		path string
+		want string
+	}{
+		{"/", "no-cache"},
+		{"/index.html", "no-cache"},
+		{"/settings", "no-cache"},
+		{"/settings/", "no-cache"},
+		{"/settings/wireless", "no-cache"},
+		{"/login", "no-cache"},
+		{"/comms", "no-cache"},
+		{"/assets/app.js", ""},
+		{"/assets/style.css", ""},
+		{"/pcm-worklet.js", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			resp, err := client.Get(ts.URL + tt.path)
+			require.NoError(t, err)
+
+			defer resp.Body.Close()
+
+			assert.Equal(t, tt.want, resp.Header.Get("Cache-Control"))
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Route registration test
 // ---------------------------------------------------------------------------

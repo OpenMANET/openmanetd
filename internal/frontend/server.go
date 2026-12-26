@@ -28,6 +28,7 @@ import (
 
 const (
 	shutdownTimeout = 10 * time.Second
+	indexFile       = "index.html"
 )
 
 var upgrader = websocket.Upgrader{ //nolint:gochecknoglobals
@@ -100,7 +101,7 @@ func NewFrontendServer(ctx context.Context, cfg *config.Config, staticFS fs.FS, 
 
 	log := logger.GetLogger("frontend.server")
 
-	indexHTML, err := fs.ReadFile(staticFS, "index.html")
+	indexHTML, err := fs.ReadFile(staticFS, indexFile)
 	if err != nil {
 		log.Warn().Err(err).Msg("failed to pre-read index.html; SPA fallback will be unavailable")
 	}
@@ -274,6 +275,13 @@ func coiMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// revalidate makes a browser ask again before it reuses the page. index.html
+// names the assets of one build, so a stored copy would run the old page after
+// an upgrade. The assets carry a hash in their names and need no such header.
+func revalidate(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-cache")
+}
+
 // handler builds the HTTP mux with all routes registered.
 func (s *Server) handler() http.Handler {
 	mux := http.NewServeMux()
@@ -334,11 +342,17 @@ func (s *Server) handler() http.Handler {
 		if r.URL.Path != "/" {
 			fp := strings.TrimPrefix(r.URL.Path, "/")
 			if _, err := fs.Stat(s.staticFS, fp); err == nil {
+				// Answered with a redirect to "/".
+				if fp == indexFile {
+					revalidate(w)
+				}
+
 				staticFileServer.ServeHTTP(w, r)
 
 				return
 			}
 		} else {
+			revalidate(w)
 			staticFileServer.ServeHTTP(w, r)
 
 			return
@@ -351,6 +365,7 @@ func (s *Server) handler() http.Handler {
 			return
 		}
 
+		revalidate(w)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(s.indexHTML)
 	}
