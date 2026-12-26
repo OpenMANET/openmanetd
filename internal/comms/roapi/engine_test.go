@@ -1110,7 +1110,7 @@ func TestSnapshot_JSONFields(t *testing.T) {
 	}
 
 	assert.ElementsMatch(t, []string{
-		"enabled", "connected", "sessions", "sessions_refused", "device_talks", "mesh_talks", "headset_talks",
+		"enabled", "connected", "headset_on", "sessions", "sessions_refused", "device_talks", "mesh_talks", "headset_talks",
 		"refused_busy", "refused_time_limit", "refused_not_permitted", "frames_from_device", "frames_to_device",
 		"dropped_not_granted", "dropped_rate", "dropped_size", "dropped_queue_full", "dropped_headset",
 		"encode_errors", "time_limits",

@@ -272,6 +272,7 @@ resets them. A frame is 20 ms of audio, 50 a second.
 |---|---|---|
 | `enabled` | bool | `true` while comms runs with ROAPI active. It says nothing about a device. |
 | `connected` | bool | `true` while a device holds the session: from just before the node sends it `Ready` until the session ends. One device at a time. |
+| `headset_on` | bool | `true` while the headset at the node takes part: its button and its sound card are open. `false` while it is missing or being opened, and always with control source `none`. |
 | `sessions` | count | Times a device took the session, also one then turned away (unknown talk group, or `Ready` not sent). Rising steadily: a device keeps reconnecting. For why, see `roapi: device left`, or at debug level `roapi: stream refused`. |
 | `sessions_refused` | count | Devices turned away because another device held the session (debug log: `roapi: device refused`). A refusal before that point is **not** counted: no token or a wrong one, no `Hello` or a bad one, comms off or ROAPI not available, or the engine stopping. |
 | `device_talks` | count | Talks that the device was granted. A second request during a granted talk is not a new talk. |
@@ -633,13 +634,13 @@ thumb in order and flag anything that fits.
    the restore, or the link dropped again (or the tone was turned off)
    before it could play. `transitions` climbing quickly with a small
    `last_outage_ns` is a flapping link.
-23. **Headset missing under ROAPI.** `comms.roapi.enabled` true with
-    `control_source` `openvlm` or `nanoptt`, and
-    `comms.broadcast_encoder.last_capture_ns` at 0 (or not advancing)
-    across snapshots, means no sound card is delivering: the node runs
-    without its headset and tries again after a wait of 10 s. The bridge
-    between radio and mesh goes on. The log line
-    `comms: no headset; the node goes on without one` says why.
+23. **Headset missing under ROAPI.** `comms.roapi.enabled` true and
+    `comms.roapi.headset_on` false across snapshots, with
+    `control_source` `openvlm` or `nanoptt`: the node runs without its
+    headset and tries again after a wait of 10 s. The bridge between
+    radio and mesh goes on. The log line
+    `comms: no headset; the node goes on without one` says why. With
+    `control_source` `none` there is no headset to miss.
 24. **Radio device audio faults.** Compare deltas of `comms.roapi.*`.
     Rising `dropped_rate` means the device sends faster than real time.
     Rising `dropped_queue_full` means its link or program is too slow to

@@ -41,6 +41,9 @@ type Snapshot struct {
 	Enabled bool `json:"enabled"`
 	// Connected is true while a device holds the session.
 	Connected bool `json:"connected"`
+	// HeadsetOn is true while the headset at the node takes part. The engine does not know
+	// that, so its Snapshot leaves it false, and comms fills it in.
+	HeadsetOn bool `json:"headset_on"`
 }
 
 // counters are the totals behind Snapshot. Any goroutine may use them.

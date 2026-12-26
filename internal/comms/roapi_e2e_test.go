@@ -195,6 +195,15 @@ func (n *node) throughMemory() roapidevice.Option {
 	})
 }
 
+// headsetOn is what the node's snapshot says about the headset.
+func (n *node) headsetOn() bool {
+	var s comms.CommsSnapshot
+
+	comms.Default().Snapshot(&s)
+
+	return s.Roapi.HeadsetOn
+}
+
 // connect is dial for a device that the node accepts.
 func (n *node) connect(t *testing.T, options ...roapidevice.Option) *roapidevice.Device {
 	t.Helper()
@@ -1037,6 +1046,7 @@ func TestRoapiE2E_NoHeadset(t *testing.T) {
 		assert.Zero(t, opened, "the node leaves the sound card alone")
 		assert.Zero(t, missing)
 		assert.Empty(t, n.headset.heard())
+		assert.False(t, n.headsetOn())
 	})
 }
 
@@ -1045,6 +1055,8 @@ func TestRoapiE2E_HeadsetPulledAndReplugged(t *testing.T) {
 		d := n.connect(t)
 		talked := make(chan error, 1) // so that the talk can end when nobody waits for it
 
+		require.True(t, n.headsetOn())
+
 		go func() { talked <- d.SendTone(3 * talkFrames) }()
 
 		pass(talkFrames * frameTime)
@@ -1052,6 +1064,7 @@ func TestRoapiE2E_HeadsetPulledAndReplugged(t *testing.T) {
 		require.NoError(t, <-talked, "the node stopped the talk")
 		pass(soon)
 		assert.Len(t, n.mesh.packets(1), 3*talkFrames)
+		assert.False(t, n.headsetOn(), "pulled")
 
 		// The worst moment: the node has just looked for the headset.
 		within(t, time.Minute, func() bool {
@@ -1059,6 +1072,7 @@ func TestRoapiE2E_HeadsetPulledAndReplugged(t *testing.T) {
 
 			return missing > 0
 		}, "the node does not look for the headset")
+		assert.False(t, n.headsetOn(), "after it was looked for")
 
 		before := len(n.headset.heard())
 		sent := len(n.mesh.packets(1))
@@ -1071,6 +1085,7 @@ func TestRoapiE2E_HeadsetPulledAndReplugged(t *testing.T) {
 			return opened == 2
 		}, "the headset does not come back")
 		pass(5 * frameTime) // the wearer hears the headset come on
+		assert.True(t, n.headsetOn(), "back")
 		n.headset.talk(talkFrames)
 		assert.Less(t, time.Since(plugged), 15*time.Second+talkFrames*frameTime)
 		assertAllHeard(t, onRadio(d, headsetLevel))

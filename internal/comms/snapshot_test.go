@@ -178,6 +178,8 @@ func TestService_Snapshot_ZeroAllocSteadyState(t *testing.T) {
 	}
 
 	rt.Roapi = newConnectedEngine(t)
+	rt.radio = &radioPath{}
+	rt.radio.headsetOn.Store(true)
 
 	svc := &Service{Cfg: &CommsConfig{ControlSource: "web"}, Rt: rt}
 
@@ -187,6 +189,7 @@ func TestService_Snapshot_ZeroAllocSteadyState(t *testing.T) {
 	svc.Snapshot(&dst)
 	require.Equal(t, "isolated", dst.LinkWatch.State)
 	require.True(t, dst.Roapi.Connected)
+	require.True(t, dst.Roapi.HeadsetOn)
 
 	allocs := testing.AllocsPerRun(100, func() {
 		svc.Snapshot(&dst)
@@ -371,12 +374,16 @@ func TestService_SnapshotRoapi(t *testing.T) {
 	_, err := engine.Connect(roapi.Device{Name: "second"})
 	require.Error(t, err)
 
-	svc := &Service{Rt: &CommsRuntime{Roapi: engine}}
+	svc := &Service{Rt: &CommsRuntime{Roapi: engine, radio: &radioPath{}}}
 
 	var dst CommsSnapshot
 
 	svc.Snapshot(&dst)
 	assert.Equal(t, roapi.Snapshot{Enabled: true, Connected: true, Sessions: 1, SessionsRefused: 1}, dst.Roapi)
+
+	svc.Rt.radio.headsetOn.Store(true)
+	svc.Snapshot(&dst)
+	assert.Equal(t, roapi.Snapshot{Enabled: true, Connected: true, HeadsetOn: true, Sessions: 1, SessionsRefused: 1}, dst.Roapi)
 
 	out, err := json.Marshal(&dst)
 	require.NoError(t, err)

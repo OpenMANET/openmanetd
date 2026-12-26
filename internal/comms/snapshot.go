@@ -169,6 +169,7 @@ func (s *Service) Snapshot(dst *CommsSnapshot) {
 	rt.GPIOSel.Snapshot(&dst.GPIOSelector)
 	rt.Link.Snapshot(&dst.LinkWatch)
 	rt.Roapi.Snapshot(&dst.Roapi)
+	dst.Roapi.HeadsetOn = rt.radio != nil && rt.radio.headsetOn.Load()
 
 	// BroadcastStream is an interface. In production the live instance is
 	// always a *audio.BroadcastEncoder; test fakes may substitute a
