@@ -20,6 +20,7 @@ import (
 	"github.com/openmanet/openmanetd/internal/camera"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -227,7 +228,7 @@ func TestOpenVideoTransferRollsBackAnUnrecordedRelay(t *testing.T) {
 		return nil, 200, nil
 	}
 	op := &pb.ExecuteVideoTransferRequest{Kind: "relay", Source: "srt://radio:8890?latency=120000"}
-	err := openVideoTransfer(ctx, op, "srt-relay", receipt, "/", request)
+	err := openVideoTransfer(ctx, op, "srt-relay", receipt, "/", request, nil)
 	require.Equal(t, connect.CodeInternal, connect.CodeOf(err))
 	require.Equal(t, []string{"POST /add/srt-relay", "GET /get/srt-relay", "DELETE /delete/srt-relay"}, calls)
 	require.NoFileExists(t, receipt)
@@ -251,11 +252,73 @@ func TestOpenVideoIngestRecordsOwnership(t *testing.T) {
 
 		return []byte(config), 200, nil
 	}
-	err := openVideoTransfer(t.Context(), &pb.ExecuteVideoTransferRequest{Kind: "ingest"}, "srt-ingest", receipt, "/", request)
+	err := openVideoTransfer(t.Context(), &pb.ExecuteVideoTransferRequest{Kind: "ingest"}, "srt-ingest", receipt, "/", request, nil)
 	require.NoError(t, err)
 	data, err := os.ReadFile(receipt)
 	require.NoError(t, err)
 	require.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(config))), string(data))
+}
+
+func TestOpenVideoTransferStartsMediaMTXOnDemand(t *testing.T) {
+	for _, kind := range []string{"ingest", "relay"} {
+		t.Run(kind, func(t *testing.T) {
+			receipt := filepath.Join(t.TempDir(), "receipt")
+			name := "srt-" + kind
+			attempts := 0
+
+			var events []string
+
+			request := func(_ context.Context, method, path string, body []byte) ([]byte, int, error) {
+				events = append(events, method)
+				if method == http.MethodGet {
+					require.Equal(t, "/get/"+name, path)
+
+					return []byte(`{"source":"publisher"}`), http.StatusOK, nil
+				}
+
+				require.Equal(t, "/add/"+name, path)
+
+				if kind == "ingest" {
+					require.JSONEq(t, `{"source":"publisher","overridePublisher":false}`, string(body))
+				} else {
+					require.JSONEq(t, `{"source":"srt://radio:8890","sourceOnDemand":true}`, string(body))
+				}
+
+				attempts++
+				if attempts <= 2 {
+					return nil, 0, fmt.Errorf("dial MediaMTX: %w", unix.ECONNREFUSED)
+				}
+
+				return nil, http.StatusOK, nil
+			}
+			start := func(context.Context) error {
+				events = append(events, "start")
+
+				return nil
+			}
+
+			op := &pb.ExecuteVideoTransferRequest{Kind: kind, Source: "srt://radio:8890"}
+			require.NoError(t, openVideoTransfer(t.Context(), op, name, receipt, "/", request, start))
+			require.Equal(t, []string{"POST", "start", "POST", "POST", "GET"}, events)
+			require.FileExists(t, receipt)
+		})
+	}
+}
+
+func TestOpenVideoTransferReportsMediaMTXStartFailure(t *testing.T) {
+	receipt := filepath.Join(t.TempDir(), "receipt")
+	request := func(_ context.Context, method, path string, _ []byte) ([]byte, int, error) {
+		require.Equal(t, http.MethodPost, method)
+		require.Equal(t, "/add/srt-ingest", path)
+
+		return nil, 0, unix.ECONNREFUSED
+	}
+	start := func(context.Context) error { return os.ErrNotExist }
+	op := &pb.ExecuteVideoTransferRequest{Kind: "ingest"}
+	err := openVideoTransfer(t.Context(), op, "srt-ingest", receipt, "/", request, start)
+	require.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
+	require.ErrorContains(t, err, "could not start MediaMTX")
+	require.NoFileExists(t, receipt)
 }
 
 func TestVideoStatusReportsOnlyFreshTelemetry(t *testing.T) {

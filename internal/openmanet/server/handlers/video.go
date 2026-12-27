@@ -23,6 +23,7 @@ import (
 	"github.com/digineo/go-uci/v2"
 	pb "github.com/openmanet/openmanetd/internal/api/openmanet/video/v1"
 	"github.com/openmanet/openmanetd/internal/camera"
+	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -323,7 +324,7 @@ func (s *VideoService) ExecuteVideoTransfer(ctx context.Context, op *pb.ExecuteV
 
 	var err error
 	if op.Action == "open" {
-		err = openVideoTransfer(ctx, op, name, receipt, base, mediaRequest)
+		err = openVideoTransfer(ctx, op, name, receipt, base, mediaRequest, startMediaMTX)
 	} else {
 		err = closeVideoTransfer(ctx, name, receipt, base, mediaRequest)
 	}
@@ -335,7 +336,51 @@ func (s *VideoService) ExecuteVideoTransfer(ctx context.Context, op *pb.ExecuteV
 	return &pb.ExecuteVideoTransferResponse{Path: name}, nil
 }
 
-func openVideoTransfer(ctx context.Context, op *pb.ExecuteVideoTransferRequest, name, receipt, base string, request videoRequest) error {
+func startMediaMTX(ctx context.Context) error {
+	const service = "/etc/init.d/mediamtx"
+	if exec.CommandContext(ctx, service, "running").Run() == nil {
+		return nil
+	}
+
+	return exec.CommandContext(ctx, service, "start").Run()
+}
+
+func addVideoTransferPath(ctx context.Context, path string, body []byte, request videoRequest, start func(context.Context) error) error {
+	_, _, err := request(ctx, http.MethodPost, path, body)
+	if !errors.Is(err, unix.ECONNREFUSED) {
+		return err
+	}
+
+	// A refused connection never delivered the POST, so retrying it is safe.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	if err := start(ctx); err != nil {
+		return connect.NewError(connect.CodeUnavailable, errors.New("could not start MediaMTX. Check the MediaMTX package"))
+	}
+
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		_, _, err := request(ctx, http.MethodPost, path, body)
+		if !errors.Is(err, unix.ECONNREFUSED) {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return connect.NewError(connect.CodeUnavailable, errors.New("MediaMTX API did not become ready"))
+			}
+
+			return err
+		}
+
+		select {
+		case <-ctx.Done():
+			return connect.NewError(connect.CodeUnavailable, errors.New("MediaMTX API did not become ready"))
+		case <-ticker.C:
+		}
+	}
+}
+
+func openVideoTransfer(ctx context.Context, op *pb.ExecuteVideoTransferRequest, name, receipt, base string, request videoRequest, start func(context.Context) error) error {
 	path := map[string]any{"source": "publisher", "overridePublisher": false}
 
 	if op.Kind == "relay" {
@@ -348,7 +393,11 @@ func openVideoTransfer(ctx context.Context, op *pb.ExecuteVideoTransferRequest, 
 	}
 
 	body, _ := json.Marshal(path)
-	if _, _, err := request(ctx, "POST", base+"add/"+name, body); err != nil {
+	if err := addVideoTransferPath(ctx, base+"add/"+name, body, request, start); err != nil {
+		if connect.CodeOf(err) == connect.CodeUnavailable {
+			return err
+		}
+
 		return connect.NewError(connect.CodeFailedPrecondition, errors.New("could not open the transfer. Check whether the path already exists"))
 	}
 
