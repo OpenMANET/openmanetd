@@ -1,12 +1,18 @@
 package gpsd
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/openmanet/openmanetd/internal/network"
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
 )
 
 // Tests for nmea.go functions:
@@ -401,6 +407,162 @@ func TestFormatGGA_WithDGPSData(t *testing.T) {
 					t.Errorf("Expected DGPS station '%s', got '%s'", tt.expectSta, fields[14])
 				}
 			}
+		})
+	}
+}
+
+type fakeNMEAConn struct {
+	net.Conn
+	payload  []byte
+	writeErr error
+	closed   bool
+}
+
+func (c *fakeNMEAConn) Write(payload []byte) (int, error) {
+	if c.writeErr != nil {
+		return 0, c.writeErr
+	}
+
+	c.payload = append(c.payload, payload...)
+
+	return len(payload), nil
+}
+
+func (c *fakeNMEAConn) Close() error {
+	c.closed = true
+
+	return nil
+}
+
+func TestSendRawNMEAUsesLocalDHCPLeasesWithoutProbing(t *testing.T) {
+	leases := []network.DHCPLease{
+		{IPAddr: "192.0.2.2"},
+		{IPAddr: "192.0.2.3"},
+		{IPAddr: "198.51.100.9"},
+		{IPAddr: "2001:db8::9"},
+		{IPAddr: "invalid"},
+	}
+
+	var (
+		destinations []string
+		conns        []*fakeNMEAConn
+	)
+
+	gps := &GPSService{
+		Log: zerolog.Nop(),
+		GetDHCPLeases: func() (*network.DHCPLeasesResponse, error) {
+			return &network.DHCPLeasesResponse{DHCPLeases: leases}, nil
+		},
+		listInterfaces: func() ([]net.Interface, error) {
+			return []net.Interface{{Name: "test-lan", Flags: net.FlagUp}}, nil
+		},
+		interfaceAddrs: func(*net.Interface) ([]net.Addr, error) {
+			return []net.Addr{&net.IPNet{
+				IP:   net.IPv4(192, 0, 2, 1),
+				Mask: net.CIDRMask(24, 32),
+			}}, nil
+		},
+		arpProbe: func(*net.Interface, netip.Addr) error {
+			t.Fatal("NMEA forwarding attempted an explicit ARP probe")
+
+			return nil
+		},
+		dialNMEA: func(network, address string) (net.Conn, error) {
+			assert.Equal(t, "udp4", network)
+
+			conn := &fakeNMEAConn{}
+
+			destinations = append(destinations, address)
+			conns = append(conns, conn)
+
+			return conn, nil
+		},
+	}
+
+	const sentence = "$GPGGA,,,,,,0,,,,,,,,*66"
+
+	gps.sendRawNMEAToActiveDevices(sentence)
+	assert.Equal(t, []string{"192.0.2.2:4349", "192.0.2.3:4349"}, destinations)
+
+	leases = leases[1:]
+	destinations = nil
+
+	gps.sendRawNMEAToActiveDevices(sentence)
+	assert.Equal(t, []string{"192.0.2.3:4349"}, destinations)
+
+	for _, conn := range conns {
+		assert.Equal(t, sentence+"\r\n", string(conn.payload))
+		assert.True(t, conn.closed)
+	}
+}
+
+func TestSendRawNMEANoLeases(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		err     error
+		wantLog string
+	}{
+		{name: "empty leases"},
+		{name: "lease lookup failed", err: errors.New("lease lookup failed"), wantLog: "Failed to get DHCP leases for NMEA distribution"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+
+			gps := &GPSService{
+				Log: zerolog.New(&logs),
+				GetDHCPLeases: func() (*network.DHCPLeasesResponse, error) {
+					return &network.DHCPLeasesResponse{}, tt.err
+				},
+				listInterfaces: func() ([]net.Interface, error) {
+					t.Fatal("forwarder looked up interfaces without DHCP leases")
+
+					return nil, nil
+				},
+			}
+
+			gps.sendRawNMEAToActiveDevices("$GPGGA,,,,,,0,,,,,,,,*66")
+
+			if tt.wantLog == "" {
+				assert.Empty(t, logs.String())
+
+				return
+			}
+
+			assert.Contains(t, logs.String(), tt.wantLog)
+		})
+	}
+}
+
+func TestSendNMEADatagramErrors(t *testing.T) {
+	errIO := errors.New("socket error")
+
+	for _, tt := range []struct {
+		name    string
+		dialErr error
+		wantLog string
+	}{
+		{name: "dial fails", dialErr: errIO, wantLog: "Failed to dial UDP for NMEA"},
+		{name: "write fails", wantLog: "Failed to send raw NMEA"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+
+			gps := &GPSService{Log: zerolog.New(&logs)}
+			conn := &fakeNMEAConn{writeErr: errIO}
+			dial := func(network, address string) (net.Conn, error) {
+				assert.Equal(t, "udp4", network)
+				assert.Equal(t, "192.0.2.2:4349", address)
+
+				if tt.dialErr != nil {
+					return nil, tt.dialErr
+				}
+
+				return conn, nil
+			}
+
+			gps.sendNMEADatagram(dial, "192.0.2.2", "$GPGGA,,,,,,0,,,,,,,,*66\r\n")
+			assert.Contains(t, logs.String(), tt.wantLog)
+			assert.Equal(t, tt.dialErr == nil, conn.closed)
 		})
 	}
 }

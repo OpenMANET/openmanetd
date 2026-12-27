@@ -123,6 +123,8 @@ type GPSService struct {
 	// implementations. Tests set these to simulate a LAN without raw sockets.
 	interfaceAddrs func(*net.Interface) ([]net.Addr, error)
 	arpProbe       func(*net.Interface, netip.Addr) error
+	// dialNMEA overrides the UDP dial when set for tests.
+	dialNMEA func(network, address string) (net.Conn, error)
 	// writeMulticast overrides the per-interface datagram write used by
 	// sendCoTMulticast; nil means writeMulticastOn. Tests set this so the
 	// fallback and error-aggregation logic runs without a real socket.
