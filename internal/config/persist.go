@@ -3,7 +3,9 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -75,6 +77,105 @@ func (c *Config) persist(what string, edit func(doc *yaml.Node) error, values ma
 	return nil
 }
 
+// PersistChanges updates any keys in the YAML config file and refreshes the
+// in-memory config state. changes is a tree as JSON or YAML decodes it: a map
+// is a section, and what the section holds beside the given keys stays. Any
+// other value, a list included, replaces the old one. It preserves comments and
+// key ordering by operating on the yaml.Node tree.
+func (c *Config) PersistChanges(changes map[string]any) error {
+	values := make(map[string]any)
+	flatten(values, "", changes)
+
+	return c.persist("config",
+		func(doc *yaml.Node) error { return setChanges(doc, changes) },
+		values)
+}
+
+// flatten puts the values of the tree changes into values by their viper key.
+// A section as a whole is no value: it would hide its other keys in the file.
+func flatten(values map[string]any, prefix string, changes map[string]any) {
+	for key, value := range changes {
+		if section, ok := value.(map[string]any); ok {
+			flatten(values, prefix+key+".", section)
+
+			continue
+		}
+
+		values[prefix+key] = value
+	}
+}
+
+// setChanges merges changes into the YAML document.
+func setChanges(doc *yaml.Node, changes map[string]any) error {
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
+		return errors.New("unexpected YAML structure: expected document node")
+	}
+
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return errors.New("unexpected YAML structure: expected mapping node at root")
+	}
+
+	return mergeMapping(root, changes)
+}
+
+// mergeMapping merges changes into a mapping node. New keys are added in
+// alphabetical order, because a map has none.
+func mergeMapping(mapping *yaml.Node, changes map[string]any) error {
+	for _, key := range slices.Sorted(maps.Keys(changes)) {
+		section, ok := changes[key].(map[string]any)
+		if !ok {
+			if err := setValue(mapping, key, changes[key]); err != nil {
+				return err
+			}
+
+			continue
+		}
+
+		child, err := findOrCreateMapping(mapping, key)
+		if err != nil {
+			return err
+		}
+
+		if err = mergeMapping(child, section); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// setValue finds a key in a mapping node and replaces its value, keeping the
+// comments beside it. If the key doesn't exist, it creates a new entry.
+func setValue(mapping *yaml.Node, key string, value any) error {
+	var node yaml.Node
+	if err := node.Encode(value); err != nil {
+		return fmt.Errorf("config key %q: %w", key, err)
+	}
+
+	for i := 0; i < len(mapping.Content)-1; i += 2 {
+		if mapping.Content[i].Value == key {
+			old := mapping.Content[i+1]
+			node.HeadComment, node.LineComment, node.FootComment = old.HeadComment, old.LineComment, old.FootComment
+			mapping.Content[i+1] = &node
+
+			// yaml.v3 would write it after the last entry of the list.
+			if node.Kind != yaml.ScalarNode {
+				commentToKey(mapping, i)
+			}
+
+			return nil
+		}
+	}
+
+	var keyNode yaml.Node
+
+	keyNode.SetString(key)
+	mapping.Content = append(mapping.Content, &keyNode, &node)
+
+	return nil
+}
+
 // PersistBLOSConfig updates the blos.enable value in the YAML config file
 // and refreshes the in-memory config state. It preserves comments and key
 // ordering in the YAML file by operating on the yaml.Node tree.
@@ -127,12 +228,7 @@ func findOrCreateMapping(mapping *yaml.Node, key string) (*yaml.Node, error) {
 			value.Value = ""
 			value.Style = 0
 
-			// Not in braces: a comment after the key would hide what follows it.
-			if mapping.Style&yaml.FlowStyle == 0 {
-				key := mapping.Content[i]
-				key.LineComment = strings.TrimSpace(key.LineComment + " " + value.LineComment)
-				value.LineComment = ""
-			}
+			commentToKey(mapping, i)
 		}
 
 		if value.Kind != yaml.MappingNode {
@@ -155,6 +251,19 @@ func findOrCreateMapping(mapping *yaml.Node, key string) (*yaml.Node, error) {
 	mapping.Content = append(mapping.Content, keyNode, valueNode)
 
 	return valueNode, nil
+}
+
+// commentToKey moves the comment beside a value to its key, which is entry i of
+// mapping.Content. A value in braces keeps it: a comment after the key would hide
+// what follows it.
+func commentToKey(mapping *yaml.Node, i int) {
+	if mapping.Style&yaml.FlowStyle != 0 {
+		return
+	}
+
+	key, value := mapping.Content[i], mapping.Content[i+1]
+	key.LineComment = strings.TrimSpace(key.LineComment + " " + value.LineComment)
+	value.LineComment = ""
 }
 
 // setScalarValue finds a key in a mapping node and sets its scalar value.

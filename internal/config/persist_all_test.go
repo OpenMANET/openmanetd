@@ -87,6 +87,25 @@ func persistCases() []persistCase {
 			func(c *Config) error { return c.PersistSetupAndAuth(false, false) },
 			strings.NewReplacer("complete: true", "complete: false", "enable: true # keep", "enable: false # keep"),
 		},
+		{
+			"any keys", "config",
+			func(c *Config) error {
+				return c.PersistChanges(map[string]any{
+					"meshNetInterface": "mesh-2",
+					"comms": map[string]any{
+						"controlSource": "nanoptt",
+						"audio":         map[string]any{"micVolume": 80.0, "agc": false}, // JSON has no integers
+					},
+				})
+			},
+			strings.NewReplacer("mesh-test", "mesh-2", "controlSource: web", "controlSource: nanoptt",
+				"micVolume: 30", "micVolume: 80", "agc: true", "agc: false"),
+		},
+		{
+			"any keys, nothing given", "config",
+			func(c *Config) error { return c.PersistChanges(nil) },
+			strings.NewReplacer(),
+		},
 	}
 }
 
