@@ -19,6 +19,16 @@ unreachable until the packages repo flips those. To re-open the wizard on a
 device that already completed it, see
 [setup-wizard-recovery.md](setup-wizard-recovery.md).
 
+## Mesh radio
+
+Select HaLow or a detected 2.4 GHz MediaTek MT7915 or MT7916 on the Mesh
+step. Either choice works for a Mesh Point or Mesh Gate. With a MediaTek
+primary, the wizard uses SAE, offers channels 1–11 and HE20 or HE40,
+preserves the radio's regulatory country, and attaches the link to
+`batmesh0` on `bat0`. Any HaLow interface stays disabled. The selected
+mesh radio is reserved for mesh, leaving the other radios available for
+client Wi-Fi or a Gate's wireless uplink.
+
 ## What the wizard writes
 
 The wizard snapshots and can roll back these UCI configs:
@@ -38,8 +48,9 @@ Highlights that are easy to miss:
   steering operators into the Morse landing flow, which rewrites country,
   channel, timezone and the root password on Apply.
 - **`openmanetd`** — the wizard stages `openmanetd.config.dhcpconfigured=0`
-  (and `batmesh1configured=0`, or `1` when a mesh backhaul was chosen). These
-  are the wizard's half of the two-stage addressing design below.
+  and sets `batmesh1configured=1` when the profile selects a MediaTek primary
+  or a mesh backhaul. This prevents startup from adding a second interface
+  for a radio already assigned by the wizard.
 - **2.4 GHz mesh backhaul tuning** — `MeshBackhaulProfile` carries optional
   `bandwidth_mhz`, `channel` and `country_code`. Zero / empty values keep the
   daemon's fixed defaults (`channel 8`, `htmode HE40`, country untouched);

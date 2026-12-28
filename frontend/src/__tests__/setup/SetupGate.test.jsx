@@ -44,6 +44,15 @@ describe('gateStateFromStatus', () => {
       .toBe('no-halow');
   });
 
+  it('opens setup for a qualified 2.4 GHz radio without HaLow', () => {
+    expect(gateStateFromStatus({
+      isEnabled: true,
+      isSetupComplete: false,
+      hasHalowRadio: false,
+      radios: [{ name: 'radio0', supportsMeshBackhaul: true }],
+    })).toBe('wizard-active');
+  });
+
   it('returns "wizard-active" when enabled+incomplete with HaLow radio', () => {
     expect(gateStateFromStatus({ isEnabled: true, isSetupComplete: false, hasHalowRadio: true }))
       .toBe('wizard-active');

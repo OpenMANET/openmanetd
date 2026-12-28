@@ -53,14 +53,16 @@ export default function StepAPs({ status }) {
   const { state, dispatch } = useSetup();
 
   const allRadios = status?.radios ?? [];
-  const apRadios = allRadios.filter(r => !r.isHalow);
+  const apRadios = allRadios.filter(r => !r.isHalow && r.name !== state.mesh.radioName);
+  const meshRadio = allRadios.find(r => r.name === state.mesh.radioName);
+  const allowBackhaul = !meshRadio || meshRadio.isHalow;
 
   if (apRadios.length === 0) {
     return (
       <div className="setup-step">
         <h3>Client Device Wi-Fi</h3>
         <p>
-          This device has no non-HaLow radios available for client APs.
+          This device has no radios available for client APs.
           You can still continue without configuring any.
         </p>
         {allRadios.length > 0 && (
@@ -84,22 +86,22 @@ export default function StepAPs({ status }) {
     <div className="setup-step">
       <h3>Client Device Wi-Fi</h3>
       <p className="setup-help">
-        Optional: configure a Wi-Fi access point on each radio so phones
-        and laptops can join your mesh — or, on a supported 2.4 GHz radio,
-        run a second mesh link to nearby nodes instead.
+        Optional: configure a Wi-Fi access point so phones and laptops can join your mesh.
+        {allowBackhaul && ' A supported 2.4 GHz radio can also run a second mesh link.'}
       </p>
 
       {apRadios.map(radio => (
-        <APRow key={radio.name} radio={radio} state={state} dispatch={dispatch} status={status} />
+        <APRow key={radio.name} radio={radio} state={state} dispatch={dispatch} status={status}
+          allowBackhaul={allowBackhaul} />
       ))}
     </div>
   );
 }
 
-function APRow({ radio, state, dispatch, status }) {
+function APRow({ radio, state, dispatch, status, allowBackhaul }) {
   const ap = state.aps.find(a => a.radioName === radio.name) ?? apDefaults(radio.name);
   const mode = radioMode(ap);
-  const modes = radio.supportsMeshBackhaul
+  const modes = allowBackhaul && radio.supportsMeshBackhaul
     ? RADIO_MODES
     : RADIO_MODES.filter(m => m.value !== 'backhaul');
 

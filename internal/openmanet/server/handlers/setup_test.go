@@ -678,13 +678,89 @@ func TestApplySetup_RejectsWhenNoHalowRadio(t *testing.T) {
 
 	svc := newSetupService(t, cfg, reader, &fakeInterfaceProvider{})
 
-	err := svc.ApplySetupForTest(context.Background(), minimalProfile(), &streamCollector{})
-	require.Error(t, err)
+	profile := minimalProfile()
+	profile.Mesh.RadioName = "radio0"
+	profile.Mesh.BandwidthMhz = 20
+	profile.Mesh.Channel = 6
+	err := runApplySetup(t, svc, profile)
+	requireConnectCode(t, err, connect.CodeInvalidArgument)
+	assert.Contains(t, err.Error(), "supported 2.4 GHz")
+}
 
-	var connectErr *connect.Error
-	require.ErrorAs(t, err, &connectErr)
-	assert.Equal(t, connect.CodeFailedPrecondition, connectErr.Code())
-	assert.Contains(t, connectErr.Message(), "HaLow")
+func TestApplySetup_MediaTekOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name, chipset, gwMode string
+		gate                  bool
+	}{
+		{name: "mesh point", chipset: "MediaTek MT7915AN", gwMode: "client"},
+		{name: "mesh gate with HaLow left disabled", chipset: "MediaTek MT7916AN", gwMode: "server", gate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := setupBLOSTestConfig(t, "setup:\n  enabled: true\n")
+			svc, deps := newFullSetupService(t, cfg)
+			reader := deps.Reader
+			require.NoError(t, reader.SetType("wireless", "radio0", "country", uci.TypeOption, "GB"))
+
+			iw, status := backhaulCapableProviders()
+
+			iw.infoByDevice["phy0-ap0"].Hardware.Name = tc.chipset
+			if tc.gate {
+				require.NoError(t, reader.AddSection("wireless", "default_radio1", "wifi-iface"))
+				require.NoError(t, reader.SetType("wireless", "default_radio1", "device", uci.TypeOption, "radio1"))
+				require.NoError(t, reader.SetType("wireless", "default_radio1", "mode", uci.TypeOption, "mesh"))
+
+				iw.infoErr = errors.New("HaLow interface did not respond to iwinfo")
+			} else {
+				require.NoError(t, reader.DelSection("wireless", "radio1"))
+			}
+
+			svc.Iwinfo, svc.WirelessStatus = iw, status
+
+			profile := minimalProfile()
+			profile.Mesh.RadioName = "radio0"
+			profile.Mesh.Channel = 6
+
+			profile.Mesh.BandwidthMhz = 20
+			if tc.gate {
+				profile.Role = setupv1.MeshRole_MESH_ROLE_MESH_GATE
+				profile.DeviceMode = &setupv1.MeshNodeProfile_MeshgateMode{
+					MeshgateMode: setupv1.MeshGateMode_MESH_GATE_MODE_ROUTER,
+				}
+				profile.Uplink = &setupv1.Uplink{Type: setupv1.UplinkType_UPLINK_TYPE_ETHERNET, EthernetPort: "eth0"}
+			}
+
+			require.NoError(t, runApplySetup(t, svc, profile))
+
+			iface, err := network.GetWirelessIfaceByNameWithReader("default_radio0", reader)
+			require.NoError(t, err)
+			assert.Equal(t, network.BatmanPrimaryIface, iface.Network)
+			assert.Equal(t, "mesh", iface.Mode)
+			assert.Equal(t, "sae", iface.Encryption)
+			assert.Equal(t, "0", iface.MeshFwding)
+			assert.Equal(t, "1", iface.MeshNolearn)
+			assert.Empty(t, iface.Disabled)
+
+			device, err := network.GetWirelessDeviceByNameWithReader("radio0", reader)
+			require.NoError(t, err)
+			assert.Equal(t, "HE20", device.HTMode)
+			assert.Equal(t, "6", device.Channel)
+			assert.Equal(t, "GB", device.Country)
+
+			flags, _ := reader.Get("openmanetd", "config", "batmesh1configured")
+			assert.Equal(t, []string{"1"}, flags)
+
+			gwMode, _ := reader.Get("network", "bat0", "gw_mode")
+			assert.Equal(t, []string{tc.gwMode}, gwMode)
+
+			if tc.gate {
+				halow, readErr := network.GetWirelessIfaceByNameWithReader("default_radio1", reader)
+				require.NoError(t, readErr)
+				assert.Equal(t, "1", halow.Disabled)
+			}
+
+			assert.True(t, cfg.GetSetupComplete())
+		})
+	}
 }
 
 func TestApplySetup_RejectsNilProfile(t *testing.T) {

@@ -35,8 +35,8 @@ export default function StepUplink({ status }) {
   // Non-HaLow radios are eligible STA radios. Wireless STA on the
   // mesh radio itself is rejected by handler validation.
   const staRadios = useMemo(
-    () => (status?.radios ?? []).filter(r => !r.isHalow),
-    [status],
+    () => (status?.radios ?? []).filter(r => !r.isHalow && r.name !== state.mesh.radioName),
+    [status, state.mesh.radioName],
   );
 
   // Default uplink type if none chosen yet.

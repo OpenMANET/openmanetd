@@ -38,7 +38,8 @@ export function gateStateFromStatus(status, dismissed = false) {
   if (!status?.isEnabled) return 'wizard-hidden';
   if (status.isSetupComplete) return 'wizard-hidden';
 
-  const trapped = !status.hasHalowRadio ? 'no-halow' : 'wizard-active';
+  const hasMeshRadio = status.hasHalowRadio || status.radios?.some(r => r.supportsMeshBackhaul);
+  const trapped = hasMeshRadio ? 'wizard-active' : 'no-halow';
   if (dismissed) return 'wizard-dismissed';
 
   return trapped;

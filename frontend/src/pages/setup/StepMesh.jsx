@@ -3,12 +3,8 @@
 //                bandwidth) plus role-conditional sub-mode select
 // =============================================================================
 //
-// The mesh-radio dropdown is filtered to HaLow radios only. When the
-// device has exactly one HaLow radio (the common case), the field
-// renders as a read-only display rather than a dropdown. Bandwidth is
-// the parent control: changing it filters the channel list to legal
-// values for that bandwidth (channel data comes from
-// SetupRadio.bandwidths returned by GetSetupStatus).
+// HaLow uses the Morse regulatory table. The 2.4 GHz mesh uses
+// the same channel and width options as the existing backhaul.
 
 import { useEffect, useMemo } from 'react';
 import LatSelect from '../../components/LatSelect.jsx';
@@ -30,6 +26,8 @@ import {
   channelsForCountryBandwidth,
   bandwidthsForCountry,
   meshJoinIssues,
+  BACKHAUL_BANDWIDTHS,
+  BACKHAUL_CHANNELS_2G,
 } from './meshChannels.js';
 
 // Selectable mesh-point modes. MESH_POINT_MODE_NONE is hidden here (and
@@ -50,20 +48,23 @@ const BANDWIDTH_LABELS = {
 
 export default function StepMesh({ status }) {
   const { state, dispatch } = useSetup();
-  const halowRadios = useMemo(
-    () => (status?.radios ?? []).filter(r => r.isHalow),
+  const meshRadios = useMemo(
+    () => (status?.radios ?? []).filter(r => r.isHalow || r.supportsMeshBackhaul),
     [status],
   );
+  const meshRadio = meshRadios.find(r => r.name === state.mesh.radioName);
+  const isMediaTek = meshRadio?.isHalow === false && meshRadio.supportsMeshBackhaul;
 
   const countries = useMemo(() => status?.countries ?? [], [status]);
 
-  // If the user hasn't picked a radio (HYDRATE_FROM_STATUS missed it
-  // somehow), pick the first HaLow on render.
+  // The wizard hydrates the selection. This also covers this step
+  // being rendered on its own.
   useEffect(() => {
-    if (!state.mesh.radioName && halowRadios.length > 0) {
-      dispatch({ type: SETUP_ACTIONS.SET_MESH_FIELD, field: 'radioName', value: halowRadios[0].name });
+    if (!state.mesh.radioName && meshRadios.length > 0) {
+      const radio = meshRadios.find(r => r.isHalow) ?? meshRadios[0];
+      dispatch({ type: SETUP_ACTIONS.SELECT_MESH_RADIO, radio });
     }
-  }, [state.mesh.radioName, halowRadios, dispatch]);
+  }, [state.mesh.radioName, meshRadios, dispatch]);
 
   const countryEntry = useMemo(
     () => findCountryEntry(countries, state.mesh.countryCode),
@@ -71,8 +72,8 @@ export default function StepMesh({ status }) {
   );
 
   const legalBandwidths = useMemo(
-    () => bandwidthsForCountry(countryEntry),
-    [countryEntry],
+    () => isMediaTek ? BACKHAUL_BANDWIDTHS : bandwidthsForCountry(countryEntry),
+    [countryEntry, isMediaTek],
   );
 
   // Snap bandwidth to a legal value when the country changes (e.g.
@@ -88,8 +89,8 @@ export default function StepMesh({ status }) {
   }, [legalBandwidths, state.mesh.bandwidthMhz, state.mesh.fromScan, dispatch]);
 
   const channels = useMemo(
-    () => channelsForCountryBandwidth(countryEntry, state.mesh.bandwidthMhz),
-    [countryEntry, state.mesh.bandwidthMhz],
+    () => isMediaTek ? BACKHAUL_CHANNELS_2G : channelsForCountryBandwidth(countryEntry, state.mesh.bandwidthMhz),
+    [countryEntry, state.mesh.bandwidthMhz, isMediaTek],
   );
 
   // Snap channel to the first legal one when (country, bandwidth)
@@ -108,7 +109,7 @@ export default function StepMesh({ status }) {
     <div className="setup-step">
       <h3>Mesh Configuration</h3>
 
-      <div className="setup-scan">
+      {!isMediaTek && <div className="setup-scan">
         <div className="setup-scan-title">Have a QR code from another node?</div>
         <div className="setup-help">Photograph its Share Mesh code to fill this step.</div>
         <QrScanInput
@@ -123,23 +124,22 @@ export default function StepMesh({ status }) {
             {issues.map(msg => <div key={msg}>{msg}</div>)}
           </div>
         )}
-      </div>
+      </div>}
 
-      {halowRadios.length === 0 && (
+      {meshRadios.length === 0 && (
         <div className="lat-alert crit">
-          No HaLow radio detected. The wizard cannot continue without
-          one — see the previous screen for details.
+          No supported mesh radio detected.
         </div>
       )}
 
-      {halowRadios.length === 1 ? (
+      {meshRadios.length === 1 ? (
         <div className="lat-field">
           <label>Mesh radio</label>
           <div className="lat-input" style={{ pointerEvents: 'none' }}>
-            {halowRadios[0].name}
-            {halowRadios[0].hardwareName && (
+            {meshRadios[0].name}
+            {meshRadios[0].hardwareName && (
               <span className="setup-help" style={{ marginLeft: 8 }}>
-                ({halowRadios[0].hardwareName})
+                ({meshRadios[0].hardwareName})
               </span>
             )}
           </div>
@@ -150,8 +150,8 @@ export default function StepMesh({ status }) {
           <LatSelect
             ariaLabel="Mesh radio"
             value={state.mesh.radioName}
-            options={halowRadios.map(r => ({ value: r.name, label: r.name }))}
-            onChange={(v) => dispatch({ type: SETUP_ACTIONS.SET_MESH_FIELD, field: 'radioName', value: v })}
+            options={meshRadios.map(r => ({ value: r.name, label: `${r.name} · ${r.isHalow ? 'HaLow' : '2.4 GHz Wi-Fi'}` }))}
+            onChange={(v) => dispatch({ type: SETUP_ACTIONS.SELECT_MESH_RADIO, radio: meshRadios.find(r => r.name === v) })}
           />
         </div>
       )}
@@ -198,7 +198,7 @@ export default function StepMesh({ status }) {
         )}
       </div>
 
-      <div className="lat-field">
+      {!isMediaTek && <div className="lat-field">
         <label>Country</label>
         {countries.length === 0 ? (
           <div className="lat-input" style={{ pointerEvents: 'none' }}>
@@ -219,7 +219,7 @@ export default function StepMesh({ status }) {
           Sets the regulatory domain on the HaLow radio. Determines which
           channels and bandwidths are legal here.
         </div>
-      </div>
+      </div>}
 
       <div className="setup-field">
         <label>Bandwidth</label>
@@ -231,9 +231,9 @@ export default function StepMesh({ status }) {
           }))}
           onChange={(v) => dispatch({ type: SETUP_ACTIONS.SET_MESH_FIELD, field: 'bandwidthMhz', value: v })}
         />
-        <div className="setup-help">
+        {!isMediaTek && <div className="setup-help">
           On 802.11ah, channel choice depends on bandwidth.
-        </div>
+        </div>}
       </div>
 
       <div className="setup-field">

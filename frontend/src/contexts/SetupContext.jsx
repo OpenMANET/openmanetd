@@ -72,6 +72,7 @@ export const SETUP_ACTIONS = {
   SET_MESHPOINT_MODE:     'SET_MESHPOINT_MODE',
   SET_MESHGATE_MODE:      'SET_MESHGATE_MODE',
   SET_MESH_FIELD:         'SET_MESH_FIELD',
+  SELECT_MESH_RADIO:      'SELECT_MESH_RADIO',
   APPLY_MESH_JOIN:        'APPLY_MESH_JOIN',
   SET_UPLINK_TYPE:        'SET_UPLINK_TYPE',
   SET_UPLINK_FIELD:       'SET_UPLINK_FIELD',
@@ -124,6 +125,25 @@ export function reducer(state, action) {
       // scanned-values hold so the snap-to-legal effects resume.
       const fromScan = action.field === 'radioName' ? state.mesh.fromScan : false;
       return { ...state, mesh: { ...state.mesh, [action.field]: action.value, fromScan } };
+    }
+
+    case SETUP_ACTIONS.SELECT_MESH_RADIO: {
+      const radio = action.radio;
+      return {
+        ...state,
+        mesh: {
+          ...state.mesh,
+          radioName: radio.name,
+          bandwidthMhz: radio.isHalow ? initialState.mesh.bandwidthMhz : 20,
+          channel: radio.isHalow ? initialState.mesh.channel : 1,
+          fromScan: false,
+        },
+        aps: state.aps.filter(ap => ap.radioName !== radio.name && (radio.isHalow || !ap.meshBackhaul)),
+        uplink: state.uplink.wireless.radioName === radio.name
+          ? { ...state.uplink, wireless: { ...initialState.uplink.wireless } }
+          : state.uplink,
+        meshJoin: null,
+      };
     }
 
     case SETUP_ACTIONS.SET_UPLINK_TYPE:
@@ -215,10 +235,13 @@ export function reducer(state, action) {
       // when the regdb has it (the OpenMANET reference firmware ships
       // factory-defaulted to US), otherwise leave empty for the user
       // to pick.
-      const halow = (action.status?.radios ?? []).find(r => r.isHalow);
+      const radios = action.status?.radios ?? [];
+      const radio = radios.find(r => r.isHalow) ?? radios.find(r => r.supportsMeshBackhaul);
       const countries = action.status?.countries ?? [];
       const next = { ...state, mesh: { ...state.mesh } };
-      if (halow) next.mesh.radioName = halow.name;
+      if (radio && !state.mesh.radioName) {
+        next.mesh = reducer(next, { type: SETUP_ACTIONS.SELECT_MESH_RADIO, radio }).mesh;
+      }
 
       const current = action.status?.currentHostname;
       if (!state.hostname && typeof current === 'string' && current !== '') {
