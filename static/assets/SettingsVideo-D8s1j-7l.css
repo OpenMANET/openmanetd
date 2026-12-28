@@ -1,0 +1,1 @@
+.video-config{display:contents}.video-stat-grid{grid-template-columns:1fr 1fr;gap:14px;display:grid}.video-stat-grid>div{min-width:0}@media (max-width:768px){.video-stat-grid{grid-template-columns:1fr;gap:0}}
