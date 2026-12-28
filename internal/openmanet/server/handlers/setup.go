@@ -446,7 +446,7 @@ func (s *SetupService) collectSetupRadios(ctx context.Context) []*setupv1.SetupR
 		return radios
 	}
 
-	hardware := s.resolveRadioHardware(ctx, deviceSections)
+	hardware := s.resolveRadioHardware(ctx, deviceSections, candidates)
 
 	for _, radio := range radios {
 		hw, ok := hardware[radio.GetName()]
@@ -472,10 +472,13 @@ func isSecondaryMeshCandidate(dev *network.UCIWirelessDevice) bool {
 	return dev.Band == "2g" && dev.Type == "mac80211"
 }
 
-// resolveRadioHardware maps each wifi-device section to the iwinfo
-// hardware name of its live interface. Keep successful iwinfo results
-// even when another interface could not be read.
-func (s *SetupService) resolveRadioHardware(ctx context.Context, devices []string) map[string]string {
+type setupRadioSectionInfo interface {
+	GetInfoForSection(ctx context.Context, section string) (*iwinfo.InterfaceInfo, error)
+}
+
+// resolveRadioHardware prefers live interfaces. A candidate with no
+// active interface can still be identified by the PHY bound to its UCI section.
+func (s *SetupService) resolveRadioHardware(ctx context.Context, devices []string, candidates map[string]struct{}) map[string]string {
 	out := make(map[string]string, len(devices))
 
 	if s.Iwinfo == nil || s.WirelessStatus == nil {
@@ -494,9 +497,27 @@ func (s *SetupService) resolveRadioHardware(ctx context.Context, devices []strin
 		return out
 	}
 
+	idleRadios, canResolveIdle := s.Iwinfo.(setupRadioSectionInfo)
+
 	for _, name := range devices {
 		if hw := network.ResolveWirelessRadioHardwareName(name, status, infos); hw != "" {
 			out[name] = hw
+
+			continue
+		}
+
+		if _, candidate := candidates[name]; !candidate || !canResolveIdle {
+			continue
+		}
+
+		if live := status[name]; live != nil && (live.Up || slices.ContainsFunc(live.Interfaces, func(iface network.WirelessRadioInterface) bool {
+			return iface.Ifname != ""
+		})) {
+			continue
+		}
+
+		if info, err := idleRadios.GetInfoForSection(ctx, name); err == nil && info != nil && info.GetHardwareName() != "" {
+			out[name] = info.GetHardwareName()
 		}
 	}
 

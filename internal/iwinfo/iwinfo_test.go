@@ -123,6 +123,38 @@ func TestGetDevicesWithExecutor_EmptyOutput(t *testing.T) {
 
 // ── GetInfoWithExecutor ───────────────────────────────────────────────────────
 
+func TestClient_GetInfoForSection(t *testing.T) {
+	for _, tc := range []struct {
+		name, resolved, info, wantError string
+	}{
+		{name: "idle MT7915", resolved: `{"phyname":"phy1"}`, info: `{"phy":"phy1","hardware":{"name":"MediaTek MT7915AN"}}`},
+		{name: "mismatched PHY", resolved: `{"phyname":"phy1"}`, info: `{"phy":"phy2"}`, wantError: "expected"},
+		{name: "empty PHY", resolved: `{}`, wantError: "invalid PHY"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bus := &dispatchUbusExecutor{responses: map[string]mockResponse{
+				`{"section":"radio1"}`: {output: []byte(tc.resolved)},
+				`{"device":"phy1"}`:    {output: []byte(tc.info)},
+			}}
+			client := iwinfo.NewClientWithExecutor(bus)
+
+			info, err := client.GetInfoForSection(t.Context(), "radio1")
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, "MediaTek MT7915AN", info.GetHardwareName())
+			assert.Equal(t, [][]string{
+				{"call", "iwinfo", "phyname", `{"section":"radio1"}`},
+				{"call", "iwinfo", "info", `{"device":"phy1"}`},
+			}, bus.calls)
+		})
+	}
+}
+
 func TestGetInfoWithExecutor_MediaTek(t *testing.T) {
 	mock := &mockUbusExecutor{output: readFixture(t, "info_mediatek.json")}
 

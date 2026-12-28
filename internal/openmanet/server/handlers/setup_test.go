@@ -293,6 +293,14 @@ func backhaulCapableProviders() (*fakeIwinfoProvider, *fakeWirelessStatusProvide
 	return iw, ws
 }
 
+type fakeIdleRadioInfo struct {
+	*fakeIwinfoProvider
+}
+
+func (f fakeIdleRadioInfo) GetInfoForSection(_ context.Context, section string) (*iwinfo.InterfaceInfo, error) {
+	return f.infoByDevice[section], nil
+}
+
 func TestGetSetupStatus_SupportsMeshBackhaul_MT7915(t *testing.T) {
 	cfg := setupBLOSTestConfig(t, "")
 	svc := newSetupService(t, cfg, newSetupReader(), &fakeInterfaceProvider{})
@@ -712,9 +720,12 @@ func TestApplySetup_MediaTekOnly(t *testing.T) {
 				iw.infoErr = errors.New("HaLow interface did not respond to iwinfo")
 			} else {
 				require.NoError(t, reader.DelSection("wireless", "radio1"))
+
+				status.status["radio0"] = &network.WirelessRadioStatus{Disabled: true}
+				iw.infoByDevice = map[string]*iwinfo.InterfaceInfo{"radio0": iw.infoByDevice["phy0-ap0"]}
 			}
 
-			svc.Iwinfo, svc.WirelessStatus = iw, status
+			svc.Iwinfo, svc.WirelessStatus = fakeIdleRadioInfo{iw}, status
 
 			profile := minimalProfile()
 			profile.Mesh.RadioName = "radio0"
