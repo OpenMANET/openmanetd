@@ -324,7 +324,7 @@ func (s *VideoService) ExecuteVideoTransfer(ctx context.Context, op *pb.ExecuteV
 
 	var err error
 	if op.Action == "open" {
-		err = openVideoTransfer(ctx, op, name, receipt, base, mediaRequest, startMediaMTX)
+		err = openVideoTransfer(ctx, op, name, receipt, base, mediaRequest, mediaMTXStarter("/etc/init.d/mediamtx"))
 	} else {
 		err = closeVideoTransfer(ctx, name, receipt, base, mediaRequest)
 	}
@@ -336,13 +336,14 @@ func (s *VideoService) ExecuteVideoTransfer(ctx context.Context, op *pb.ExecuteV
 	return &pb.ExecuteVideoTransferResponse{Path: name}, nil
 }
 
-func startMediaMTX(ctx context.Context) error {
-	const service = "/etc/init.d/mediamtx"
-	if exec.CommandContext(ctx, service, "running").Run() == nil {
-		return nil
-	}
+func mediaMTXStarter(service string) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if exec.CommandContext(ctx, service, "running").Run() == nil {
+			return nil
+		}
 
-	return exec.CommandContext(ctx, service, "start").Run()
+		return exec.CommandContext(ctx, service, "start").Run()
+	}
 }
 
 func addVideoTransferPath(ctx context.Context, path string, body []byte, request videoRequest, start func(context.Context) error) error {

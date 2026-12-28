@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"connectrpc.com/connect"
@@ -319,6 +320,116 @@ func TestOpenVideoTransferReportsMediaMTXStartFailure(t *testing.T) {
 	require.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
 	require.ErrorContains(t, err, "could not start MediaMTX")
 	require.NoFileExists(t, receipt)
+}
+
+func TestExecuteVideoTransferRejectsInvalidRelaySource(t *testing.T) {
+	response, err := new(VideoService).ExecuteVideoTransfer(t.Context(), &pb.ExecuteVideoTransferRequest{
+		Action: "open", Kind: "relay", Source: "http://radio:8890",
+	})
+	require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+	require.Nil(t, response)
+}
+
+func TestStartMediaMTX(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		state    string
+		commands string
+		wantErr  bool
+	}{
+		{name: "already running", state: "running", commands: "running\n"},
+		{name: "stopped", state: "stopped", commands: "running\nstart\n"},
+		{name: "start fails", state: "failed", commands: "running\nstart\n", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			service := filepath.Join(dir, "mediamtx")
+
+			const script = `#!/bin/sh
+printf '%s\n' "$1" >> "$0.calls"
+case "$1:$MEDIAMTX_TEST_STATE" in
+    running:running|start:stopped) exit 0 ;;
+    *) exit 1 ;;
+esac
+`
+			require.NoError(t, os.WriteFile(service, []byte(script), 0700))
+			t.Setenv("MEDIAMTX_TEST_STATE", tc.state)
+
+			err := mediaMTXStarter(service)(t.Context())
+			require.Equal(t, tc.wantErr, err != nil, "MediaMTX startup returned %v", err)
+			calls, err := os.ReadFile(service + ".calls")
+			require.NoError(t, err)
+			require.Equal(t, tc.commands, string(calls))
+		})
+	}
+}
+
+func TestAddVideoTransferPathStopsAtMediaMTXReadinessDeadline(t *testing.T) {
+	for _, waitingOn := range []string{"request", "retry interval"} {
+		t.Run(waitingOn, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				started := false
+				request := func(ctx context.Context, _, _ string, _ []byte) ([]byte, int, error) {
+					if started && waitingOn == "request" {
+						<-ctx.Done()
+
+						return nil, 0, ctx.Err()
+					}
+
+					return nil, 0, unix.ECONNREFUSED
+				}
+				start := func(context.Context) error {
+					require.False(t, started, "start MediaMTX once per request")
+					started = true
+
+					return nil
+				}
+
+				before := time.Now()
+				err := addVideoTransferPath(t.Context(), "/add/srt-ingest", nil, request, start)
+				require.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
+				require.ErrorContains(t, err, "MediaMTX API did not become ready")
+				require.Equal(t, 5*time.Second, time.Since(before))
+			})
+		})
+	}
+}
+
+func TestOpenVideoTransferDoesNotRetryAfterPathRejection(t *testing.T) {
+	for _, cold := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cold=%t", cold), func(t *testing.T) {
+			receipt := filepath.Join(t.TempDir(), "receipt")
+
+			var events []string
+
+			request := func(_ context.Context, method, path string, _ []byte) ([]byte, int, error) {
+				require.Equal(t, "/add/srt-ingest", path)
+
+				events = append(events, method)
+				if cold && len(events) == 1 {
+					return nil, 0, unix.ECONNREFUSED
+				}
+
+				return nil, http.StatusConflict, errors.New("path already exists")
+			}
+			start := func(context.Context) error {
+				events = append(events, "start")
+
+				return nil
+			}
+
+			op := &pb.ExecuteVideoTransferRequest{Kind: "ingest"}
+			err := openVideoTransfer(t.Context(), op, "srt-ingest", receipt, "/", request, start)
+			require.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err))
+			require.NoFileExists(t, receipt)
+
+			if cold {
+				require.Equal(t, []string{"POST", "start", "POST"}, events)
+			} else {
+				require.Equal(t, []string{"POST"}, events)
+			}
+		})
+	}
 }
 
 func TestVideoStatusReportsOnlyFreshTelemetry(t *testing.T) {
