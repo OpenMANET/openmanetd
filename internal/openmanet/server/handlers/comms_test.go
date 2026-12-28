@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -85,6 +87,9 @@ func TestGetCommsConfig_AllControlSources(t *testing.T) {
 		{"web", commsv1.ControlSource_CONTROL_SOURCE_WEB},
 		{"bs22", commsv1.ControlSource_CONTROL_SOURCE_BS22},
 		{"bluealsa_xevent", commsv1.ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT},
+		{"roip", commsv1.ControlSource_CONTROL_SOURCE_ROIP},
+		{"none", commsv1.ControlSource_CONTROL_SOURCE_NONE},
+		{" ROIP ", commsv1.ControlSource_CONTROL_SOURCE_ROIP},     // the daemon trims and ignores case too
 		{"", commsv1.ControlSource_CONTROL_SOURCE_OPENVLM},        // empty defaults to openvlm
 		{"unknown", commsv1.ControlSource_CONTROL_SOURCE_OPENVLM}, // unknown defaults to openvlm
 	}
@@ -117,7 +122,7 @@ comms:
 	assert.Equal(t, commsv1.ControlSource_CONTROL_SOURCE_OPENVLM, resp.GetControlSource())
 
 	// Persist a change and verify GetCommsConfig picks it up
-	require.NoError(t, cfg.PersistCommsConfig(true, "web"))
+	require.NoError(t, cfg.PersistCommsConfig(true, "web", nil))
 
 	resp, err = svc.GetCommsConfig(context.Background(), &emptypb.Empty{})
 	require.NoError(t, err)
@@ -125,7 +130,7 @@ comms:
 	assert.Equal(t, commsv1.ControlSource_CONTROL_SOURCE_WEB, resp.GetControlSource())
 
 	// Persist another change
-	require.NoError(t, cfg.PersistCommsConfig(false, "nanoptt"))
+	require.NoError(t, cfg.PersistCommsConfig(false, "nanoptt", nil))
 
 	resp, err = svc.GetCommsConfig(context.Background(), &emptypb.Empty{})
 	require.NoError(t, err)
@@ -134,6 +139,29 @@ comms:
 }
 
 // ── UpdateCommsConfig ─────────────────────────────────────────────────────────
+
+// Settings sends back the control source it was given when comms is switched
+// off or on, so a source the API cannot name is replaced in the config file.
+func TestCommsConfig_savingWhatWasReadKeepsControlSource(t *testing.T) {
+	for _, src := range []string{"openvlm", "roip", "nanoptt", "web", "bs22", "bluealsa_xevent", "none"} {
+		t.Run(src, func(t *testing.T) {
+			cfg := setupCommsTestConfig(t, "comms:\n  enable: true\n  controlSource: "+src+"\n")
+			svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop()}
+
+			got, err := svc.GetCommsConfig(context.Background(), &emptypb.Empty{})
+			require.NoError(t, err)
+
+			_, err = svc.UpdateCommsConfig(context.Background(), &commsv1.UpdateCommsConfigRequest{
+				EnableComms:   false,
+				ControlSource: got.GetControlSource(),
+			})
+			require.NoError(t, err)
+
+			assert.Equal(t, src, cfg.GetCommsControlSource())
+			assert.False(t, cfg.GetCommsEnable())
+		})
+	}
+}
 
 func TestUpdateCommsConfig_EnableWithControlSource(t *testing.T) {
 	cfg := setupCommsTestConfig(t, `
@@ -204,6 +232,8 @@ func TestUpdateCommsConfig_AllControlSources(t *testing.T) {
 		{commsv1.ControlSource_CONTROL_SOURCE_WEB, "web"},
 		{commsv1.ControlSource_CONTROL_SOURCE_BS22, "bs22"},
 		{commsv1.ControlSource_CONTROL_SOURCE_BLUEALSA_XEVENT, "bluealsa_xevent"},
+		{commsv1.ControlSource_CONTROL_SOURCE_ROIP, "roip"},
+		{commsv1.ControlSource_CONTROL_SOURCE_NONE, "none"},
 	}
 
 	for _, tt := range tests {
@@ -271,6 +301,49 @@ func TestUpdateCommsConfig_DisableCallsManager(t *testing.T) {
 	assert.False(t, mgr.IsRunning())
 }
 
+// Two pages save the settings at once. Comms has to end up as the file says, so the second
+// call has to wait until the first one has started comms again.
+func TestUpdateCommsConfig_OneAfterTheOther(t *testing.T) {
+	cfg := setupCommsTestConfig(t, "comms:\n  enable: false\n  controlSource: openvlm\n")
+	mgr := &fakeCommsManager{running: true}
+	svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop(), CommsManager: mgr}
+
+	update := func(enable bool) error {
+		_, err := svc.UpdateCommsConfig(context.Background(), &commsv1.UpdateCommsConfigRequest{
+			EnableComms:   enable,
+			ControlSource: commsv1.ControlSource_CONTROL_SOURCE_WEB,
+		})
+
+		return err
+	}
+	second := make(chan error, 1)
+
+	// Comms takes its time to stop, and meanwhile the second call comes.
+	mgr.onDisable = func() {
+		overtook := make(chan struct{})
+
+		go func() {
+			second <- update(false)
+
+			close(overtook)
+		}()
+
+		select {
+		case <-overtook:
+			t.Error("the second call did not wait")
+		case <-time.After(100 * time.Millisecond): // ample for a call that does not wait
+		}
+	}
+
+	require.NoError(t, update(true))
+	require.NoError(t, <-second)
+
+	assert.False(t, mgr.IsRunning())
+	assert.False(t, cfg.GetCommsEnable())
+	assert.Equal(t, 1, mgr.getEnableCalls())
+	assert.Equal(t, 2, mgr.getDisableCalls())
+}
+
 func TestUpdateCommsConfig_NilManagerOK(t *testing.T) {
 	cfg := setupCommsTestConfig(t, "comms:\n  enable: false\n  controlSource: openvlm\n")
 	svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop()}
@@ -280,6 +353,92 @@ func TestUpdateCommsConfig_NilManagerOK(t *testing.T) {
 		ControlSource: commsv1.ControlSource_CONTROL_SOURCE_WEB,
 	})
 	require.NoError(t, err, "should not panic with nil CommsManager")
+}
+
+func TestCommsConfig_Roapi(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("update without roapi_enabled keeps the saved value", func(t *testing.T) {
+		cfg := setupCommsTestConfig(t, "comms:\n  controlSource: openvlm\n  roapi:\n    enable: true\n")
+		svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop()}
+
+		_, err := svc.UpdateCommsConfig(ctx, &commsv1.UpdateCommsConfigRequest{
+			EnableComms:   true,
+			ControlSource: commsv1.ControlSource_CONTROL_SOURCE_OPENVLM,
+		})
+		require.NoError(t, err)
+
+		resp, err := svc.GetCommsConfig(ctx, &emptypb.Empty{})
+		require.NoError(t, err)
+		assert.True(t, resp.GetRoapiEnabled())
+		assert.True(t, resp.GetRoapiAvailable())
+	})
+
+	t.Run("update with false turns it off", func(t *testing.T) {
+		cfg := setupCommsTestConfig(t, "comms:\n  controlSource: openvlm\n  roapi:\n    enable: true\n")
+		svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop()}
+		off := false
+
+		_, err := svc.UpdateCommsConfig(ctx, &commsv1.UpdateCommsConfigRequest{
+			EnableComms:   true,
+			ControlSource: commsv1.ControlSource_CONTROL_SOURCE_OPENVLM,
+			RoapiEnabled:  &off,
+		})
+		require.NoError(t, err)
+
+		resp, err := svc.GetCommsConfig(ctx, &emptypb.Empty{})
+		require.NoError(t, err)
+		assert.False(t, resp.GetRoapiEnabled())
+	})
+
+	t.Run("token", func(t *testing.T) {
+		cfg := setupCommsTestConfig(t, "comms:\n  controlSource: openvlm\n  roapi:\n    enable: true\n")
+		svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop()}
+		on, off := true, false
+
+		for _, step := range []struct {
+			name string
+			set  *bool
+			want bool
+		}{
+			{"left out on a new node", nil, false},
+			{"on", &on, true},
+			{"left out", nil, true},
+			{"off", &off, false},
+		} {
+			_, err := svc.UpdateCommsConfig(ctx, &commsv1.UpdateCommsConfigRequest{
+				EnableComms:        true,
+				ControlSource:      commsv1.ControlSource_CONTROL_SOURCE_OPENVLM,
+				RoapiTokenRequired: step.set,
+			})
+			require.NoError(t, err, step.name)
+
+			resp, err := svc.GetCommsConfig(ctx, &emptypb.Empty{})
+			require.NoError(t, err, step.name)
+			require.NotNil(t, resp.RoapiTokenRequired, "only a node without the setting leaves it out")
+			assert.Equal(t, step.want, resp.GetRoapiTokenRequired(), step.name)
+			assert.True(t, resp.GetRoapiEnabled(), step.name)
+		}
+	})
+
+	availability := []struct {
+		name, yaml string
+		want       bool
+	}{
+		{"openvlm", "comms:\n  controlSource: openvlm\n  roapi:\n    enable: true\n", true},
+		{"roip", "comms:\n  controlSource: roip\n  roapi:\n    enable: true\n", false},
+		{"bluetooth ptt", "comms:\n  controlSource: openvlm\n  bluetoothPtt:\n    enable: true\n  roapi:\n    enable: true\n", false},
+	}
+	for _, tt := range availability {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := &handlers.CommsService{Cfg: setupCommsTestConfig(t, tt.yaml), Log: zerolog.Nop()}
+
+			resp, err := svc.GetCommsConfig(ctx, &emptypb.Empty{})
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, resp.GetRoapiAvailable())
+			assert.True(t, resp.GetRoapiEnabled())
+		})
+	}
 }
 
 // ── GetCommsStatus ────────────────────────────────────────────────────────────
@@ -331,7 +490,7 @@ comms:
 	assert.Contains(t, err.Error(), "not enabled")
 
 	// Enable via persist and verify guard passes
-	require.NoError(t, cfg.PersistCommsConfig(true, "openvlm"))
+	require.NoError(t, cfg.PersistCommsConfig(true, "openvlm", nil))
 
 	_, err = svc.GetCommsStatus(context.Background(), &emptypb.Empty{})
 	// Should no longer return "not enabled" (may return other errors since
@@ -764,6 +923,14 @@ func TestGetLinkAlertsConfig_ROIPSuppressed(t *testing.T) {
 		{name: "padded upper case roip", src: `" ROIP "`, want: true},
 		{name: "web", src: "web", want: false},
 		{name: "openvlm", src: "openvlm", want: false},
+		{name: "none", src: "none", want: true},
+	}
+
+	controlSources := map[string]commsv1.ControlSource{
+		"roip":    commsv1.ControlSource_CONTROL_SOURCE_ROIP,
+		"web":     commsv1.ControlSource_CONTROL_SOURCE_WEB,
+		"openvlm": commsv1.ControlSource_CONTROL_SOURCE_OPENVLM,
+		"none":    commsv1.ControlSource_CONTROL_SOURCE_NONE,
 	}
 
 	for _, tt := range tests {
@@ -776,6 +943,7 @@ func TestGetLinkAlertsConfig_ROIPSuppressed(t *testing.T) {
 			resp, err := svc.GetLinkAlertsConfig(context.Background(), &commsv1.GetLinkAlertsConfigRequest{})
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, resp.GetAlertsSuppressed())
+			assert.Equal(t, controlSources[strings.ToLower(strings.Trim(tt.src, `" `))], resp.GetControlSource())
 		})
 	}
 }
@@ -965,4 +1133,68 @@ func TestSendPTTEvent_ToggleStartRefusedWhenIsolated(t *testing.T) {
 
 	w.Snapshot(&snap)
 	assert.Equal(t, int64(1), snap.PTTBlocked)
+}
+
+// untouchableMixer fails the test if a handler reaches the sound card.
+type untouchableMixer struct{ t *testing.T }
+
+func (m untouchableMixer) State(context.Context) (alsa.State, error) {
+	m.t.Error("the mixer must not be read with the none source")
+
+	return fullMixerState(), nil
+}
+
+func (m untouchableMixer) Apply(context.Context, alsa.Update) (alsa.State, error) {
+	m.t.Error("the mixer must not be written with the none source")
+
+	return fullMixerState(), nil
+}
+
+// A node without a headset gets the answers of a node without a sound card, and
+// no sound card is detected, opened or changed to give them.
+func TestAudioMixer_NoneSourceLeavesTheSoundCardAlone(t *testing.T) {
+	for _, src := range []string{"none", " NONE "} {
+		t.Run(src, func(t *testing.T) {
+			cfg := setupCommsTestConfig(t, "comms:\n  enable: true\n  controlSource: \""+src+"\"\n")
+			svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop(), Mixer: untouchableMixer{t}}
+
+			got, err := svc.GetAudioMixer(context.Background(), &emptypb.Empty{})
+			require.NoError(t, err)
+			assert.True(t, proto.Equal(&commsv1.GetAudioMixerResponse{State: &commsv1.AudioMixerState{}}, got),
+				"got %v", got)
+
+			level := int32(45)
+			_, err = svc.UpdateAudioMixer(context.Background(), &commsv1.UpdateAudioMixerRequest{
+				SpeakerVolume: &level,
+				MicVolume:     &level,
+			})
+
+			var connectErr *connect.Error
+
+			require.ErrorAs(t, err, &connectErr)
+			assert.Equal(t, connect.CodeFailedPrecondition, connectErr.Code())
+			require.ErrorIs(t, err, alsa.ErrNoCard)
+			assert.Equal(t, config.DefaultCommsAudioMicVolume, cfg.GetCommsAudioMicVolume(), "a refused update is not saved")
+		})
+	}
+}
+
+// Every other source still reaches the mixer, web included.
+func TestAudioMixer_OtherSourcesReachTheMixer(t *testing.T) {
+	for _, src := range []string{"openvlm", "web"} {
+		t.Run(src, func(t *testing.T) {
+			cfg := setupCommsTestConfig(t, "comms:\n  enable: true\n  controlSource: "+src+"\n")
+			fake := &fakeAudioMixer{state: fullMixerState()}
+			svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop(), Mixer: fake}
+
+			got, err := svc.GetAudioMixer(context.Background(), &emptypb.Empty{})
+			require.NoError(t, err)
+			assert.True(t, got.GetState().GetAvailable())
+
+			level := int32(45)
+			_, err = svc.UpdateAudioMixer(context.Background(), &commsv1.UpdateAudioMixerRequest{SpeakerVolume: &level})
+			require.NoError(t, err)
+			assert.Len(t, fake.getApplyCalls(), 1)
+		})
+	}
 }

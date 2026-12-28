@@ -27,9 +27,10 @@
 //
 // The framework makes three promises:
 //
-//  1. Capture does not hold any lock on the producer's hot path. Producers
-//     expose state via atomic fields; Refresh loads those atomically into a
-//     preallocated destination. No producer hot path is stalled.
+//  1. Capture does not stall a producer's hot path. Producers expose state
+//     via atomic fields; Refresh loads those atomically into a preallocated
+//     destination. Where a value lives behind a mutex, the producer holds that
+//     mutex only for a few field reads and writes.
 //
 //  2. After the first Capture, subsequent captures are zero-allocation.
 //     The caller owns the Envelope and reuses its Sections slice; the
@@ -45,7 +46,7 @@
 // The Envelope type is the authoritative schema. Its JSON representation is:
 //
 //	{
-//	  "schema_version": "1.1.0",
+//	  "schema_version": "1.8.0",
 //	  "captured_at_start": "2026-04-09T12:34:56.789012345Z",
 //	  "captured_at_end":   "2026-04-09T12:34:56.789013101Z",
 //	  "daemon": { ... },

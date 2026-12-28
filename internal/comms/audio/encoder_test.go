@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -1032,4 +1033,86 @@ func TestMicGainQ8_ClampedGainNoOverflow(t *testing.T) {
 	scaled := (int32(v) * q) >> gainQ8Shift
 	assert.Equal(t, int32(-8388608), scaled) // MinInt32 >> 8, no wrap
 	assert.Equal(t, int16(-32759), softKnee(scaled))
+}
+
+// ─── LastFrameAt ─────────────────────────────────────────────────────────────
+
+// newOpenedEncoder returns an encoder whose stream was opened now but not yet started.
+func newOpenedEncoder(t *testing.T) *BroadcastEncoder {
+	t.Helper()
+
+	be, err := NewBroadcastEncoder(Deps{Log: zerolog.Nop()}, func(func([]int16)) (captureStream, error) {
+		return &fakeCaptureStream{}, nil
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, be.Close()) })
+
+	return be
+}
+
+func TestLastFrameAt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		be := newOpenedEncoder(t)
+
+		// Other devices are opened between the open and the start.
+		time.Sleep(3 * time.Second)
+
+		require.NoError(t, be.Start())
+		time.Sleep(time.Second)
+		assert.True(t, be.LastFrameAt().IsZero(), "no frame yet")
+
+		// The transmit gate is closed here.
+		be.captureCallback(silentFrame())
+		assert.True(t, be.LastFrameAt().Equal(time.Now()))
+
+		time.Sleep(time.Second)
+		assert.Equal(t, time.Second, time.Since(be.LastFrameAt()))
+	})
+
+	t.Run("frame at the moment of the open", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			be := newOpenedEncoder(t)
+			be.captureCallback(silentFrame())
+			assert.True(t, be.LastFrameAt().Equal(time.Now()))
+		})
+	})
+}
+
+func TestLastFrameAt_SurvivesTxToggle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		be := newOpenedEncoder(t)
+		require.NoError(t, be.Start())
+		time.Sleep(time.Second)
+		be.captureCallback(silentFrame())
+
+		frame := time.Now()
+
+		time.Sleep(time.Second)
+		be.SetTxEnabled(true)
+		assert.True(t, be.LastFrameAt().Equal(frame))
+		be.SetTxEnabled(false)
+		assert.True(t, be.LastFrameAt().Equal(frame))
+	})
+}
+
+// The node's clock jumps when it first hears of the time, by years on a board without a
+// battery. A time without a monotonic reading would follow it, and the microphone would
+// seem dead or alive for no reason.
+//
+// Not in a bubble of synctest, whose times have no monotonic reading.
+func TestLastFrameAt_IsMonotonic(t *testing.T) {
+	be := newOpenedEncoder(t)
+	be.captureCallback(silentFrame())
+	assert.Contains(t, be.LastFrameAt().String(), " m=")
+}
+
+func TestLastFrameAt_ZeroAlloc(t *testing.T) {
+	be := newOpenedEncoder(t)
+	frame := silentFrame()
+
+	assert.Zero(t, testing.AllocsPerRun(100, func() {
+		be.captureCallback(frame)
+
+		_ = be.LastFrameAt()
+	}))
 }

@@ -49,6 +49,7 @@ describe('TestLinkAlertsApi', () => {
       restoredTone: false,
       restoredAfterSec: 300,
       alertsSuppressed: true,
+      controlSource: 0,
       peerTimeoutSec: 15,
       link: {
         status: 'isolated',
@@ -76,7 +77,16 @@ describe('TestLinkAlertsApi', () => {
       lastOutageSec: null,
     });
     expect(res.alertsSuppressed).toBe(false);
+    expect(res.controlSource).toBe(0);
     expect(res.peerTimeoutSec).toBe(10);
+  });
+
+  it('fetchLinkAlerts passes the control source on', async () => {
+    const api = await load({
+      getLinkAlertsConfig: () => ({ controlSource: 7, alertsSuppressed: true }),
+    });
+
+    expect((await api.fetchLinkAlerts()).controlSource).toBe(7);
   });
 
   it('fetchLinkAlerts returns null on ConnectError', async () => {

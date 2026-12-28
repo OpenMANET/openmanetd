@@ -41,16 +41,67 @@ empty or not.
 
 ### Disabling authentication
 
-Setting `auth.enable: false` in the daemon config (the default) turns off the
-whole auth stack:
+Authentication is on by default. Setting `auth.enable: false` in the daemon
+config turns off the whole auth stack:
 
 - `POST /auth/login`, `/auth/logout`, and `/auth/change-password` are **not
   registered**.
 - `GET /auth/check` returns `{"authenticated": true, "username": "admin",
   "authEnabled": false}` so the Web UI bypasses the login gate.
 - All API endpoints are reachable without any credentials.
+- A radio device needs no token for [Radio over API](#the-roapi-device-token), even
+  with `comms.roapi.requireToken: true`.
 
 Only do this on an isolated network where open API access is acceptable.
+
+### The ROAPI device token
+
+A radio device that connects through Radio over API (ROAPI) has no user who could
+log in. The login therefore does not protect its call,
+`openmanet.roapi.v1.RoapiService/StreamAudio`. The protocol is in
+[roapi.md](roapi.md).
+
+**By default the call is open.** While ROAPI is on, any program that can reach port
+8087 can connect as the radio device, hear the talk groups that the node receives,
+talk on the active one and select another one. The port is open on all of the node's
+addresses, so that includes programs elsewhere on the mesh or on a connected
+Tailscale network, unless a firewall stops them. One device can be connected at a
+time, so such a program can also keep the real one out. Nothing changes for the
+other calls, and with ROAPI off, which is the default, nobody gets in. A web page
+cannot make the call: it needs HTTP/2 from the first byte, which browsers do not speak
+without TLS, and the frontend server passes calls on over HTTP/1.1.
+
+On a network that you share with others, turn on **Require access token** on the
+Settings page, or set it in the config file and restart openmanetd:
+
+```yaml
+comms:
+  roapi:
+    requireToken: true
+```
+
+The device then has to send a token of its own, the same way as a session token, as
+`Authorization: Bearer <token>`. When comms starts, the log says whether devices need
+the token.
+
+- The token opens that one call and no other. A session token or cookie does not
+  open it.
+- It is in the file `roapi.token` next to the daemon's config file, which is
+  `/etc/openmanetd/roapi.token` on a node. Only root can read it.
+- The daemon creates the file when comms starts with ROAPI on, the token required and
+  no file there. Turning the setting off again leaves the file, so that the devices
+  keep their token. To replace the token, delete the file and restart openmanetd.
+- A power cut while the daemon makes the token can leave a file
+  `roapi.token.tmp-…` beside it. It can hold the token; delete it.
+- A file that holds no usable token is an error in the log. It stays as it is,
+  and while the token is required, devices are refused until it is deleted or put
+  right, and comms restarted.
+- The token does not expire, and a login or logout does not change it.
+- A daemon that runs without a config file has no place for the token. If one is
+  required, devices are refused.
+- A value of `requireToken` that is not `true`, `yes`, `on`, `1`, `false`, `no`,
+  `off` or `0` requires the token, and the log warns about it. A key without a value
+  counts as not set.
 
 ## Endpoint reference
 

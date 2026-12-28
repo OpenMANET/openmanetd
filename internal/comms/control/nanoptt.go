@@ -8,6 +8,7 @@ import (
 
 	evdev "github.com/gvalkov/golang-evdev"
 	"github.com/rs/zerolog"
+	"golang.org/x/sys/unix"
 )
 
 // nanoPTTErrStreakThreshold is the number of consecutive read failures
@@ -24,9 +25,8 @@ const nanoPTTErrStreakThreshold = 3
 // The source owns the device: each enable cycle opens a fresh
 // *evdev.InputDevice (control_register.go → findCommDevice), and the
 // Events goroutine closes it on context cancellation or terminal read
-// failure. Closing the underlying file is also what unblocks a read(2)
-// parked between key events — the evdev fd is registered with the Go
-// runtime poller, mirroring the OpenVLM HID close-on-cancel pattern.
+// failure. Closing the file is also what ends a read that waits between key
+// events, see waitInPoller.
 type NanoPTTSource struct {
 	log      zerolog.Logger
 	dev      *evdev.InputDevice
@@ -108,6 +108,20 @@ func (s *NanoPTTSource) closeDevice() error {
 	return nil
 }
 
+// waitInPoller has reads of the device wait in the Go runtime poller, where closing the
+// file ends them. os.Open sets the file up for that, but evdev.Open then calls File.Fd,
+// which switches it to blocking mode: a read waits in read(2), and closing the file does
+// not end it. Nothing may call File.Fd after this.
+func (s *NanoPTTSource) waitInPoller() {
+	if s.dev == nil {
+		return
+	}
+
+	if err := unix.SetNonblock(int(s.dev.File.Fd()), true); err != nil {
+		s.log.Warn().Err(err).Msg("comms: a stop may not end the wait for the PTT device")
+	}
+}
+
 // Events returns the PTT event channel for this source. The channel is
 // closed when ctx is canceled or when the device fails persistently
 // (e.g. the dongle is unplugged); either way the device is closed exactly
@@ -128,9 +142,11 @@ func (s *NanoPTTSource) Events(ctx context.Context) <-chan PTTEvent {
 			})
 		}
 
-		// Close-on-cancel: ReadOne blocks in read(2) between key events,
-		// and the context is only checked between reads — closing the
-		// file is the only way to unblock a parked read promptly.
+		s.waitInPoller()
+
+		// Close-on-cancel: ReadOne waits between key events, and the
+		// context is only checked between reads — closing the file is
+		// the only way to end a waiting read promptly.
 		stop := context.AfterFunc(ctx, closeDev)
 
 		defer func() {

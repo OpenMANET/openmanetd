@@ -1,8 +1,12 @@
 package rtp
 
 import (
+	"fmt"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSeqLess_NormalOrder(t *testing.T) {
@@ -869,5 +873,653 @@ func TestJitterBuffer_GapHistogram_SingleFrame(t *testing.T) {
 
 	if got := jb.GapRuns1.Load(); got != 1 {
 		t.Errorf("GapRuns1 = %d, want 1", got)
+	}
+}
+
+// ─── Memory ──────────────────────────────────────────────────────────────────
+
+// Every talk group brings 50 packets a second. AllocsPerRun rounds down, so what the pool
+// loses to a garbage collection, or to the race detector, does not show here.
+func TestJitterBuffer_ZeroAllocPerPacket(t *testing.T) {
+	packet := make([]byte, 100)
+
+	for name, handle := range map[string]func(t *testing.T, jb *JitterBuffer){
+		"played": func(t *testing.T, jb *JitterBuffer) {
+			t.Helper()
+
+			payload, _, _ := jb.PopReady()
+			if len(payload) != len(packet) { // require.Len would allocate
+				t.Errorf("played %d bytes", len(payload))
+			}
+
+			jb.ReleasePayload(payload)
+		},
+		"replaced by a newer one": func(*testing.T, *JitterBuffer) {},
+		"dropped": func(t *testing.T, jb *JitterBuffer) {
+			t.Helper()
+			require.True(t, jb.Flush())
+		},
+		"passed over": func(_ *testing.T, jb *JitterBuffer) { jb.AdvancePast() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			jb := NewJitterBuffer(1, MaxDepth)
+			seq := uint16(0)
+
+			assert.Zero(t, testing.AllocsPerRun(1000, func() {
+				require.True(t, jb.Push(seq, packet))
+				handle(t, jb)
+
+				seq++
+			}))
+		})
+	}
+}
+
+// Slices that did not come from the pool must not get into it.
+func TestJitterBuffer_ReleaseForeignPayload(t *testing.T) {
+	jb := NewJitterBuffer(1, MaxDepth)
+
+	assert.NotPanics(t, func() {
+		jb.ReleasePayload(nil)
+		jb.ReleasePayload(make([]byte, 100))
+		jb.ReleasePayload(make([]byte, MaxOpusPayloadSize+1))
+	})
+
+	pushRun(t, jb, 0, 1)
+	assert.Equal(t, []int{0}, playRun(jb, 1))
+}
+
+// ─── Flush and CatchUp ───────────────────────────────────────────────────────
+
+// pushRun stores one packet for each of the n sequence numbers from first on. Every
+// payload is the low byte of its number.
+func pushRun(t *testing.T, jb *JitterBuffer, first uint16, n int) {
+	t.Helper()
+
+	for i := range n {
+		seq := first + uint16(i)
+		require.True(t, jb.Push(seq, []byte{byte(seq)}), "packet %d", seq)
+	}
+}
+
+// playRun reads n frames as a sound card does and returns the payload of each, or -1
+// for a concealed frame and -2 for silence.
+func playRun(jb *JitterBuffer, n int) []int {
+	played := make([]int, 0, n)
+
+	for range n {
+		payload, conceal := jb.PopOrConceal(time.Minute)
+
+		switch {
+		case payload != nil:
+			played = append(played, int(payload[0]))
+			jb.ReleasePayload(payload)
+		case conceal:
+			played = append(played, -1)
+		default:
+			played = append(played, -2)
+		}
+	}
+
+	return played
+}
+
+func TestJitterBuffer_Flush(t *testing.T) {
+	t.Run("packets queued", func(t *testing.T) {
+		jb := NewJitterBuffer(PrebufferPackets, MaxDepth)
+		pushRun(t, jb, 0, 9)
+		require.Equal(t, []int{0, 1}, playRun(jb, 2))
+
+		assert.True(t, jb.Flush())
+		assert.Equal(t, []int{-2, -2}, playRun(jb, 2), "neither a packet nor concealment")
+		assert.False(t, jb.Flush(), "nothing is left")
+	})
+
+	t.Run("never used", func(t *testing.T) {
+		assert.False(t, NewJitterBuffer(PrebufferPackets, MaxDepth).Flush())
+	})
+
+	// Concealment moves the place in the stream past the end of a talk. Nothing is
+	// queued then, but without a fresh start the next talk would lose its first packets.
+	t.Run("empty after a talk", func(t *testing.T) {
+		jb := NewJitterBuffer(1, MaxDepth)
+		pushRun(t, jb, 0, 3)
+		require.Equal(t, []int{0, 1, 2, -1, -1, -1}, playRun(jb, 6))
+		require.False(t, jb.Push(3, []byte{3}), "the place in the stream is past this packet")
+
+		assert.False(t, jb.Flush())
+		pushRun(t, jb, 3, 2)
+		assert.Equal(t, []int{3, 4}, playRun(jb, 2))
+	})
+
+	t.Run("next packet starts a stream whatever its number", func(t *testing.T) {
+		for _, first := range []uint16{0, 99, 103, 109, 110, 40000, 65534} {
+			jb := NewJitterBuffer(PrebufferPackets, MaxDepth)
+			pushRun(t, jb, 100, 10)
+			playRun(jb, 3)
+			require.True(t, jb.Flush())
+
+			pushRun(t, jb, first, PrebufferPackets-1)
+			assert.Equal(t, []int{-2}, playRun(jb, 1), "first %d: waits for the prebuffer again", first)
+			pushRun(t, jb, first+PrebufferPackets-1, 1)
+
+			want := make([]int, 0, PrebufferPackets)
+			for i := range uint16(PrebufferPackets) {
+				want = append(want, int(byte(first+i)))
+			}
+
+			assert.Equal(t, want, playRun(jb, PrebufferPackets), "first %d", first)
+		}
+	})
+
+	t.Run("counters keep their values", func(t *testing.T) {
+		clock := time.Now()
+		jb := NewJitterBuffer(1, MaxDepth)
+		jb.now = func() time.Time { return clock }
+
+		pushRun(t, jb, 0, 1)
+		pushRun(t, jb, 3, MaxDepth/2)                            // 1 and 2 are missing
+		require.Equal(t, []int{0, -1, -1, 3, 4}, playRun(jb, 5)) // which counts as one gap
+
+		var before, after JitterBufferSnapshot
+
+		jb.Snapshot(&before)
+		require.Equal(t, JitterBufferSnapshot{GapRuns2to5: 1}, before)
+
+		require.True(t, jb.Flush())
+
+		// Another talker, and after a long pause: both normally count as a reset.
+		clock = clock.Add(time.Hour)
+
+		require.True(t, jb.PushWithSSRC(7, 500, []byte{1}, func(uint32, uint32) { t.Error("not a change of talker") }))
+		jb.Snapshot(&after)
+		assert.Equal(t, before, after)
+	})
+}
+
+func TestJitterBuffer_CatchUp(t *testing.T) {
+	const limit = MaxDepth / 2
+
+	// Every case from a number where the stream begins, and from one where the numbers
+	// start again at 0 on the way.
+	for _, first := range []uint16{0, 65530} {
+		run := func(from, n int) []int {
+			want := make([]int, 0, n)
+			for i := range n {
+				want = append(want, int(byte(first+uint16(from+i))))
+			}
+
+			return want
+		}
+
+		for _, tt := range []struct {
+			name    string
+			waiting int
+			dropped int
+			played  []int
+		}{
+			{name: "empty", waiting: 0, played: []int{}},
+			{name: "at the limit", waiting: limit, played: run(0, limit)},
+			{name: "over the limit", waiting: limit + 1, dropped: limit + 1 - PrebufferPackets, played: run(limit+1-PrebufferPackets, PrebufferPackets)},
+			{name: "full", waiting: MaxDepth, dropped: MaxDepth - PrebufferPackets, played: run(MaxDepth-PrebufferPackets, PrebufferPackets)},
+			// The ring has room for the last 32 of them.
+			{name: "overflowed", waiting: 100, dropped: MaxDepth - PrebufferPackets, played: run(100-PrebufferPackets, PrebufferPackets)},
+		} {
+			t.Run(fmt.Sprintf("%s from %d", tt.name, first), func(t *testing.T) {
+				jb := NewCatchUpBuffer(PrebufferPackets, MaxDepth)
+				pushRun(t, jb, first, tt.waiting)
+
+				assert.Equal(t, tt.dropped, jb.CatchUp())
+				assert.Zero(t, jb.CatchUp(), "nothing more to drop")
+				assert.Equal(t, tt.played, playRun(jb, len(tt.played)))
+
+				if tt.waiting > 0 {
+					// The stream goes on where it was.
+					next := first + uint16(tt.waiting)
+					pushRun(t, jb, next, 3)
+					assert.Equal(t, []int{int(byte(next)), int(byte(next + 1)), int(byte(next + 2))}, playRun(jb, 3))
+				}
+			})
+		}
+	}
+
+	// Lost packets do not count as waiting, and those before the first packet that is
+	// left are not concealed.
+	t.Run("with lost packets", func(t *testing.T) {
+		jb := NewCatchUpBuffer(PrebufferPackets, MaxDepth)
+		pushRun(t, jb, 0, 1)
+
+		// 3 6 9 12 15 18, 21 to 25 and 27 to 31: with 0 that makes 17.
+		for seq := uint16(3); seq < 32; seq++ {
+			if seq != 26 && (seq%3 == 0 || seq > 20) {
+				pushRun(t, jb, seq, 1)
+			}
+		}
+
+		assert.Equal(t, 12, jb.CatchUp())
+		assert.Equal(t, []int{27, 28, 29, 30, 31}, playRun(jb, 5))
+		assert.Equal(t, JitterBufferSnapshot{GapRuns1: 1, GapRuns2to5: 7}, gapCounters(jb))
+	})
+
+	t.Run("a gap among the ones that are left", func(t *testing.T) {
+		jb := NewCatchUpBuffer(PrebufferPackets, MaxDepth)
+		pushRun(t, jb, 0, 15)
+		pushRun(t, jb, 17, 3) // 15 and 16 are missing
+
+		assert.Equal(t, 13, jb.CatchUp())
+		assert.Equal(t, []int{13, 14, -1, -1, 17, 18, 19}, playRun(jb, 7))
+	})
+
+	t.Run("without a prebuffer", func(t *testing.T) {
+		jb := NewCatchUpBuffer(0, MaxDepth)
+		pushRun(t, jb, 0, limit+1)
+
+		assert.Equal(t, limit, jb.CatchUp(), "the newest is left")
+		assert.Equal(t, []int{limit}, playRun(jb, 1))
+	})
+
+	// A sender that jumps ahead without a new SSRC: the oldest packet is far away from
+	// the place in the stream.
+	t.Run("numbers that jump", func(t *testing.T) {
+		first := uint16(30000)
+		jb := NewCatchUpBuffer(1, MaxDepth)
+		pushRun(t, jb, 0, 1)
+		require.Equal(t, []int{0}, playRun(jb, 1))
+		pushRun(t, jb, first, limit+1)
+
+		assert.Equal(t, limit, jb.CatchUp())
+		assert.Equal(t, []int{int(byte(first + limit))}, playRun(jb, 1))
+	})
+}
+
+// gapCounters returns the counters of jb, to be compared as a whole.
+func gapCounters(jb *JitterBuffer) (counters JitterBufferSnapshot) {
+	jb.Snapshot(&counters)
+
+	return counters
+}
+
+// The FEC adapter reads these counters. A reader that catches up must not hide what the
+// network lost, neither in the packets that it drops nor with its short backlog.
+func TestJitterBuffer_CountsGaps(t *testing.T) {
+	const (
+		limit = MaxDepth / 2
+		heard = 5 // packets that were read before the gap
+	)
+
+	// behind brings the reader of jb to a gap, with n packets after it.
+	behind := func(t *testing.T, jb *JitterBuffer, first uint16, gap, n int) *JitterBuffer {
+		t.Helper()
+
+		pushRun(t, jb, first, heard)
+		require.NotContains(t, playRun(jb, heard), -1)
+		pushRun(t, jb, first+uint16(heard+gap), n)
+
+		return jb
+	}
+
+	// read is one tick of a reader that catches up.
+	read := func(jb *JitterBuffer) {
+		jb.CatchUp()
+		playRun(jb, 1)
+	}
+
+	gaps := []struct {
+		length int
+		want   JitterBufferSnapshot
+	}{
+		{length: 1, want: JitterBufferSnapshot{GapRuns1: 1}},
+		{length: 2, want: JitterBufferSnapshot{GapRuns2to5: 1}},
+		{length: 5, want: JitterBufferSnapshot{GapRuns2to5: 1}},
+		{length: 6, want: JitterBufferSnapshot{GapRuns6to10: 1}},
+		{length: 10, want: JitterBufferSnapshot{GapRuns6to10: 1}},
+		{length: 11, want: JitterBufferSnapshot{GapRuns11to20: 1}},
+		{length: 21, want: JitterBufferSnapshot{GapRuns21to50: 1}},
+		// Longer than the ring counts as long as the ring.
+		{length: 80, want: JitterBufferSnapshot{GapRuns21to50: 1}},
+	}
+
+	for _, gap := range gaps {
+		// With the second one, every gap goes across the end of the numbers.
+		for _, first := range []uint16{0, 65530} {
+			for _, n := range []int{1, 5, limit - 1, limit, limit + 1, 20, MaxDepth - 1} {
+				t.Run(fmt.Sprintf("%d lost, %d behind, from %d", gap.length, n, first), func(t *testing.T) {
+					jb := behind(t, NewCatchUpBuffer(PrebufferPackets, MaxDepth), first, gap.length, n)
+
+					for range gap.length + n {
+						read(jb)
+					}
+
+					assert.Equal(t, gap.want, gapCounters(jb))
+				})
+			}
+
+			// The speaker's buffer counts with half a ring behind the gap, not with less.
+			for _, n := range []int{limit - 1, limit} {
+				t.Run(fmt.Sprintf("%d lost, %d behind, from %d, speaker", gap.length, n, first), func(t *testing.T) {
+					jb := behind(t, NewJitterBuffer(PrebufferPackets, MaxDepth), first, gap.length, n)
+					playRun(jb, gap.length+n)
+
+					want := gap.want
+					if n < limit {
+						want = JitterBufferSnapshot{}
+					}
+
+					assert.Equal(t, want, gapCounters(jb))
+				})
+			}
+		}
+	}
+
+	// The reader counts a gap when it comes to it.
+	t.Run("the reader is in the gap already", func(t *testing.T) {
+		jb := behind(t, NewCatchUpBuffer(PrebufferPackets, MaxDepth), 0, 8, limit)
+		require.Equal(t, []int{-1, -1}, playRun(jb, 2))
+		require.Equal(t, JitterBufferSnapshot{GapRuns6to10: 1}, gapCounters(jb))
+
+		pushRun(t, jb, heard+8+limit, 1)
+		require.Equal(t, limit+1-PrebufferPackets, jb.CatchUp())
+		require.Equal(t, JitterBufferSnapshot{GapRuns6to10: 1}, gapCounters(jb), "only once")
+
+		// The next one is a new gap again.
+		pushRun(t, jb, 40, limit)
+		jb.CatchUp()
+		assert.Equal(t, JitterBufferSnapshot{GapRuns6to10: 2}, gapCounters(jb))
+	})
+
+	// While nothing waited, nobody could know that it was a gap. The rest of it counts.
+	t.Run("the reader has concealed a part", func(t *testing.T) {
+		for _, n := range []int{1, limit + 1} {
+			jb := behind(t, NewCatchUpBuffer(PrebufferPackets, MaxDepth), 0, 8, 0)
+			require.Equal(t, []int{-1, -1, -1}, playRun(jb, 3))
+			require.Zero(t, gapCounters(jb))
+			pushRun(t, jb, heard+8, n)
+
+			read(jb)
+			assert.Equal(t, JitterBufferSnapshot{GapRuns2to5: 1}, gapCounters(jb), "%d behind", n)
+		}
+	})
+
+	t.Run("two gaps in one cut", func(t *testing.T) {
+		jb := behind(t, NewCatchUpBuffer(PrebufferPackets, MaxDepth), 0, 3, 4)
+		pushRun(t, jb, heard+3+4+7, limit)
+
+		require.Equal(t, 4+limit-PrebufferPackets, jb.CatchUp())
+		assert.Equal(t, JitterBufferSnapshot{GapRuns2to5: 1, GapRuns6to10: 1}, gapCounters(jb))
+	})
+
+	// The gap between the last packet that is dropped and the first that is left.
+	t.Run("gap at the cut", func(t *testing.T) {
+		jb := NewCatchUpBuffer(PrebufferPackets, MaxDepth)
+		pushRun(t, jb, 0, limit)
+		pushRun(t, jb, limit+3, PrebufferPackets) // up to 23
+
+		require.Equal(t, limit, jb.CatchUp())
+		require.Equal(t, JitterBufferSnapshot{GapRuns2to5: 1}, gapCounters(jb))
+
+		// The reader is away again. The packets that are left are replaced, and what is
+		// lost after them is a gap of its own.
+		pushRun(t, jb, 30, 50) // 24 to 29 are missing
+		jb.CatchUp()
+		assert.Equal(t, JitterBufferSnapshot{GapRuns2to5: 1, GapRuns6to10: 1}, gapCounters(jb))
+	})
+
+	// CatchUp does not pass over it. The reader does, and only then it counts.
+	t.Run("gap after the cut", func(t *testing.T) {
+		jb := NewCatchUpBuffer(PrebufferPackets, MaxDepth)
+		pushRun(t, jb, 0, limit)
+		pushRun(t, jb, limit+3, PrebufferPackets-1)
+
+		require.Equal(t, limit-1, jb.CatchUp())
+		require.Zero(t, gapCounters(jb))
+		require.Equal(t, []int{limit - 1, -1}, playRun(jb, 2))
+		assert.Equal(t, JitterBufferSnapshot{GapRuns2to5: 1}, gapCounters(jb))
+	})
+
+	// Packets that came and were not read are no loss: neither the ones that CatchUp
+	// drops, nor the ones that the full ring replaced before.
+	t.Run("no gap", func(t *testing.T) {
+		for _, n := range []int{limit + 1, MaxDepth, MaxDepth + 1, 100} {
+			jb := behind(t, NewCatchUpBuffer(PrebufferPackets, MaxDepth), 0, 0, n)
+			require.Equal(t, min(n, MaxDepth)-PrebufferPackets, jb.CatchUp())
+			assert.Zero(t, gapCounters(jb), "%d waiting", n)
+		}
+	})
+
+	// Which of the numbers before the oldest packet were lost cannot be told any more, only
+	// how many. They count as one gap.
+	t.Run("gaps in an overflowed ring", func(t *testing.T) {
+		jb := behind(t, NewCatchUpBuffer(PrebufferPackets, MaxDepth), 0, 0, 10)
+		pushRun(t, jb, heard+10+1, 5)
+		pushRun(t, jb, heard+10+1+5+2, 50)
+
+		require.Equal(t, MaxDepth-PrebufferPackets, jb.CatchUp())
+		assert.Equal(t, JitterBufferSnapshot{GapRuns2to5: 1}, gapCounters(jb))
+
+		// Nothing of that is left for the next cut.
+		pushRun(t, jb, heard+10+1+5+2+50+4, limit)
+		require.Positive(t, jb.CatchUp())
+		assert.Equal(t, JitterBufferSnapshot{GapRuns2to5: 2}, gapCounters(jb))
+	})
+
+	// The ring has replaced 18 packets, more than the gap after them is long.
+	t.Run("gap after the replaced packets", func(t *testing.T) {
+		jb := behind(t, NewCatchUpBuffer(PrebufferPackets, MaxDepth), 0, 0, 40)
+		pushRun(t, jb, heard+40+3, 10)
+
+		require.Positive(t, jb.CatchUp())
+		assert.Equal(t, JitterBufferSnapshot{GapRuns2to5: 1}, gapCounters(jb))
+	})
+
+	// So much is lost that the ring is not even half full, although it has replaced packets.
+	// No cut passes over them then. The reader does, and they hide nothing after that.
+	t.Run("the reader passes the replaced packets", func(t *testing.T) {
+		jb := behind(t, NewCatchUpBuffer(PrebufferPackets, MaxDepth), 0, 0, 12) // 5 to 16
+		pushRun(t, jb, heard+MaxDepth, 12)                                      // 37 to 48, in their place
+
+		for range MaxDepth + 12 {
+			require.Zero(t, jb.CatchUp())
+			playRun(jb, 1)
+		}
+
+		require.Equal(t, JitterBufferSnapshot{GapRuns21to50: 1}, gapCounters(jb))
+
+		pushRun(t, jb, 49+3, limit+1)
+		require.Positive(t, jb.CatchUp())
+		assert.Equal(t, JitterBufferSnapshot{GapRuns21to50: 1, GapRuns2to5: 1}, gapCounters(jb))
+	})
+
+	// The reader passes 6, which was lost, while 9 waits to be passed, which was replaced.
+	// The two are not the same.
+	t.Run("a lost packet before a replaced one", func(t *testing.T) {
+		jb := behind(t, NewCatchUpBuffer(PrebufferPackets, MaxDepth), 0, 0, 1) // 5
+		pushRun(t, jb, 7, 14)                                                  // up to 20
+		pushRun(t, jb, 9+MaxDepth, 1)                                          // 41, in the place of 9
+
+		require.Zero(t, jb.CatchUp())
+		require.Equal(t, []int{5, -1, 7, 8}, playRun(jb, 4))
+		require.Equal(t, JitterBufferSnapshot{GapRuns1: 1}, gapCounters(jb))
+
+		pushRun(t, jb, 53, 10)
+		require.Positive(t, jb.CatchUp())
+		assert.Equal(t, JitterBufferSnapshot{GapRuns1: 1, GapRuns11to20: 2}, gapCounters(jb),
+			"21 to 40 and 42 to 52 were lost, 9 was not")
+	})
+
+	// What was replaced in one stream hides nothing in the next.
+	t.Run("gap in a new stream after an overflow", func(t *testing.T) {
+		jb := NewCatchUpBuffer(PrebufferPackets, MaxDepth)
+		pushRun(t, jb, 0, 60)
+		jb.Flush()
+
+		behind(t, jb, 1000, 3, limit+1)
+		require.Positive(t, jb.CatchUp())
+		assert.Equal(t, JitterBufferSnapshot{GapRuns2to5: 1}, gapCounters(jb))
+	})
+}
+
+// A talk ends with the reader a few frames past its last packet. With nothing behind them
+// those are silence, also when the next talk goes on with the next number.
+func TestJitterBuffer_SilenceIsNoGap(t *testing.T) {
+	for _, flush := range []bool{false, true} {
+		for _, past := range []int{0, 1, 5, 10} {
+			jb := NewCatchUpBuffer(PrebufferPackets, MaxDepth)
+			pushRun(t, jb, 0, 20)
+			playRun(jb, 20+past)
+			require.Zero(t, gapCounters(jb), "the end of the talk")
+
+			if flush {
+				jb.Flush()
+			}
+
+			// The reader is past the first ones, unless it starts afresh.
+			accepted := 0
+
+			for seq := uint16(20); seq < 40; seq++ {
+				if jb.Push(seq, []byte{byte(seq)}) {
+					accepted++
+				}
+			}
+
+			if flush {
+				require.Equal(t, 20, accepted)
+			} else {
+				require.Equal(t, 20-past, accepted)
+			}
+
+			for range 30 {
+				jb.CatchUp()
+				playRun(jb, 1)
+			}
+
+			assert.Zero(t, gapCounters(jb), "flush %t, %d frames past the end", flush, past)
+		}
+	}
+
+	// The reader wanted a fresh start. What lay between is not its business.
+	t.Run("Flush in the middle of a talk", func(t *testing.T) {
+		for _, read := range []int{0, 3, 8, 10} { // before the gap, at the gap, in it
+			jb := NewCatchUpBuffer(PrebufferPackets, MaxDepth)
+			pushRun(t, jb, 0, 8)
+			playRun(jb, read)
+			jb.Flush()
+			pushRun(t, jb, 12, 10) // 8 to 11 are missing
+			playRun(jb, 10)
+			assert.Zero(t, gapCounters(jb), "%d read", read)
+		}
+	})
+}
+
+// A packet is lost for the listener once the reader has passed its number.
+func TestJitterBuffer_LatePackets(t *testing.T) {
+	newBuffer := func(t *testing.T) *JitterBuffer {
+		t.Helper()
+
+		jb := NewCatchUpBuffer(PrebufferPackets, MaxDepth)
+		pushRun(t, jb, 0, 5)
+		pushRun(t, jb, 6, 4) // 5 is late
+
+		return jb
+	}
+
+	t.Run("before its turn", func(t *testing.T) {
+		jb := newBuffer(t)
+		require.Equal(t, []int{0, 1, 2, 3, 4}, playRun(jb, 5))
+		require.True(t, jb.Push(5, []byte{5}))
+		assert.Equal(t, []int{5, 6, 7, 8, 9}, playRun(jb, 5))
+		assert.Zero(t, gapCounters(jb))
+	})
+
+	t.Run("after its turn", func(t *testing.T) {
+		jb := newBuffer(t)
+		require.Equal(t, []int{0, 1, 2, 3, 4, -1}, playRun(jb, 6))
+		require.False(t, jb.Push(5, []byte{5}))
+		assert.Equal(t, []int{6, 7, 8, 9}, playRun(jb, 4))
+		assert.Equal(t, JitterBufferSnapshot{GapRuns1: 1}, gapCounters(jb))
+	})
+}
+
+// The reader catches up and uses up what CatchUp left. From then on every packet comes
+// just after its turn.
+func TestJitterBuffer_CatchUpRefills(t *testing.T) {
+	// read is one tick of the reader.
+	read := func(jb *JitterBuffer) int {
+		jb.CatchUp()
+
+		return playRun(jb, 1)[0]
+	}
+
+	t.Run("after a cut", func(t *testing.T) {
+		jb := NewCatchUpBuffer(PrebufferPackets, MaxDepth)
+		pushRun(t, jb, 0, MaxDepth/2+1)
+
+		for i := range PrebufferPackets {
+			require.Equal(t, MaxDepth/2+1-PrebufferPackets+i, read(jb))
+		}
+
+		for seq := uint16(MaxDepth/2 + 1); seq < 100; seq++ {
+			want := -2 // silence until enough wait again
+
+			if waited := int(seq) - (MaxDepth/2 + 1); waited >= PrebufferPackets {
+				want = int(seq) - PrebufferPackets
+			}
+
+			require.Equal(t, want, read(jb), "before packet %d", seq)
+			pushRun(t, jb, seq, 1)
+		}
+	})
+
+	// The end of any talk: it is concealed, as without CatchUp.
+	t.Run("without a cut", func(t *testing.T) {
+		jb := NewCatchUpBuffer(PrebufferPackets, MaxDepth)
+		pushRun(t, jb, 0, MaxDepth/2)
+
+		for i := range MaxDepth / 2 {
+			require.Equal(t, i, read(jb))
+		}
+
+		assert.Equal(t, -1, read(jb))
+	})
+
+	// A cut in an earlier stream says nothing about this one.
+	t.Run("after a new start", func(t *testing.T) {
+		jb := NewCatchUpBuffer(1, MaxDepth)
+		pushRun(t, jb, 0, MaxDepth/2+1)
+		require.Equal(t, MaxDepth/2, jb.CatchUp())
+		jb.Flush()
+
+		pushRun(t, jb, 0, 1)
+		assert.Equal(t, 0, read(jb))
+		assert.Equal(t, -1, read(jb))
+	})
+}
+
+// Without CatchUp, a reader that was away for longer than the ring lasts never plays
+// again: the ring takes every packet in place of the oldest one, and the reader stays
+// behind by as much as it lost.
+func TestJitterBuffer_CatchUpAfterOverflow(t *testing.T) {
+	for _, catchUp := range []bool{false, true} {
+		jb := NewCatchUpBuffer(PrebufferPackets, MaxDepth)
+		pushRun(t, jb, 0, 2*MaxDepth)
+
+		voice := 0
+
+		for seq := uint16(2 * MaxDepth); seq < 1000; seq++ {
+			if catchUp {
+				jb.CatchUp()
+			}
+
+			if playRun(jb, 1)[0] >= 0 {
+				voice++
+			}
+
+			pushRun(t, jb, seq, 1)
+		}
+
+		if catchUp {
+			assert.Equal(t, 1000-2*MaxDepth, voice)
+		} else {
+			assert.Zero(t, voice)
+		}
 	}
 }

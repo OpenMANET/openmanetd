@@ -1,3 +1,5 @@
+# trace, debug, info (default), warn, error, fatal or panic. Read once at the
+# start, so a change needs a restart.
 logLevel: info
 alfred:
   # Peers gossip their mesh address and DHCP window over Alfred; the daemon
@@ -24,10 +26,23 @@ gnss:
   source: internal
 blos:
   enable: false
+# bluetooth:
+#   managed: true           # false, no, off or 0 leaves the Bluetooth adapters
+#                           # alone; default true, also for any other value
 comms:
   enable: false
   debug: false
   controlSource: openvlm
+  # ROAPI (Radio over API): an external radio device exchanges voice with the
+  # mesh over the API. Works with controlSource openvlm, nanoptt and none,
+  # and not with bluetoothPtt.
+  # roapi:
+  #   enable: false         # accept a ROAPI device; default false
+  #   requireToken: false   # ask the device for the token in roapi.token beside this
+  #                         # file; default false: any device that reaches the API
+  #                         # port may connect and talk
+  #   talkgroup: 1          # talk group [1-32] restored at start; saved by the daemon
+  #   maxTalkSeconds: 60    # longest single talk by the device [10-600]; default 60
   # DSCP marking for outgoing voice (RTP/RTCP). 46 = EF (default): voice
   # rides the elevated WMM video class end-to-end on the mesh. 48 = CS6:
   # full WMM voice class (validate the radio's EDCA behavior on-air

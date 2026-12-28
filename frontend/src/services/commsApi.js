@@ -84,7 +84,7 @@ function mapLinkStatus(status) {
 
 // Fetches the mesh link alert settings plus live link state. Returns
 //   { noPeersBlock, restoredTone, restoredAfterSec, alertsSuppressed,
-//     peerTimeoutSec (10 when absent),
+//     controlSource (ControlSource enum), peerTimeoutSec (10 when absent),
 //     link: { status: 'unknown'|'connected'|'isolated', reachableNodes,
 //             isolatedSinceMs: number|null, isolatedForSec: number|null,
 //             lastOutageSec: number|null } }
@@ -98,6 +98,7 @@ export async function fetchLinkAlerts() {
     return {
       ...mapLinkConfig(resp.config),
       alertsSuppressed: resp.alertsSuppressed === true,
+      controlSource: resp.controlSource,
       peerTimeoutSec: resp.peerTimeout ? Number(resp.peerTimeout.seconds) : DEFAULT_PEER_TIMEOUT_SEC,
       link: {
         status: mapLinkStatus(link?.status),

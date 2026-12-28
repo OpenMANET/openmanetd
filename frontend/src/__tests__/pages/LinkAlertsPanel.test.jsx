@@ -16,6 +16,7 @@ vi.mock('../../services/commsApi.js', () => ({
 
 import LinkAlertsPanel from '../../pages/LinkAlertsPanel.jsx';
 import { LINK_CUE } from '../../constants.js';
+import { ControlSource } from '../../gen/openmanet/comms/v1/config_pb.js';
 
 const NOW = 1700000000000;
 
@@ -141,11 +142,21 @@ describe('LinkAlertsPanel', () => {
   });
 
   it('shows the ROIP alert and disables toggles when suppressed', async () => {
-    fetchLinkAlerts.mockResolvedValue(state({ alertsSuppressed: true }));
+    fetchLinkAlerts.mockResolvedValue(state({ alertsSuppressed: true, controlSource: ControlSource.ROIP }));
     const { container } = renderPanel();
 
     await waitFor(() => expect(container.querySelector('.lat-alert.warn')).toBeTruthy());
     expect(screen.getByText('ROIP bridge: link alerts are off because the speaker output feeds the radio.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Block PTT when isolated' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Link restored tone' })).toBeDisabled();
+  });
+
+  it('says that a node without a headset has no link alerts', async () => {
+    fetchLinkAlerts.mockResolvedValue(state({ alertsSuppressed: true, controlSource: ControlSource.NONE }));
+    renderPanel();
+
+    await waitFor(() => expect(screen.getByText('Link alerts are off because this node has no headset.')).toBeTruthy());
+    expect(screen.queryByText(/ROIP bridge/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Block PTT when isolated' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Link restored tone' })).toBeDisabled();
   });

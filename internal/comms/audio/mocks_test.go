@@ -1,6 +1,7 @@
 package audio
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -116,3 +117,78 @@ func (s *recordingSink) count() int {
 
 	return len(s.payloads)
 }
+
+// fakeFrameLog records, in order, what happens to the frames that pass through an
+// encoder. It is the gate, the frame hook, the codec and the network of that
+// encoder, so the order between them can be checked.
+type fakeFrameLog struct {
+	encodeErr error
+	panicIn   string // the event that panics
+	events    []string
+	hooked    []int16 // a copy of the frame that the hook got last
+	encoded   []int16 // a copy of the frame that the codec got last
+	refuse    int     // how many frames Acquire turns away before it lets one in
+	mu        sync.Mutex
+}
+
+func (f *fakeFrameLog) note(event string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.events = append(f.events, event)
+
+	if f.panicIn == event {
+		panic(event)
+	}
+}
+
+func (f *fakeFrameLog) getEvents() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.events)
+}
+
+func (f *fakeFrameLog) Acquire() bool {
+	if f.refuse > 0 {
+		f.refuse--
+		f.note("refuse")
+
+		return false
+	}
+
+	f.note("acquire")
+
+	return true
+}
+
+func (f *fakeFrameLog) Release() { f.note("release") }
+
+func (f *fakeFrameLog) onFrame(pcm []int16) {
+	f.hooked = slices.Clone(pcm)
+	f.note("hook")
+}
+
+func (f *fakeFrameLog) EncodeS16(pcm []int16, _ []byte) (int, error) {
+	f.encoded = slices.Clone(pcm)
+	f.note("encode")
+
+	return 1, f.encodeErr
+}
+
+func (f *fakeFrameLog) Encode(pcm []int16, data []byte) (int, error) { return f.EncodeS16(pcm, data) }
+func (f *fakeFrameLog) SetPacketLossPerc(int) error                  { return nil }
+func (f *fakeFrameLog) Close() error                                 { return nil }
+
+func (f *fakeFrameLog) send([]byte) { f.note("send") }
+
+// fakeOpenGate lets every frame in and counts how often it was asked and released.
+type fakeOpenGate struct{ acquired, released int }
+
+func (g *fakeOpenGate) Acquire() bool {
+	g.acquired++
+
+	return true
+}
+
+func (g *fakeOpenGate) Release() { g.released++ }

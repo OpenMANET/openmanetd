@@ -103,3 +103,27 @@ VITE_API_TARGET=http://10.41.1.1:8081 pnpm run dev
 ```
 
 If `VITE_API_TARGET` is not set, the proxy defaults to `http://localhost:8080`.
+
+## Radio over API
+
+Radio over API (ROAPI) connects an external radio device to the mesh: a program
+that drives a radio exchanges voice with the node over one two-way RPC stream. To
+turn it on, set this in `config.yml`, or use the Settings page:
+
+```yaml
+comms:
+  enable: true
+  controlSource: none   # or openvlm / nanoptt to keep a headset at the node
+  roapi:
+    enable: true
+```
+
+Any device that can reach the node can then connect and talk. On a network that you
+share with others, also turn on "Require access token" on the Settings page
+(`requireToken: true` under `roapi`). The device then needs the token that the node
+writes to `roapi.token` next to its config file. The protocol, the rules that a
+device must follow, and the settings are in [roapi.md](roapi.md).
+
+A gateway whose device program uses the node's own Bluetooth adapter also needs
+`bluetooth.managed: false`, or openmanetd powers the adapter off. See
+[A device that uses the node's Bluetooth adapter](roapi.md#a-device-that-uses-the-nodes-bluetooth-adapter).

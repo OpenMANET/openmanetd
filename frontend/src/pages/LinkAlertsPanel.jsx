@@ -15,6 +15,7 @@ import React, { useState, useRef, useCallback } from 'react';
 import { fetchLinkAlerts, updateLinkAlerts } from '../services/commsApi.js';
 import { useVisibleInterval } from '../hooks/useVisibleInterval.js';
 import { LINK_CUE } from '../constants.js';
+import { ControlSource } from '../gen/openmanet/comms/v1/config_pb.js';
 
 const POLL_MS = 5000;
 const TICK_MS = 1000;
@@ -137,6 +138,9 @@ export default function LinkAlertsPanel({ onPreview }) {
   const loading = state === null && !error;
   const ready = state !== null;
   const suppressed = state?.alertsSuppressed === true;
+  const suppressedWhy = state?.controlSource === ControlSource.NONE
+    ? 'Link alerts are off because this node has no headset.'
+    : 'ROIP bridge: link alerts are off because the speaker output feeds the radio.';
   const blockOn = pending.noPeersBlock ?? state?.noPeersBlock === true;
   const toneOn = pending.restoredTone ?? state?.restoredTone === true;
   const afterSec = pending.restoredAfterSec ?? state?.restoredAfterSec ?? 0;
@@ -189,9 +193,7 @@ export default function LinkAlertsPanel({ onPreview }) {
       {ready && (
         <>
           {suppressed && (
-            <div className="lat-alert warn">
-              ROIP bridge: link alerts are off because the speaker output feeds the radio.
-            </div>
+            <div className="lat-alert warn">{suppressedWhy}</div>
           )}
 
           <div className="kv">

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"math"
 	"math/rand"
 	"net/http"
 	"time"
@@ -18,6 +19,7 @@ import (
 	meshjoinconnect "github.com/openmanet/openmanetd/internal/api/openmanet/mesh_join/v1/mesh_joinv1connect"
 	meshtopoconnect "github.com/openmanet/openmanetd/internal/api/openmanet/mesh_topology/v1/mesh_topologyv1connect"
 	niconnect "github.com/openmanet/openmanetd/internal/api/openmanet/network_interface/v1/network_interfacev1connect"
+	roapiconnect "github.com/openmanet/openmanetd/internal/api/openmanet/roapi/v1/roapiv1connect"
 	services "github.com/openmanet/openmanetd/internal/api/openmanet/service/v1/servicev1connect"
 	setupconnect "github.com/openmanet/openmanetd/internal/api/openmanet/setup/v1/setupv1connect"
 	supconnect "github.com/openmanet/openmanetd/internal/api/openmanet/sysupgrade/v1/sysupgradev1connect"
@@ -41,6 +43,10 @@ import (
 	"github.com/rs/cors"
 	"github.com/rs/zerolog"
 )
+
+// roapiMaxMessage is the largest message that a radio device may send. A frame of audio
+// takes about 2 kB.
+const roapiMaxMessage = 16 << 10
 
 type APIServer struct {
 	Cfg                   *config.Config
@@ -77,7 +83,11 @@ type APIServer struct {
 	SetupHostnameSetter handlers.HostnameSetter
 	SetupReloader       system.ServiceReloader
 	SetupRNG            *rand.Rand
-	AuthEnabled         bool
+	// RoapiToken returns the only credential that opens a ROAPI stream while
+	// comms.roapi.requireToken is on, or "" while there is none. Required when AuthEnabled
+	// is set.
+	RoapiToken  func() string
+	AuthEnabled bool
 }
 
 func NewAPIServer(cfg APIServer) *APIServer {
@@ -285,6 +295,24 @@ func NewAPIServer(cfg APIServer) *APIServer {
 		})
 	}
 
+	// Asked for each device, because the settings page changes it while the server runs.
+	roapiAllowed := auth.NewBearerCheck(cfg.RoapiToken, func() bool {
+		return cfg.AuthEnabled && cfg.Cfg.GetCommsRoapiRequireToken()
+	})
+	roapiPath, roapiHandler := roapiconnect.NewRoapiServiceHandler(&handlers.RoapiService{
+		Log:          cfg.Log,
+		Service:      comms.Default,
+		CommsManager: cfg.CommsManager,
+		Allowed:      roapiAllowed,
+	},
+		connect.WithInterceptors(validateInterceptor),
+		connect.WithReadMaxBytes(roapiMaxMessage),
+		// Never compress. Clients accept gzip by default, and to compress a frame of audio
+		// costs far more CPU than all else that is done with it.
+		connect.WithCompressMinBytes(math.MaxInt),
+	)
+	api.Handle(roapiPath, roapiHandler)
+
 	// Register auth endpoints. Login and logout are only available when
 	// authentication is enabled. The check endpoint is always registered so
 	// the frontend can determine whether auth is required.
@@ -306,6 +334,9 @@ func NewAPIServer(cfg APIServer) *APIServer {
 	}
 
 	authMW := auth.NewAPIAuthMiddleware(cfg.SessionStore, cfg.AuthEnabled)
+	bearerMW := auth.NewBearerMiddleware(roapiAllowed)
+	// The controller goes outside, because a device may not take even the refusal of its token.
+	root := withStreamRoute(handlers.WithResponseController(bearerMW(roapiHandler)), authMW(api))
 
 	p := new(http.Protocols)
 	p.SetHTTP1(true)
@@ -313,14 +344,15 @@ func NewAPIServer(cfg APIServer) *APIServer {
 	p.SetUnencryptedHTTP2(true)
 	server := http.Server{
 		Addr:           cfg.Cfg.GetOpenMANETAPIAddress(),
-		Handler:        withCORS(authMW(api)),
+		Handler:        withCORS(root),
 		Protocols:      p,
 		ReadTimeout:    30 * time.Second,
 		IdleTimeout:    120 * time.Second,
 		MaxHeaderBytes: 1 << 16, // 64 KB
 		// WriteTimeout is intentionally omitted to support long-lived
 		// streaming RPCs (e.g. CommsService audio streams).
-		ErrorLog: logger.StandardLogger(cfg.Log),
+		ConnContext: handlers.WithConn,
+		ErrorLog:    logger.StandardLogger(cfg.Log),
 	}
 
 	return &APIServer{
@@ -332,6 +364,23 @@ func NewAPIServer(cfg APIServer) *APIServer {
 
 func (s *APIServer) Stop(ctx context.Context) error {
 	return s.ApiServer.Shutdown(ctx)
+}
+
+// withStreamRoute sends calls of RoapiService.StreamAudio to stream and all others to rest.
+//
+// It compares the path the way the generated handler does. A path that this function does
+// not recognize is therefore not one that the handler in rest would take for the stream. A
+// ServeMux would also redirect a misspelled path of any other call before the login check.
+func withStreamRoute(stream, rest http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == roapiconnect.RoapiServiceStreamAudioProcedure {
+			stream.ServeHTTP(w, r)
+
+			return
+		}
+
+		rest.ServeHTTP(w, r)
+	})
 }
 
 func withCORS(handler http.Handler) http.Handler {

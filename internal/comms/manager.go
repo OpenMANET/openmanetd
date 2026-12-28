@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/rs/zerolog"
 
@@ -18,7 +19,21 @@ type CommsLifecycle interface {
 	Enable() error
 	Disable()
 	IsRunning() bool
+	State() State
 }
+
+// State is what somebody who finds no Service has to know.
+type State int32
+
+const (
+	// StateOff means that comms is turned off, or that nobody has started it.
+	StateOff State = iota
+	// StateOn means that comms runs or will in a moment. It may be stopping to start again.
+	StateOn
+	// StateFailed means that comms is turned on but does not run: it could not start, or it
+	// ended by itself. The log says why.
+	StateFailed
+)
 
 // startFunc is the signature matching CommsConfig.Start for testability.
 type startFunc func(ctx context.Context) error
@@ -32,10 +47,16 @@ type CommsManager struct { //nolint:govet // fieldalignment: mu must sit directl
 	buildFn func() *CommsConfig
 	startFn func(*CommsConfig) startFunc
 
+	// state is a State, apart from the setting, which State adds. Not under mu, which
+	// Disable holds while comms stops.
+	state atomic.Int32
+
 	// mu serializes Enable/Disable and protects the fields below.
-	// buildCommsConfig reads linkProbe and runs under mu (Enable holds it).
+	// buildCommsConfig reads linkProbe and roapiPrepare and runs under mu (Enable
+	// holds it).
 	mu               sync.Mutex
 	linkProbe        LinkProbe
+	roapiPrepare     func() error
 	cancel           context.CancelFunc
 	done             chan struct{}
 	running          bool
@@ -63,8 +84,8 @@ func NewCommsManager(cfg *config.Config, logger zerolog.Logger, mixer *alsa.Volu
 }
 
 // buildCommsConfig reads the current configuration and builds a CommsConfig.
-// Enable calls it with m.mu held, which is what makes the linkProbe read
-// safe; it must not take m.mu itself.
+// Enable calls it with m.mu held, which is what makes the reads of linkProbe
+// and roapiPrepare safe; it must not take m.mu itself.
 func (m *CommsManager) buildCommsConfig() *CommsConfig {
 	return NewComms(CommsConfig{
 		Log:                      m.logger,
@@ -95,6 +116,13 @@ func (m *CommsManager) buildCommsConfig() *CommsConfig {
 		AudioMixerStartup: m.mixerStartup(),
 		LinkProbe:         m.linkProbe,
 		LinkAlerts:        m.linkAlertsSettings(),
+		RoapiEnable:       m.cfg.GetCommsRoapiEnable(),
+		RoapiTalkgroup:    m.cfg.GetCommsRoapiTalkgroup(),
+		RoapiMaxTalk:      m.cfg.GetCommsRoapiMaxTalk(),
+		// Writes the config file. The daemon watches it, but that only reloads the
+		// values: nothing restarts comms, which has its own copy of them.
+		SaveRoapiTalkgroup: m.cfg.PersistCommsRoapiTalkgroup,
+		RoapiPrepare:       m.roapiPrepare,
 	})
 }
 
@@ -107,6 +135,16 @@ func (m *CommsManager) SetLinkProbe(p LinkProbe) {
 	defer m.mu.Unlock()
 
 	m.linkProbe = p
+}
+
+// SetRoapiPrepare installs what gets the access token for ROAPI ready, if devices
+// need one, each time comms starts with ROAPI. It applies from the next Enable; call it before the
+// first one.
+func (m *CommsManager) SetRoapiPrepare(fn func() error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.roapiPrepare = fn
 }
 
 // linkAlertsSettings returns the live comms.linkAlerts.* settings closure.
@@ -159,7 +197,7 @@ func mixerStartupUpdate(cfg *config.Config) alsa.Update {
 // (not captured here) so API-persisted values written after Enable() —
 // including values set after the daemon started with no comms.audio key
 // at all — are still picked up by later recoveries such as a USB replug.
-func (m *CommsManager) mixerStartup() func() {
+func (m *CommsManager) mixerStartup() func(log *zerolog.Logger) {
 	if m.mixer == nil {
 		return nil
 	}
@@ -167,8 +205,8 @@ func (m *CommsManager) mixerStartup() func() {
 	cfg := m.cfg
 	mixer := m.mixer
 
-	return func() {
-		mixer.ApplyStartup(context.Background(), mixerStartupUpdate(cfg))
+	return func(log *zerolog.Logger) {
+		mixer.ApplyStartup(context.Background(), log, mixerStartupUpdate(cfg))
 	}
 }
 
@@ -185,7 +223,13 @@ func (m *CommsManager) Enable() error {
 		return nil
 	}
 
-	return m.enableLocked(context.Background(), m.buildFn())
+	if err := m.enableLocked(context.Background(), m.buildFn()); err != nil {
+		m.settle(StateFailed) // the caller logs why
+
+		return err
+	}
+
+	return nil
 }
 
 // enableLocked is shared by ordinary comms and the Bluetooth lifecycle owner.
@@ -207,12 +251,27 @@ func (m *CommsManager) enableLocked(parent context.Context, cc *CommsConfig) err
 
 	start := m.startFn(cc)
 
+	m.state.Store(int32(StateOn))
+
 	go func() {
 		defer close(done)
 
-		if err := start(ctx); err != nil {
+		err := start(ctx)
+		if err != nil {
 			m.logger.Error().Err(err).Msg("comms: subsystem exited with error")
 		}
+
+		// It is no failure if somebody stops comms. Whoever does says what comes next, and
+		// that is StopBluetooth if the run has ended because Bluetooth may not go on.
+		if ctx.Err() != nil || !cc.bluetoothConnectionAllowed() {
+			return
+		}
+
+		if err == nil {
+			m.logger.Error().Msg("comms: subsystem ended by itself")
+		}
+
+		m.settle(StateFailed)
 	}()
 
 	m.cancel = cancel
@@ -224,7 +283,8 @@ func (m *CommsManager) enableLocked(parent context.Context, cc *CommsConfig) err
 }
 
 // Disable stops the comms subsystem and waits for cleanup to finish.
-// It is idempotent: no-op if not running.
+// It is idempotent: no-op if not running. If comms is still turned on in the config, it
+// expects that Enable follows.
 func (m *CommsManager) Disable() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -232,6 +292,7 @@ func (m *CommsManager) Disable() {
 	m.bluetoothRestore = nil
 	m.bluetoothRunning = false
 	m.disableLocked()
+	m.settle(StateOn)
 }
 
 func (m *CommsManager) disableLocked() {
@@ -254,4 +315,28 @@ func (m *CommsManager) IsRunning() bool {
 	defer m.mu.Unlock()
 
 	return m.running
+}
+
+// State tells what became of comms. It never waits for it.
+func (m *CommsManager) State() State {
+	if !m.turnedOn() {
+		return StateOff
+	}
+
+	return State(m.state.Load())
+}
+
+// settle notes the state of a comms that does not run. If it is turned off, that is all there
+// is to say, also when somebody turns it on later.
+func (m *CommsManager) settle(state State) {
+	if !m.turnedOn() {
+		state = StateOff
+	}
+
+	m.state.Store(int32(state))
+}
+
+// turnedOn reports whether the config says that comms is to run. The config may be nil in tests.
+func (m *CommsManager) turnedOn() bool {
+	return m.cfg != nil && m.cfg.GetCommsEnable()
 }

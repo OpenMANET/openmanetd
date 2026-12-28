@@ -21,6 +21,14 @@ type ControlDeps struct {
 // Factory constructs an EventSource from a ControlDeps bundle.
 type Factory func(ControlDeps) (EventSource, error)
 
+// OpenReporter is an EventSource that says when its device opened. A source without it is
+// open once it is constructed.
+type OpenReporter interface {
+	// Opened returns a channel that is closed when the device has opened. When the open
+	// fails it stays open, and the event channel closes.
+	Opened() <-chan struct{}
+}
+
 // registry holds the set of registered control-source factories.
 //
 // Concurrency: registry is written only from package init() functions, which

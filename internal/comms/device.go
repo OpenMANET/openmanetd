@@ -15,6 +15,7 @@ const (
 	controlSourceBlueALSAXEvent = "bluealsa_xevent"
 	controlSourceROIP           = "roip"
 	controlSourceWeb            = "web"
+	controlSourceNone           = "none"
 )
 
 // normalizeControlSource maps raw config strings to canonical control source names.
@@ -31,8 +32,26 @@ func normalizeControlSource(src string) string {
 		return controlSourceROIP
 	case controlSourceWeb:
 		return controlSourceWeb
+	case controlSourceNone:
+		return controlSourceNone
 	default:
 		return defaultControlSourceOpenVLM
+	}
+}
+
+// RoapiAvailable reports whether ROAPI (Radio over API) can run with the given
+// control source setting. A Bluetooth PTT source rules it out whatever the
+// control source says.
+func RoapiAvailable(controlSource string, bluetoothPTT bool) bool {
+	if bluetoothPTT {
+		return false
+	}
+
+	switch normalizeControlSource(controlSource) {
+	case defaultControlSourceOpenVLM, defaultControlSourceNanoPTT, controlSourceNone:
+		return true
+	default:
+		return false
 	}
 }
 

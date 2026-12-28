@@ -35,9 +35,10 @@ func (cfg *CommsConfig) transmissionAllowed() bool {
 }
 
 // stopTransmissionQuietly closes the capture gate without producing a tone on
-// removed/disabled hardware. Run owns this call, including its deferred exit.
+// removed/disabled hardware. Run owns this call, including its deferred exit. A
+// transmission of the radio device goes on.
 func (cfg *CommsConfig) stopTransmissionQuietly(rt *CommsRuntime) {
-	if !rt.Broadcasting.Swap(false) {
+	if !rt.releaseTx(talkerHeadset) {
 		return
 	}
 

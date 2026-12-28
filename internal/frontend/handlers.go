@@ -749,10 +749,8 @@ func parseBatctlOriginators(output string) []batmanOriginator {
 // Settings Handlers
 // ---------------------------------------------------------------------------
 
-const openmanetdConfigPath = "/etc/openmanetd/config.yml"
-
 func (s *Server) handleSettingsConfigGet(w http.ResponseWriter, _ *http.Request) {
-	data, err := os.ReadFile(openmanetdConfigPath)
+	data, err := os.ReadFile(s.cfg.GetConfigFilePath())
 	if err != nil {
 		s.writeErrorStatus(w, http.StatusInternalServerError, fmt.Sprintf("failed to read config: %v", err))
 
@@ -770,49 +768,21 @@ func (s *Server) handleSettingsConfigGet(w http.ResponseWriter, _ *http.Request)
 }
 
 func (s *Server) handleSettingsConfigPost(w http.ResponseWriter, r *http.Request) {
-	var incoming map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&incoming); err != nil {
+	var changes map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&changes); err != nil {
 		s.writeErrorStatus(w, http.StatusBadRequest, "invalid JSON body")
 
 		return
 	}
 
-	// Read the existing config so we merge changes into it
-	// instead of replacing the entire file.
-	existing := make(map[string]any)
-	if data, err := os.ReadFile(openmanetdConfigPath); err == nil {
-		_ = yaml.Unmarshal(data, &existing)
-	}
+	// Take the restart_service flag out before writing — it's a control field, not config.
+	shouldRestart, _ := changes["restart_service"].(bool)
+	delete(changes, "restart_service")
 
-	// Deep merge incoming changes into existing config.
-	deepMerge(existing, incoming)
-
-	// Remove the restart_service flag before writing — it's a control field, not config.
-	shouldRestart := false
-
-	if restart, ok := existing["restart_service"]; ok {
-		if b, ok2 := restart.(bool); ok2 {
-			shouldRestart = b
-		}
-
-		delete(existing, "restart_service")
-	}
-
-	yamlData, err := yaml.Marshal(existing)
-	if err != nil {
-		s.writeErrorStatus(w, http.StatusInternalServerError, fmt.Sprintf("failed to marshal config: %v", err))
-
-		return
-	}
-
-	if err := os.MkdirAll(filepath.Dir(openmanetdConfigPath), 0o755); err != nil {
-		s.writeErrorStatus(w, http.StatusInternalServerError, fmt.Sprintf("failed to create config directory: %v", err))
-
-		return
-	}
-
-	if err := os.WriteFile(openmanetdConfigPath, yamlData, 0o644); err != nil {
-		s.writeErrorStatus(w, http.StatusInternalServerError, fmt.Sprintf("failed to write config: %v", err))
+	// The daemon saves settings of its own at any time, so the file is changed
+	// only through the config, which makes one change after the other.
+	if err := s.cfg.PersistChanges(changes); err != nil {
+		s.writeErrorStatus(w, http.StatusInternalServerError, fmt.Sprintf("failed to save config: %v", err))
 
 		return
 	}
@@ -824,32 +794,6 @@ func (s *Server) handleSettingsConfigPost(w http.ResponseWriter, r *http.Request
 	}
 
 	s.writeJSON(w, map[string]string{statusKey: "saved"})
-}
-
-// deepMerge recursively merges src into dst. Values in src overwrite dst.
-// Nested maps are merged recursively rather than replaced.
-func deepMerge(dst, src map[string]any) {
-	for key, srcVal := range src {
-		dstVal, exists := dst[key]
-		if !exists {
-			dst[key] = srcVal
-
-			continue
-		}
-
-		// If both are maps, merge recursively.
-		srcMap, srcOk := srcVal.(map[string]any)
-
-		dstMap, dstOk := dstVal.(map[string]any)
-		if srcOk && dstOk {
-			deepMerge(dstMap, srcMap)
-
-			continue
-		}
-
-		// Otherwise overwrite.
-		dst[key] = srcVal
-	}
 }
 
 func (s *Server) handleSettingsConfig(w http.ResponseWriter, r *http.Request) {

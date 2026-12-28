@@ -35,25 +35,22 @@ func (m *CommsManager) StartBluetooth(ctx context.Context, accessory bluetooth.A
 		return fmt.Errorf("start Bluetooth: %w", err)
 	}
 
-	if !m.bluetoothRunning && m.running {
+	replaces := !m.bluetoothRunning && m.running
+
+	m.disableLocked()
+
+	if replaces {
+		// Only now, because comms may save its last talk group while it stops.
 		previous := m.buildFn()
 		if !previous.usesBluetooth() {
 			m.bluetoothRestore = previous
 		}
 	}
 
-	m.disableLocked()
-
 	if err := m.enableLocked(ctx, cc); err != nil {
 		m.bluetoothRunning = false
-		previous := m.bluetoothRestore
 
-		m.bluetoothRestore = nil
-		if previous != nil {
-			return errors.Join(err, m.enableLocked(context.Background(), previous))
-		}
-
-		return err
+		return errors.Join(err, m.restoreLocked())
 	}
 
 	m.bluetoothRunning = true
@@ -74,11 +71,28 @@ func (m *CommsManager) StopBluetooth() error {
 
 	m.disableLocked()
 	m.bluetoothRunning = false
-	previous := m.bluetoothRestore
 
+	return m.restoreLocked()
+}
+
+// restoreLocked starts what ran before Bluetooth, if anything did. It logs why nothing runs
+// now, because a radio device is told to look there.
+func (m *CommsManager) restoreLocked() error {
+	previous := m.bluetoothRestore
 	m.bluetoothRestore = nil
-	if previous != nil {
-		return m.enableLocked(context.Background(), previous)
+
+	if previous == nil {
+		m.logger.Info().Msg("comms: nothing to go back to after Bluetooth: it did not run before, or needs Bluetooth itself")
+		m.settle(StateFailed)
+
+		return nil
+	}
+
+	if err := m.enableLocked(context.Background(), previous); err != nil {
+		m.logger.Error().Err(err).Msg("comms: could not go back to what ran before Bluetooth")
+		m.settle(StateFailed)
+
+		return err
 	}
 
 	return nil

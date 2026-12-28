@@ -1,6 +1,7 @@
 package rtp
 
 import (
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -87,6 +88,9 @@ type JitterBuffer struct {
 	count         int
 	prebuffer     int
 	maxDepth      int
+	// skipFrom is how many packets must wait behind a missing one until the reader skips
+	// it for good and counts the gap. Set when the buffer is built.
+	skipFrom int
 	// depthMask is maxDepth-1, valid because maxDepth is a power of two.
 	// Slot indexing uses seq & depthMask so the mapping is continuous
 	// across the uint16 sequence wrap (and avoids a hardware divide on
@@ -102,6 +106,12 @@ type JitterBuffer struct {
 	// contiguous missing-sequence run. Cleared on every successful pop
 	// and on reset. Used to ensure each run is bucketed exactly once.
 	inGap bool
+	// cut is true once CatchUp has dropped packets of this stream.
+	cut bool
+	// replaced counts the packets of this stream that had to make room for newer ones and
+	// that the cursor has not passed yet. The reader never sees them, but the network did
+	// not lose them.
+	replaced int
 }
 
 // NewJitterBuffer constructs a jitter buffer. maxDepth must be a power of
@@ -116,14 +126,23 @@ func NewJitterBuffer(prebuffer, maxDepth int) *JitterBuffer {
 	jb := &JitterBuffer{
 		prebuffer: prebuffer,
 		maxDepth:  maxDepth,
+		skipFrom:  maxDepth / 2,
 		depthMask: maxDepth - 1,
 	}
 
 	jb.payloadPool.New = func() any {
-		s := make([]byte, MaxOpusPayloadSize)
-
-		return &s
+		return new([MaxOpusPayloadSize]byte)
 	}
+
+	return jb
+}
+
+// NewCatchUpBuffer is NewJitterBuffer for a reader that calls CatchUp. Its backlog stays
+// short, so half a ring hardly ever waits behind a gap. Here one packet is enough for the
+// reader to skip the gap and count it. With none, it may be the end of a talk.
+func NewCatchUpBuffer(prebuffer, maxDepth int) *JitterBuffer {
+	jb := NewJitterBuffer(prebuffer, maxDepth)
+	jb.skipFrom = 1
 
 	return jb
 }
@@ -279,10 +298,10 @@ func (jb *JitterBuffer) pushLocked(seq uint16, payload []byte) bool {
 	if slot.valid && slot.seq != seq {
 		jb.ReleasePayload(slot.payload)
 		jb.count--
+		jb.replaced++
 	}
 
-	bufPtr := jb.payloadPool.Get().(*[]byte) //nolint:forcetypeassert
-	buf := (*bufPtr)[:len(payload)]
+	buf := jb.payloadPool.Get().(*[MaxOpusPayloadSize]byte)[:len(payload)] //nolint:forcetypeassert
 	copy(buf, payload)
 
 	slot.seq = seq
@@ -334,12 +353,18 @@ func (jb *JitterBuffer) popReadyLocked() (payload []byte, ready bool, skippedMis
 		return p, true, false
 	}
 
-	// If we've buffered a lot and still don't have the expected packet, skip it.
-	if jb.count >= jb.maxDepth/2 {
+	// If we've buffered enough and still don't have the expected packet, skip it.
+	if jb.count >= jb.skipFrom {
 		// Bucket the run exactly once on the first skip into a new gap.
 		if !jb.inGap {
 			jb.bucketGapRunLocked(jb.measureGapRunLocked())
 			jb.inGap = true
+		}
+
+		// A newer packet in the slot may have replaced the missing one. A later gap must not
+		// be taken for it.
+		if slot.valid && jb.replaced > 0 {
+			jb.replaced--
 		}
 
 		jb.expected++
@@ -436,6 +461,95 @@ func (jb *JitterBuffer) Reset() {
 	jb.ssrc = 0
 }
 
+// Flush drops every queued packet and waits for a fresh stream, whatever its first
+// sequence number is. It returns false when nothing was queued. No counter moves: what the
+// reader throws away is not loss on the network.
+func (jb *JitterBuffer) Flush() bool {
+	jb.mu.Lock()
+	defer jb.mu.Unlock()
+
+	// Callers flush on every tick of a long silence.
+	if !jb.init {
+		return false
+	}
+
+	// Even with nothing queued, the cursor may be past the end of the last talk.
+	queued := jb.count > 0
+	jb.resetLocked()
+
+	return queued
+}
+
+// CatchUp is for a reader that can fall behind, and that calls it before every read. When
+// more than half the ring waits, it drops the oldest packets until as many are left as a
+// stream starts with, and returns how many it dropped. Without it, a reader that is a
+// whole ring behind never plays again: every new packet replaces the oldest one, so the
+// cursor points at packets that are gone.
+//
+// A reader that catches up takes several packets at once and can use up the ones that
+// were left. Then each packet that is a little late has missed its turn, and so has the
+// next. When the buffer runs empty after a cut, CatchUp therefore starts the stream over,
+// which costs the reader one prebuffer of silence.
+//
+// A gap that a cut passes over is counted as when it is read, because the network lost it.
+// What CatchUp drops is not. After a cut, the gap that empties the buffer is not counted
+// either, because the stream starts over there.
+func (jb *JitterBuffer) CatchUp() (dropped int) {
+	jb.mu.Lock()
+	defer jb.mu.Unlock()
+
+	if jb.cut && jb.count == 0 {
+		jb.resetLocked()
+	}
+
+	if jb.count <= jb.maxDepth/2 {
+		return 0
+	}
+
+	for ; jb.count > max(jb.prebuffer, 1); dropped++ {
+		jb.passGapLocked()
+		jb.advancePastLocked()
+	}
+
+	jb.passGapLocked()
+	jb.cut = true
+
+	return dropped
+}
+
+// passGapLocked moves the cursor to the oldest queued packet. The gap on the way counts as
+// it does for the reader. Packets that were replaced are taken off its start, because which
+// numbers they had is not known any more. Caller must hold jb.mu, and something must be
+// queued.
+func (jb *JitterBuffer) passGapLocked() {
+	oldest := jb.oldestLocked()
+
+	replaced := min(int(oldest-jb.expected), jb.replaced)
+	jb.replaced -= replaced
+	jb.expected += uint16(replaced)
+
+	if jb.expected != oldest {
+		jb.popReadyLocked() // finds the packet missing
+		jb.expected = oldest
+	}
+
+	jb.inGap = false
+}
+
+// oldestLocked returns the first queued sequence number at or after the cursor. Caller
+// must hold jb.mu, and something must be queued.
+func (jb *JitterBuffer) oldestLocked() uint16 {
+	ahead := uint16(math.MaxUint16)
+
+	for i := range jb.slots {
+		if jb.slots[i].valid {
+			ahead = min(ahead, jb.slots[i].seq-jb.expected)
+		}
+	}
+
+	return jb.expected + ahead
+}
+
 // resetLocked is the internal reset implementation; caller must hold jb.mu.
 // It does NOT clear the SSRC tracking fields — that is the caller's choice
 // (e.g. pushWithSSRC overwrites jb.ssrc with the new value after reset).
@@ -453,6 +567,8 @@ func (jb *JitterBuffer) resetLocked() {
 	jb.init = false
 	jb.started = false
 	jb.inGap = false
+	jb.cut = false
+	jb.replaced = 0
 	jb.lastPush = time.Time{}
 }
 
@@ -495,12 +611,12 @@ func (jb *JitterBuffer) bucketGapRunLocked(n int) {
 
 // releasePayload returns a jitter-buffer payload slice back to the pool.
 // Only pool-allocated slices (cap == MaxOpusPayloadSize) are accepted;
-// anything else (test slices, nil) is silently ignored.
+// anything else (test slices, nil) is silently ignored. The pool holds pointers
+// to arrays: a pointer to the slice would be a new allocation for every packet.
 func (jb *JitterBuffer) ReleasePayload(p []byte) {
 	if cap(p) != MaxOpusPayloadSize {
 		return
 	}
 
-	full := p[:cap(p)]
-	jb.payloadPool.Put(&full)
+	jb.payloadPool.Put((*[MaxOpusPayloadSize]byte)(p[:cap(p)]))
 }

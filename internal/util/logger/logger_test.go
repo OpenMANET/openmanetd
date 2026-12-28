@@ -263,3 +263,21 @@ func TestGetLoggerMultipleCalls(t *testing.T) {
 		t.Error("Second logger is disabled")
 	}
 }
+
+// The level is read once, at the start. A later logger must not read viper: by
+// then the configuration may be changing it.
+func TestGetLogger_KeepsTheLevelOfInitLogging(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	viper.Set("logLevel", "warn")
+
+	_ = InitLogging(context.Background())
+
+	viper.Set("logLevel", "debug")
+
+	_ = GetLogger("later")
+
+	if got := zerolog.GlobalLevel(); got != zerolog.WarnLevel {
+		t.Errorf("global level after GetLogger() = %v, want %v", got, zerolog.WarnLevel)
+	}
+}

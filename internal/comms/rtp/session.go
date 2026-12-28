@@ -57,14 +57,22 @@ type Sender interface {
 // remote SSRC in a multicast group would require a separate receiver).
 //
 // Concurrency: Send is the sole writer to sequencer, timestamp, hdr, and
-// rtpWriter. In production each *Session is owned by exactly one PortChannel,
-// and Send is only called from the per-encoder broadcastEncoder.encodeLoop
-// goroutine (one writer per encodeLoop, one encodeLoop per process). The pion
-// SenderInterceptor's RTCP timer runs on its own goroutine but only writes
-// to the RTCP transport (bound separately at NewSession), not the RTP
-// header state or rtpWriter — so there is no contention with Send. Adding a
-// second concurrent Send caller without external synchronization would be a
-// bug; the call invariant is enforced by code review, not a mutex.
+// rtpWriter, and takes no lock, so calls must not overlap. In production each
+// *Session is owned by exactly one PortChannel, and Send is called for:
+//
+//   - the microphone's frames, from the broadcastEncoder.encodeLoop goroutine
+//     (one encodeLoop per process);
+//   - a ROAPI device's frames, from sendDeviceFrame. With ROAPI the microphone's
+//     frames go through headsetGate, and the comms runtime's txMu keeps the two
+//     apart;
+//   - a browser's frames, from the RPC that streams them to the web bridge. Web
+//     mode has neither of the others, but nothing keeps two such streams apart.
+//
+// Session itself does not check this. A new caller has to be kept apart from the
+// others by its own means, and code review has to see to it. The pion
+// SenderInterceptor's RTCP timer runs on its own goroutine but only writes to
+// the RTCP transport (bound separately at NewSession), not the RTP header state
+// or rtpWriter — so there is no contention with Send.
 type Session struct {
 	log       zerolog.Logger
 	sequencer pionrtp.Sequencer

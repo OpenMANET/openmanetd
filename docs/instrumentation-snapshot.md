@@ -43,7 +43,7 @@ Every snapshot is a single JSON object with this shape:
 
 ```json
 {
-  "schema_version": "1.7.0",
+  "schema_version": "1.8.0",
   "captured_at_start": "2026-04-09T12:34:56.789012345Z",
   "captured_at_end":   "2026-04-09T12:34:56.789013101Z",
   "daemon": { ... },
@@ -60,7 +60,7 @@ Every snapshot is a single JSON object with this shape:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schema_version` | string | Semver of the envelope schema. Bump minor for additive fields, major for breaking changes. The current value is `1.7.0`. |
+| `schema_version` | string | Semver of the envelope schema. Bump minor for additive fields, major for breaking changes. The current value is `1.8.0`. |
 | `captured_at_start` | RFC3339 timestamp | Wall-clock time when the capture loop began reading counters. |
 | `captured_at_end` | RFC3339 timestamp | Wall-clock time when the capture loop finished. The difference `captured_at_end - captured_at_start` bounds the counter-read skew window; in practice this is microseconds, but it can stretch into milliseconds when the `wireless` section's cache is cold (the first `Refresh` after the 5 s TTL walks netlink under the registry mutex). |
 | `daemon.version` | string | openmanetd build version. Empty until the build system populates it. |
@@ -115,16 +115,17 @@ so reading them does not stall the TX or RX paths.
   "announcer": { ... },
   "gpio_selector": { ... },
   "link_watch": { ... },
+  "roapi": { ... },
   "ports": [ ... ]
 }
 ```
 
 | Field | Type | Meaning |
 |---|---|---|
-| `enabled` | bool | `true` when the comms runtime is published. When `false`, every other field in this section is zero by construction and should be read as "subsystem off", not "subsystem broken". |
-| `broadcasting` | bool | `true` when the TX gate is currently open (mid-PTT). |
-| `remote_rx_active` | bool | `true` when the half-duplex cache reports a remote packet was received recently; TX is blocked while this is set. |
-| `control_source` | string | Active PTT control source: `openvlm`, `nanoptt`, `web`, or `roip`. |
+| `enabled` | bool | `true` when the comms runtime is published. When `false`, the runtime counters in this section are zero and should be read as "subsystem off", not "subsystem broken". `control_source` can still name the configured source, and `link_watch.state` reads `unknown`. |
+| `broadcasting` | bool | `true` while this node holds the transmission: from the PTT press at the node (also while the start tone plays, before the TX gate opens) to its release or until the node ends it, or while a talk of the radio device (ROAPI) is granted. It does not say which; `broadcast_encoder.tx_enabled` is true only for the node's own microphone. |
+| `remote_rx_active` | bool | `true` when the half-duplex cache reports a remote packet was received recently on a send-enabled port; TX is blocked while this is set, and a new talk of the radio device is refused. |
+| `control_source` | string | Active PTT control source: `openvlm`, `nanoptt`, `bs22`, `bluealsa_xevent`, `roip`, `web`, or `none` (no headset: no PTT button and no sound card). |
 | `active_talkgroup` | int | 1-based talk group currently active; 0 = never selected or comms down. See **comms.talkgroup** below. |
 | `talkgroup_events_dropped` | uint64 | Talk group events shed by bounded-buffer stream subscribers. See **comms.talkgroup** below. |
 | `broadcast_encoder` | object | TX-side audio encoder counters. |
@@ -133,21 +134,33 @@ so reading them does not stall the TX or RX paths.
 | `announcer` | object | Voice-announcement player counters. See **comms.talkgroup** below. |
 | `gpio_selector` | object | Hardware talk group selector counters. See **comms.talkgroup** below. |
 | `link_watch` | object | Mesh link watcher behind the no-peers PTT block and restored cue. See **comms.link_watch** below. |
+| `roapi` | object | Radio over API: the bridge to an external radio device. See **comms.roapi** below. |
 | `ports` | array | Per-talk-group counters. |
 
 #### `comms.broadcast_encoder`
 
-**All counters are scoped to the current PTT cycle and reset on
-`SetTxEnabled(true)`.** A snapshot taken when `tx_enabled == false`
-reflects the most recent completed cycle, not a cumulative lifetime.
+This is the node's own microphone only. Voice from a radio device
+(ROAPI) does not pass through it.
+
+**The counters reset each time the TX gate opens (`SetTxEnabled(true)`),
+so they are not lifetime totals.** The encode counters and the peaks then
+describe the current or most recent PTT cycle. The capture counters
+(`frames_captured`, `capture_gap_max_ns`, `capture_late_count`,
+`last_capture_ns`) keep moving while the gate is closed, for as long as
+the sound card is open.
+
+The whole object is zero while no sound card is open: with the `web` and
+`none` sources, after audio failed to start, and, with ROAPI active,
+while the headset (its PTT button or its sound card) is missing. The
+daemon log says which part is missing.
 
 | Field | Unit | Meaning |
 |---|---|---|
-| `frames_captured` | count | Audio frames delivered by the capture callback. Expected rate: 50/sec at a 20 ms frame cadence. |
+| `frames_captured` | count | Audio frames delivered by the capture callback since the TX gate last opened (since the sound card opened, if it never has), including those after the gate closed. Expected rate: 50/sec at a 20 ms frame cadence. |
 | `frames_dropped` | count | Captured frames the audio callback could not hand off to the encode goroutine because the encode channel was full. **Any non-zero value during active TX means the encode loop is behind.** |
 | `capture_peak` | PCM magnitude (0–32768) | Maximum absolute sample before gain among queued TX frames in the current PTT cycle. |
 | `pre_encode_peak` | PCM magnitude (0–32768) | Maximum absolute sample after gain, immediately before Opus encoding, in the current PTT cycle. |
-| `frames_encoded` | count | Successfully Opus-encoded and forwarded frames. In a healthy cycle `frames_encoded ≈ frames_captured - frames_dropped`. |
+| `frames_encoded` | count | Successfully Opus-encoded and forwarded frames. While `tx_enabled` is true in a healthy cycle, `frames_encoded ≈ frames_captured - frames_dropped`. After the gate closes `frames_captured` goes on rising and the two part, also after a quick change from headset to radio device. |
 | `encode_errors` | count | Opus `EncodeS16` failures. Should stay at 0. |
 | `capture_gap_max_ns` | nanoseconds | Maximum observed inter-arrival gap between successive capture callbacks. Values substantially larger than 20,000,000 (20 ms) indicate audio-thread preemption. |
 | `capture_late_count` | count | Number of capture callbacks whose arrival was late relative to the previous callback. |
@@ -181,6 +194,14 @@ loss is a good proxy for its own TX loss (true on omnidirectional
 mesh links), so no inter-node feedback protocol is needed. See
 `internal/comms/fec_adapter.go` for the state machine.
 
+It reads the buffers that `ports[*].jitter` reports, except while ROAPI
+is active and no headset is there (`none` source, or a missing headset).
+Then it reads the radio device's jitter buffers, which are not in the
+snapshot, so `loss_ewma` and `current_level` can move while every
+`jitter.gap_runs_*` stands still. The two kinds of buffer count gaps
+differently, see `jitter.gap_runs_1`: where the speaker's buffers are
+read, `loss_ewma` can stay at 0 on a link that loses packets.
+
 | Field | Unit | Meaning |
 |---|---|---|
 | `current_level` | perc (0-100) | The `packetLossPerc` the Opus encoder is currently set to. Always one of { `floor`, 30, 40 }. |
@@ -196,7 +217,7 @@ Exclusive talk group selection (`SelectTalkGroup`, RPC- or hardware-driven),
 the voice-announcement player that reads selection changes back to the
 operator, and the Raven 5-position GPIO selector. `announcer` and
 `gpio_selector` read as all-zero when the corresponding subsystem isn't
-wired in (web mode for the announcer, a non-Raven board or
+wired in (the `web` and `none` sources for the announcer, a non-Raven board or
 `comms.gpioSelector.enable: false` for the selector) — zero here means
 "not present", not "broken".
 
@@ -205,7 +226,7 @@ wired in (web mode for the announcer, a non-Raven board or
 | `active_talkgroup` | channel number | 1-based talk group currently active; 0 = never selected or comms down. |
 | `talkgroup_events_dropped` | count | Talk group events shed by bounded-buffer stream subscribers. A rising value with an active `StreamTalkGroupEvents` client means that client reads too slowly. |
 | `announcer.plays` | count | Voice announcement playbacks started since comms start. |
-| `announcer.frame_drops` | count | Announcement and cue frames that were not queued: the playback buffer was full, no playback stream could take them, or the node was transmitting (nothing plays during TX). |
+| `announcer.frame_drops` | count | Announcement and cue frames that were not queued: the playback buffer was full, no playback stream could take them (for example with a missing headset under ROAPI), or the node was transmitting, for the headset or for a radio device (nothing is queued during TX). |
 | `announcer.cue_plays` | count | Link alert cues (no-peers / restored) started since comms start. |
 | `gpio_selector.transitions` | count | Accepted hardware selector position changes. **Includes the one boot-time selection** — the selector emits the initial switch position at start, which counts as a transition, so a fresh daemon shows `transitions >= 1` even before the operator has touched the switch. |
 | `gpio_selector.held_glitches` | count | Selector edge wakeups where zero or multiple pins were active and the previous selection was held. |
@@ -214,14 +235,16 @@ wired in (web mode for the announcer, a non-Raven board or
 
 The link watcher polls batman-adv neighbours every 2 s. It refuses PTT
 while the node has no live neighbour and plays a "restored" cue after a
-long outage. With comms down or no watcher wired it reads
+long outage. While a radio device is connected (ROAPI), PTT is not
+refused, because the device hears the node; the device's own talks are
+never refused for this. With comms down or no watcher wired it reads
 `state: "unknown"` and zeros. The watcher is rebuilt on every comms
 start, so every counter here and `last_outage_ns` restart from zero
 after any comms restart.
 
 | Field | Unit | Meaning |
 |---|---|---|
-| `state` | string | `unknown` (no successful probe yet, or comms is down or no watcher is wired), `connected` (at least one live neighbour), or `isolated` (no live neighbour; PTT is refused when the no-peers block is on). |
+| `state` | string | `unknown` (no successful probe yet, or comms is down or no watcher is wired), `connected` (at least one live neighbour), or `isolated` (no live neighbour; PTT is refused when the no-peers block is on and no radio device is connected). |
 | `live_neighbors` | count | Direct neighbours seen within the peer timeout at the last good probe. |
 | `reachable_nodes` | count | Mesh nodes reachable through those neighbours at the last good probe. |
 | `transitions` | count | State changes since the current comms start. Rapid growth means a flapping link. |
@@ -231,10 +254,58 @@ after any comms restart.
 | `restored_dropped` | count | Restored cues abandoned before they played: the channel stayed busy for more than 30 s after the link returned, the link dropped again while the cue waited, or the restored tone was turned off meanwhile. |
 | `last_outage_ns` | nanoseconds | Duration of the most recent completed outage; 0 if none yet. |
 
+#### `comms.roapi`
+
+Radio over API (ROAPI) lets one external radio device exchange voice with
+the mesh, and with the headset at the node, over one stream. A **talk** is
+one transmission. The **device's talk** goes from the radio device to the
+mesh and the headset. A **node talk** goes to the device: a talk group of
+the mesh, or the headset.
+
+The object is all zero, with `enabled: false`, when there is no ROAPI
+engine: comms is off, `comms.roapi.enable` is false, or the control source
+or `comms.bluetoothPtt.enable` rules ROAPI out (the log warns about that).
+The counters start at zero at every comms start, so a restart of comms
+resets them. A frame is 20 ms of audio, 50 a second.
+
+| Field | Unit | Meaning |
+|---|---|---|
+| `enabled` | bool | `true` while comms runs with ROAPI active. It says nothing about a device. |
+| `connected` | bool | `true` while a device holds the session: from just before the node sends it `Ready` until the session ends. One device at a time. |
+| `headset_on` | bool | `true` while the headset at the node takes part: its button and its sound card are open. `false` while it is missing or being opened, and always with control source `none`. |
+| `sessions` | count | Times a device took the session, also one then turned away (unknown talk group, or `Ready` not sent). Rising steadily: a device keeps reconnecting. For why, see `roapi: device left`, or at debug level `roapi: stream refused`. |
+| `sessions_refused` | count | Devices turned away because another device held the session (debug log: `roapi: device refused`). A refusal before that point is **not** counted: no token or a wrong one where the node requires it, no `Hello` or a bad one, comms off or ROAPI not available, or the engine stopping. |
+| `device_talks` | count | Talks that the device was granted. A second request during a granted talk is not a new talk. |
+| `mesh_talks` | count | Node talks of a talk group of the mesh that the node started to the device. |
+| `headset_talks` | count | Node talks of the headset that the node started to the device. |
+| `refused_busy` | count | The device's requests to talk refused because the mesh was talking (`remote_rx_active`), the node was still sending the device a talk, or the node held the transmission. |
+| `refused_time_limit` | count | Requests refused because an earlier talk ran into the time limit and the device has sent no `TalkEnd` since. Rising means the device's radio has not gone quiet, or its program does not report that it has. |
+| `refused_not_permitted` | count | Requests refused because no talk group on the node has sending turned on. |
+| `frames_from_device` | count | Audio frames received from the device, including those that were dropped afterwards. |
+| `frames_to_device` | count | Audio frames queued for the device, including those that `dropped_queue_full` removed again. |
+| `dropped_not_granted` | count | Frames from the device outside a granted talk, or with another talk's number. A few after a refused or stopped talk are frames that were already on the way. |
+| `dropped_rate` | count | Frames from the device that came faster than real time: more than 25 at once, or more than 50 a second for long enough to use up that allowance. |
+| `dropped_size` | count | Frames from the device that were not 1920 bytes (20 ms of 16-bit, 48 kHz, mono). Any value means the device's program is wrong. |
+| `dropped_queue_full` | count | Frames for the device thrown away, oldest first, because 10 (200 ms) were already waiting to be sent to it. |
+| `dropped_headset` | count | Times a frame of the device's talk cost the headset audio: no playback stream could play it (receive is off on every talk group, or no stream runs), or 10 were already waiting and the oldest went. Not counted without a headset (`none` source, or a missing headset). |
+| `encode_errors` | count | Frames from the device that Opus could not encode, so they did not reach the mesh. A failure to send the encoded packet is **not** counted anywhere; it is logged at debug level (`comms: RTP send failed`). |
+| `time_limits` | count | Talks that the engine stopped at the time limit (`comms.roapi.maxTalkSeconds`, default 60 s), the device's and node talks together. With a device connected the headset also has its own limit of the same length, which can end a headset talk first; that is not counted here (log: `comms: talk of the headset has reached its limit`). |
+
+A talk of the device that ends because no audio came for 500 ms has no
+counter.
+
 #### `comms.ports[*]`
 
 One entry per configured multicast talk group. The slice order mirrors
 `CommsRuntime.Ports`.
+
+With ROAPI active the radio device has a jitter buffer of its own per
+port, next to the speaker's. `jitter.*` and `playback_underruns` are
+always about the speaker's. `rx_pushed` and `rx_push_rejected` follow the
+speaker's buffer while the headset is there. Without a headset they follow
+the device's buffer while a device is connected, and with neither nothing
+is pushed: `rx_pkts` rises while `rx_pushed` does not. That is not loss;
+there is nobody to hear the packet.
 
 | Field | Unit | Meaning |
 |---|---|---|
@@ -244,17 +315,17 @@ One entry per configured multicast talk group. The slice order mirrors
 | `qos_so_priority` | int | Kernel `SO_PRIORITY` read-back for the same socket. `256 + qos_dscp>>3` (e.g. 261 for EF) when fully applied — the 802.1d passthrough range that pins the WMM access class on the first hop. A value of 0-6 with a nonzero `qos_dscp` means the `SO_PRIORITY` setsockopt failed (missing CAP_NET_ADMIN) and the socket runs TOS-only; batman-adv still derives the class from the IP header on every hop. |
 | `send_enabled` | bool | Runtime toggle — if `false`, the TX path skips this talk group. |
 | `receive_enabled` | bool | Runtime toggle — if `false`, incoming RTP is not pushed into the jitter buffer. |
-| `playback_underruns` | count | Number of playback-side decode failures that had to recover via PLC (packet loss concealment). |
+| `playback_underruns` | count | Packets for the speaker that could neither be decoded nor be covered by PLC (packet loss concealment), so silence was played. A packet that fails to decode but is covered is not counted. |
 | `rx_pkts` | count | Monotonic count of successful `ReadFromUDP` returns on this port's receive socket (packets the kernel handed userspace). |
 | `rx_loopback` | count | Packets dropped by the loopback filter (own-IP suppression) before reaching the RTP parser. |
 | `rx_parse_errs` | count | Packets that failed `rtp.ParseIncoming`. Sustained nonzero deltas indicate a non-RTP sender aliasing the port. Only counted while the port is receive-enabled — muted ports discard packets before parsing, so a muted port always shows a zero delta here regardless of traffic. |
-| `rx_pushed` | count | Packets that `PushWithSSRC` accepted into the jitter buffer. In a healthy stream, `rx_pushed ≈ rx_pkts - rx_loopback - rx_parse_errs`. |
+| `rx_pushed` | count | Packets that `PushWithSSRC` accepted into the jitter buffer. In a healthy stream on a receive-enabled port, `rx_pushed ≈ rx_pkts - rx_loopback - rx_parse_errs`, except with ROAPI while neither a headset nor a device is there (see above). Accepted does not mean played: while the node or the radio device transmits, what arrives may be thrown away unplayed. |
 | `rx_push_rejected` | count | Packets that `PushWithSSRC` rejected as stale-cursor, duplicate, overflow, or oversized (payload larger than the RFC 6716 1275-byte frame cap — a conforming Opus sender never produces these). A sustained nonzero delta with `jitter.ssrc_resets` flat indicates a consumer-side cursor-advance bug, sender reordering, or a non-Opus sender aliasing the port. |
 | `web_popped_skipped` | count | `webPlayoutLoop` observed the jitter buffer advancing past a missing sequence number (only happens when the buffer is half-full of out-of-order packets). Zero on the portaudio playout path. |
 | `jitter.overflows` | count | Incoming packets rejected because the jitter buffer was full. Sustained non-zero deltas across snapshots mean the receiver is behind the sender or the network is bursting. |
 | `jitter.ssrc_resets` | count | Mid-stream SSRC transitions the jitter buffer handled by resetting. High values (multiple per minute) suggest multiple talkers or sender restarts. |
 | `jitter.idle_resets` | count | Gap-driven buffer resets (same SSRC, silence longer than the idle threshold). |
-| `jitter.gap_runs_1` | count | Contiguous sequence-gap runs of length 1 frame (~20 ms) observed at the jitter buffer's skip-missing branch. Each run is counted exactly once at the skip point, not once per skipped frame. |
+| `jitter.gap_runs_1` | count | Gap runs of 1 frame (20 ms), counted once per run. The speaker's buffer counts a gap only when 16 or more packets wait behind it, so zero in all `gap_runs_*` does not show that nothing was lost. (The radio device's buffers count as soon as 1 packet waits.) |
 | `jitter.gap_runs_2_5` | count | Gap runs of 2–5 frames (40–100 ms). |
 | `jitter.gap_runs_6_10` | count | Gap runs of 6–10 frames (120–200 ms). |
 | `jitter.gap_runs_11_20` | count | Gap runs of 11–20 frames (220–400 ms). |
@@ -439,7 +510,10 @@ thumb in order and flag anything that fits.
    and `comms.ports[*].web_popped_skipped` (did `webPlayoutLoop` advance
    the cursor past a gap?).
 10. **RX loss topology.** The `jitter.gap_runs_*` buckets distinguish
-    isolated packet loss from contiguous burst loss. A distribution
+    isolated packet loss from contiguous burst loss. Read them with the
+    limits under `jitter.gap_runs_1`: on a node with a speaker they count
+    only gaps with 16 or more packets waiting behind, and without a
+    headset under ROAPI they stand still. A distribution
     weighted in `gap_runs_1` and `gap_runs_2_5` indicates short,
     recoverable losses — Opus in-band FEC (LBRR) and RFC 2198-style
     redundant payloads can mitigate these. A distribution weighted in
@@ -450,9 +524,10 @@ thumb in order and flag anything that fits.
     buffer, PLC) rather than recovery. Always read these buckets
     alongside `rx_pkts` so you know the absolute scale. **Note:** the
     FEC adapter (see `comms.fec_adapter`) already consumes these
-    buckets every 2 s and raises `packet_loss_perc` in response —
-    operator action is only needed when the adapter has hit its
-    ceiling (level 40) and loss still persists.
+    buckets every 2 s and raises `packet_loss_perc` in response to the
+    gaps that they count. On a node that plays through a sound card that
+    is less than what was lost, so a low level does not show a clean
+    link.
 11. **FEC adapter pegged at max.** `comms.fec_adapter.current_level
     == 40` sustained across multiple snapshots with a non-zero
     `transitions` count means the controller has raised the level
@@ -463,8 +538,8 @@ thumb in order and flag anything that fits.
     useful ceiling — consider widening the jitter buffer or
     diagnosing the RF environment. If only the short buckets (`1`,
     `2_5`) are contributing, the controller is behaving correctly
-    for a lossy-but-recoverable channel and the level will track the
-    real loss rate. A non-zero `comms.fec_adapter.write_errors`
+    for a lossy-but-recoverable channel, and the level follows the gaps
+    that are counted. A non-zero `comms.fec_adapter.write_errors`
     delta across snapshots means the encoder rejected a
     `SetPacketLossPerc` call — that should never happen in production
     and indicates the codec is in a bad state.
@@ -503,7 +578,14 @@ thumb in order and flag anything that fits.
    buffer or playback path, check `audio_mixer.speaker_volume_pct` — a
    value at or near 0 means the hardware mixer is turned down. -1 means
    the daemon has never touched the mixer (no `comms.audio` config and
-   no API call), so the hardware may be at any level.
+   no API call), so the hardware may be at any level. With ROAPI, check
+   for a missing headset (heuristic 23). While the radio device
+   transmits, and until its queued audio has played, the speaker plays
+   the device instead of the mesh on the active talk group (the first one
+   with receive on, if the active one has none), and during the
+   transmission it is silent on other talk groups that have sending on.
+   Talk groups with sending off go on playing the mesh, the one that plays
+   the device only in gaps of the device's audio.
 16. **"Mic too quiet / too hot" with `agc_enabled: true`.** The CM108B's
    AGC overrides manual capture gain; toggle AGC off via
    `UpdateAudioMixer` before tuning `mic_volume_pct`.
@@ -523,7 +605,8 @@ thumb in order and flag anything that fits.
    coincides with a transmission is expected (talk group changed during
    TX). Sustained `frame_drops` while idle means
    the playback buffer is contended — check whether the active port's
-   stream is running (`comms.ports[*].receive_enabled`).
+   stream is running (`comms.ports[*].receive_enabled`), and with ROAPI
+   whether the headset is missing (heuristic 23).
 19. **2.4 GHz link fell back to HT.** On a `mesh1` (batmesh1) station,
    `wireless.interfaces[*].stations[*].tx_phy` of `"ht"` or
    `tx_width_mhz` of 20 while `signal_dbm` is above −70 means the HE40
@@ -551,6 +634,22 @@ thumb in order and flag anything that fits.
    the restore, or the link dropped again (or the tone was turned off)
    before it could play. `transitions` climbing quickly with a small
    `last_outage_ns` is a flapping link.
+23. **Headset missing under ROAPI.** `comms.roapi.enabled` true and
+    `comms.roapi.headset_on` false across snapshots, with
+    `control_source` `openvlm` or `nanoptt`: the node runs without its
+    headset and tries again after a wait of 10 s. The bridge between
+    radio and mesh goes on. The log line
+    `comms: no headset; the node goes on without one` says why. With
+    `control_source` `none` there is no headset to miss.
+24. **Radio device audio faults.** Compare deltas of `comms.roapi.*`.
+    Rising `dropped_rate` means the device sends faster than real time.
+    Rising `dropped_queue_full` means its link or program is too slow to
+    take what the node sends. Rising `dropped_headset` means the headset
+    plays slower than the radio talks (or the frames arrive in bursts of
+    more than the 10 that can wait), or no talk group has receive on.
+    Rising `refused_busy` while nobody is heard on the mesh points at the
+    node's own PTT being held, or at a node talk that the device is still
+    receiving.
 
 ## Skew note
 
@@ -561,11 +660,13 @@ encode_dur_count`) may be off by one frame. The window is bounded
 exactly by `captured_at_end - captured_at_start`, typically a few
 microseconds — though it can reach milliseconds on a cold `wireless`
 cache, where the first `Refresh` after the 5 s TTL walks netlink under
-the registry mutex. When comparing deltas across two snapshots, treat values
-that moved by less than ~50 as within the skew noise floor.
+the registry mutex. The skew concerns counters that are compared with each
+other inside one snapshot. A monotonic counter that differs between two
+snapshots has really moved, also by 1.
 
-No producer-side locks are added for capture; this is an explicit
-design trade-off to keep the audio hot paths untouched.
+No lock is added for capture, to keep the audio hot paths untouched.
+Where a value already lives behind a mutex (`comms.roapi.connected`), the
+capture takes it for a few field reads.
 
 ## Reusability
 

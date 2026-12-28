@@ -20,8 +20,10 @@ func setupTestConfigFromYAML(t *testing.T, yamlContent string) *Config {
 	tmpDir := t.TempDir()
 	cfgPath := filepath.Join(tmpDir, "config.yml")
 
-	err := os.WriteFile(cfgPath, []byte(yamlContent), 0644)
+	root, err := os.OpenRoot(tmpDir)
 	require.NoError(t, err)
+	require.NoError(t, root.WriteFile("config.yml", []byte(yamlContent), 0o600))
+	require.NoError(t, root.Close())
 
 	v := viper.New()
 	v.SetConfigFile(cfgPath)
@@ -227,7 +229,7 @@ comms:
 	require.False(t, cfg.GetCommsEnable())
 	require.Equal(t, "openvlm", cfg.GetCommsControlSource())
 
-	err := cfg.PersistCommsConfig(true, "web")
+	err := cfg.PersistCommsConfig(true, "web", nil)
 	require.NoError(t, err)
 
 	assert.True(t, cfg.GetCommsEnable())
@@ -248,7 +250,7 @@ comms:
   controlSource: nanoptt
 `)
 
-	err := cfg.PersistCommsConfig(false, "openvlm")
+	err := cfg.PersistCommsConfig(false, "openvlm", nil)
 	require.NoError(t, err)
 
 	assert.False(t, cfg.GetCommsEnable())
@@ -264,7 +266,7 @@ comms:
   enable: false
   controlSource: openvlm
 `)
-			err := cfg.PersistCommsConfig(true, src)
+			err := cfg.PersistCommsConfig(true, src, nil)
 			require.NoError(t, err)
 			assert.Equal(t, src, cfg.GetCommsControlSource())
 		})
@@ -278,7 +280,7 @@ blos:
   enable: false
 `)
 
-	err := cfg.PersistCommsConfig(true, "web")
+	err := cfg.PersistCommsConfig(true, "web", nil)
 	require.NoError(t, err)
 
 	assert.True(t, cfg.GetCommsEnable())
@@ -304,7 +306,7 @@ comms:
   debug: true
 `)
 
-	err := cfg.PersistCommsConfig(true, "nanoptt")
+	err := cfg.PersistCommsConfig(true, "nanoptt", nil)
 	require.NoError(t, err)
 
 	data, err := os.ReadFile(cfg.GetConfigFilePath())
@@ -326,7 +328,7 @@ comms:
   controlSource: openvlm
 `)
 
-	err := cfg.PersistCommsConfig(true, "web")
+	err := cfg.PersistCommsConfig(true, "web", nil)
 	require.NoError(t, err)
 
 	data, err := os.ReadFile(cfg.GetConfigFilePath())
@@ -344,10 +346,10 @@ comms:
   controlSource: openvlm
 `)
 
-	err := cfg.PersistCommsConfig(true, "web")
+	err := cfg.PersistCommsConfig(true, "web", nil)
 	require.NoError(t, err)
 
-	err = cfg.PersistCommsConfig(true, "web")
+	err = cfg.PersistCommsConfig(true, "web", nil)
 	require.NoError(t, err)
 
 	assert.True(t, cfg.GetCommsEnable())
@@ -370,7 +372,7 @@ func TestPersistCommsConfig_NonExistentFile(t *testing.T) {
 		onChangeCallbacks: make([]func(*Config), 0),
 	}
 
-	err := cfg.PersistCommsConfig(true, "openvlm")
+	err := cfg.PersistCommsConfig(true, "openvlm", nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no config file path configured")
 }
@@ -407,7 +409,7 @@ gnss:
 		defer wg.Done()
 
 		for i := 0; i < 10; i++ {
-			_ = cfg.PersistCommsConfig(true, "web")
+			_ = cfg.PersistCommsConfig(true, "web", nil)
 		}
 	}()
 
@@ -761,7 +763,7 @@ auth:
 		defer wg.Done()
 
 		for i := 0; i < 10; i++ {
-			_ = cfg.PersistCommsConfig(true, "web")
+			_ = cfg.PersistCommsConfig(true, "web", nil)
 		}
 	}()
 

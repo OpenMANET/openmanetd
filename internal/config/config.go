@@ -1,13 +1,18 @@
 package config
 
 import (
+	"bytes"
+	"fmt"
 	"math"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/openmanet/openmanetd/internal/util/logger"
+	"github.com/rs/zerolog"
 	"github.com/spf13/cast"
 	"github.com/spf13/viper"
 )
@@ -69,6 +74,11 @@ const (
 	DefaultCommsLinkAlertsPeerTimeout   time.Duration = 10 * time.Second
 	CommsLinkAlertsPeerTimeoutMin       time.Duration = 8 * time.Second
 	CommsLinkAlertsPeerTimeoutMax       time.Duration = 60 * time.Second
+	// Longest single talk by a ROAPI device, default and clamp bounds. Key
+	// comms.roapi.maxTalkSeconds.
+	DefaultCommsRoapiMaxTalk time.Duration = 60 * time.Second
+	CommsRoapiMaxTalkMin     time.Duration = 10 * time.Second
+	CommsRoapiMaxTalkMax     time.Duration = 600 * time.Second
 	// DefaultCommsAudioSpeakerVolume is the hardware speaker (DAC) volume
 	// percent applied when comms.audio.speakerVolume is unset. 100% maps to
 	// the CM108B DAC maximum of 0 dB — the chip has no positive playback
@@ -89,6 +99,9 @@ const (
 	DefaultCommsNanoPTTDevicePath                    string = "/dev/hidraw0/*"
 	DefaultCommsNanoPTTDeviceName                    string = ""
 	DefaultCommsBluetoothPttEnable                   bool   = false
+	DefaultCommsRoapiEnable                          bool   = false
+	DefaultCommsRoapiRequireToken                    bool   = false
+	DefaultBluetoothManaged                          bool   = true
 	DefaultCommsBluetoothPttBluetoothAudioDeviceHint string = ""
 	DefaultCommsBluetoothPttBluetoothInputDevice     string = ""
 	DefaultCommsBluetoothPttBluetoothOutputDevice    string = ""
@@ -224,139 +237,223 @@ const (
 
 // Config holds the application configuration values with automatic reloading support.
 type Config struct {
-	v                                         *viper.Viper
-	OpenMANETFrontendTLSHostPort              string
-	CommsNanoPTTDeviceName                    string
-	AlfredMode                                string
-	AlfredBatInterface                        string
-	OpenMANETFrontendTLSCertFile              string
-	MeshNetInterface                          string
-	CommsNanoPTTDevicePath                    string
-	CommsBluetoothPttBluetoothOutputDevice    string
-	DBFile                                    string
-	CommsControlSource                        string
+	v      *viper.Viper
+	rename func(from, to string) error // os.Rename except in tests
+	log    zerolog.Logger
+
+	// The unreadable values that were warned about last, see yesNo.
+	bluetoothManagedWarned  string
+	roapiRequireTokenWarned string
+
+	// Network, API and frontend.
+	MeshNetInterface             string
+	OpenMANETAPIAddress          string
+	OpenMANETCommsAPIAddress     string
+	OpenMANETFrontendHostPort    string
+	OpenMANETFrontendTLSHostPort string
+	OpenMANETFrontendTLSCertFile string
+	OpenMANETFrontendTLSKeyFile  string
+
+	// Storage, runtime and debugging.
+	DBFile                     string
+	RuntimeMemLimit            string
+	DebugPprofAddress          string
+	InstrumentationSnapshotDir string
+
+	// Alfred, BLOS, GNSS, sign-in and the terminal.
+	AlfredMode               string
+	AlfredBatInterface       string
+	AlfredSocketPath         string
+	BLOSAdvertisedMeshSubnet string
+	GNSSSource               string
+	GNSSCoTUID               string
+	AuthPAMService           string
+	TerminalShell            string
+
+	// Comms.
 	CommsProtocol                             string
+	CommsControlSource                        string
+	CommsNanoPTTDeviceName                    string
+	CommsNanoPTTDevicePath                    string
 	CommsBluetoothPttBluetoothInputDevice     string
+	CommsBluetoothPttBluetoothOutputDevice    string
 	CommsBluetoothPttBluetoothAudioDeviceHint string
-	OpenMANETFrontendHostPort                 string
-	AlfredSocketPath                          string
-	OpenMANETFrontendTLSKeyFile               string
-	OpenMANETAPIAddress                       string
-	OpenMANETCommsAPIAddress                  string
-	RuntimeMemLimit                           string
-	DebugPprofAddress                         string
-	AuthPAMService                            string
-	GNSSCoTUID                                string
-	GNSSSource                                string
-	InstrumentationSnapshotDir                string
-	BLOSAdvertisedMeshSubnet                  string
-	TerminalShell                             string
 	CommsAudioSpeakerControl                  string
 	CommsAudioMicControl                      string
 	CommsAudioAGCControl                      string
-	onChangeCallbacks                         []func(*Config)
-	AlfredNodeExpiry                          time.Duration
-	BLOSStatusWorkerInterval                  int
-	MeshTopologyDeltaSampleInterval           int
-	MeshTopologyMaxDeltaSamples               int
-	InstrumentationIntervalSecs               int
-	OpenMANETWebsocketPort                    int
-	CommsEncoderComplexity                    int
-	CommsPacketLossPerc                       int
-	CommsDSCP                                 int
-	CommsPlaybackLatencyMs                    int
-	CommsCaptureLatencyMs                     int
-	CommsCaptureFramesPerBuffer               int
-	CommsAudioSpeakerVolume                   int
-	CommsAudioMicVolume                       int
-	RuntimeGoGC                               int
-	RuntimeGOMAXPROCS                         int
-	AuthSessionMaxAgeSecs                     int
-	AuthSessionMaxSize                        int
-	mu                                        sync.RWMutex
-	persistMu                                 sync.Mutex // serializes Persist*Config file I/O
-	CommsMicGain                              float32
-	AlfredDataTypeAddressReserv               bool
-	AlfredDataTypeNode                        bool
-	BatmanMulticastForceflood                 bool
-	CommsDebug                                bool
-	CommsGPIOSelectorEnable                   bool
-	CommsEnable                               bool
-	CommsTrace                                bool
-	CommsNanoPTTEnable                        bool
-	CommsBluetoothPttEnable                   bool
-	CommsAudioAGC                             bool
-	CommsAudioAGCSet                          bool
-	CommsLinkAlertsNoPeersBlock               bool
-	CommsLinkAlertsRestoredTone               bool
-	CommsLinkAlertsRestoredAfter              time.Duration
-	CommsLinkAlertsPeerTimeout                time.Duration
-	ResetDBOnStart                            bool
-	EnableGNSS                                bool
-	GNSSSendAsNMEA                            bool
-	GNSSSendAsCoT                             bool
-	DebugPprof                                bool
-	AlfredDataTypePosition                    bool
-	AlfredEnable                              bool
-	AlfredDataTypeGateway                     bool
-	AlfredDataTypeMeshNeighbors               bool
-	CommsLoopback                             bool
-	BLOSEnable                                bool
-	AuthEnable                                bool
-	SetupEnabled                              bool
-	SetupComplete                             bool
-	InstrumentationEnable                     bool
-	TerminalEnable                            bool
+
+	onChangeCallbacks []func(*Config)
+
+	// Times.
+	AlfredNodeExpiry             time.Duration
+	CommsLinkAlertsRestoredAfter time.Duration
+	CommsLinkAlertsPeerTimeout   time.Duration
+	CommsRoapiMaxTalk            time.Duration
+
+	// Numbers.
+	OpenMANETWebsocketPort          int
+	BLOSStatusWorkerInterval        int
+	MeshTopologyDeltaSampleInterval int
+	MeshTopologyMaxDeltaSamples     int
+	InstrumentationIntervalSecs     int
+	RuntimeGoGC                     int
+	RuntimeGOMAXPROCS               int
+	AuthSessionMaxAgeSecs           int
+	AuthSessionMaxSize              int
+
+	// Comms numbers. A CommsRoapiTalkgroup of 0 means unset.
+	CommsEncoderComplexity      int
+	CommsPacketLossPerc         int
+	CommsDSCP                   int
+	CommsPlaybackLatencyMs      int
+	CommsCaptureLatencyMs       int
+	CommsCaptureFramesPerBuffer int
+	CommsAudioSpeakerVolume     int
+	CommsAudioMicVolume         int
+	CommsRoapiTalkgroup         int
+
+	// mu protects the settings and v. persistMu serializes reads and writes of the
+	// config file and is taken before mu.
+	mu        sync.RWMutex
+	persistMu sync.Mutex
+
+	CommsMicGain float32
+
+	// Switches.
+	ResetDBOnStart            bool
+	DebugPprof                bool
+	InstrumentationEnable     bool
+	TerminalEnable            bool
+	AuthEnable                bool
+	SetupEnabled              bool
+	SetupComplete             bool
+	BLOSEnable                bool
+	BluetoothManaged          bool
+	BatmanMulticastForceflood bool
+
+	// Alfred switches.
+	AlfredEnable                bool
+	AlfredDataTypeGateway       bool
+	AlfredDataTypeNode          bool
+	AlfredDataTypePosition      bool
+	AlfredDataTypeAddressReserv bool
+	AlfredDataTypeMeshNeighbors bool
+
+	// GNSS switches.
+	EnableGNSS     bool
+	GNSSSendAsNMEA bool
+	GNSSSendAsCoT  bool
+
+	// Comms switches.
+	CommsEnable                 bool
+	CommsDebug                  bool
+	CommsTrace                  bool
+	CommsLoopback               bool
+	CommsGPIOSelectorEnable     bool
+	CommsNanoPTTEnable          bool
+	CommsBluetoothPttEnable     bool
+	CommsAudioAGC               bool
+	CommsAudioAGCSet            bool
+	CommsLinkAlertsNoPeersBlock bool
+	CommsLinkAlertsRestoredTone bool
+	CommsRoapiEnable            bool
+	CommsRoapiRequireToken      bool
 }
 
 // New creates a new Config instance with the given viper instance.
 // If v is nil, uses the global viper instance.
-// It loads the initial configuration and sets up automatic reloading.
+// It loads the initial configuration and reloads it whenever the file that v
+// has read changes. From then on only the Config may use v. It also removes what
+// earlier saves of that file left behind.
 func New(v *viper.Viper) *Config {
-	if v == nil {
-		v = viper.GetViper()
-	}
+	c := NewWithoutWatch(v)
+	log := logger.GetLogger("config")
 
-	c := &Config{
-		v:                 v,
-		onChangeCallbacks: make([]func(*Config), 0),
-	}
-
-	// Load initial configuration
-	c.reload()
-
-	// Set up automatic config reloading
-	v.WatchConfig()
-	v.OnConfigChange(func(e fsnotify.Event) {
-		c.reload()
-		c.notifyCallbacks()
-	})
+	removeLeftovers(c.GetConfigFilePath(), os.Remove, log)
+	c.watch(log)
 
 	return c
+}
+
+// watch reloads the settings whenever the config file changes, then calls the
+// registered callbacks. Without a config file there is nothing to watch.
+//
+// The watcher has a viper of its own, because it reads the file into that viper
+// before it calls back, and no lock of ours can cover this. What it reads is not
+// used: reloadFile reads the file into c.v.
+func (c *Config) watch(log zerolog.Logger) {
+	path := c.GetConfigFilePath()
+	if path == "" {
+		return
+	}
+
+	watcher := viper.New()
+	watcher.SetConfigFile(path)
+	watcher.OnConfigChange(func(fsnotify.Event) {
+		if err := c.reloadFile(path); err != nil {
+			log.Error().Err(err).Msg("config file not loaded, the settings stay as they are")
+
+			return
+		}
+
+		c.notifyCallbacks()
+	})
+	watcher.WatchConfig()
+}
+
+// reloadFile loads the settings from the config file. A file that cannot be
+// read or parsed changes nothing.
+func (c *Config) reloadFile(path string) error {
+	// A save may have to write the file in place, so wait until it is done.
+	c.persistMu.Lock()
+	defer c.persistMu.Unlock()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("reading config file: %w", err)
+	}
+
+	warn := func() {}
+	defer func() { warn() }() // runs once mu is released
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if err = c.v.ReadConfig(bytes.NewReader(data)); err != nil {
+		return fmt.Errorf("parsing config file: %w", err)
+	}
+
+	warn = c.reload()
+
+	return nil
 }
 
 // NewWithoutWatch creates a new Config instance without starting the file
 // watcher. This is useful for tests where fsnotify would cause race conditions.
 func NewWithoutWatch(v *viper.Viper) *Config {
+	return newWithoutWatch(v, logger.GetLogger("config"))
+}
+
+func newWithoutWatch(v *viper.Viper, log zerolog.Logger) *Config {
 	if v == nil {
 		v = viper.GetViper()
 	}
 
 	c := &Config{
 		v:                 v,
+		rename:            os.Rename,
+		log:               log,
 		onChangeCallbacks: make([]func(*Config), 0),
 	}
 
-	c.reload()
+	c.reload()()
 
 	return c
 }
 
-// reload reads all configuration values from viper and updates the Config fields.
-func (c *Config) reload() { //nolint:gocognit,gocyclo
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
+// reload reads all configuration values from viper and updates the Config
+// fields. The caller holds c.mu, and calls warn once it has released it.
+func (c *Config) reload() (warn func()) { //nolint:gocognit,gocyclo
 	// Load mesh network configuration
 	if val := c.v.GetString("meshNetInterface"); val != "" {
 		c.MeshNetInterface = val
@@ -789,7 +886,7 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 
 	// Load comms link alert settings. Booleans default to true when unset;
 	// durations are whole seconds, silently clamped to their bounds, and a
-	// non-numeric value falls back to the default (see linkAlertSeconds).
+	// non-numeric value falls back to the default (see clampedSeconds).
 	c.CommsLinkAlertsNoPeersBlock = true
 	if c.v.IsSet("comms.linkAlerts.noPeersBlock") {
 		c.CommsLinkAlertsNoPeersBlock = c.v.GetBool("comms.linkAlerts.noPeersBlock")
@@ -800,10 +897,32 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 		c.CommsLinkAlertsRestoredTone = c.v.GetBool("comms.linkAlerts.restoredTone")
 	}
 
-	c.CommsLinkAlertsRestoredAfter = c.linkAlertSeconds("comms.linkAlerts.restoredAfterSeconds",
+	c.CommsLinkAlertsRestoredAfter = c.clampedSeconds("comms.linkAlerts.restoredAfterSeconds",
 		DefaultCommsLinkAlertsRestoredAfter, CommsLinkAlertsRestoredAfterMin, CommsLinkAlertsRestoredAfterMax)
-	c.CommsLinkAlertsPeerTimeout = c.linkAlertSeconds("comms.linkAlerts.peerTimeoutSeconds",
+	c.CommsLinkAlertsPeerTimeout = c.clampedSeconds("comms.linkAlerts.peerTimeoutSeconds",
 		DefaultCommsLinkAlertsPeerTimeout, CommsLinkAlertsPeerTimeoutMin, CommsLinkAlertsPeerTimeoutMax)
+
+	// Load ROAPI configuration. A talk group that is out of range or not a
+	// number reads as unset.
+	c.CommsRoapiEnable = DefaultCommsRoapiEnable
+	if c.v.IsSet("comms.roapi.enable") {
+		c.CommsRoapiEnable = c.v.GetBool("comms.roapi.enable")
+	}
+
+	c.CommsRoapiTalkgroup = 0
+	if val := c.v.GetInt("comms.roapi.talkgroup"); val >= 1 && val <= talkGroupMaxChannel {
+		c.CommsRoapiTalkgroup = val
+	}
+
+	c.CommsRoapiMaxTalk = c.clampedSeconds("comms.roapi.maxTalkSeconds",
+		DefaultCommsRoapiMaxTalk, CommsRoapiMaxTalkMin, CommsRoapiMaxTalkMax)
+
+	var warnToken, warnManaged func()
+
+	c.CommsRoapiRequireToken, warnToken = c.yesNo("comms.roapi.requireToken",
+		DefaultCommsRoapiRequireToken, &c.roapiRequireTokenWarned)
+	c.BluetoothManaged, warnManaged = c.yesNo("bluetooth.managed",
+		DefaultBluetoothManaged, &c.bluetoothManagedWarned)
 
 	// Load auth configuration
 	if c.v.IsSet("auth.enable") {
@@ -876,6 +995,51 @@ func (c *Config) reload() { //nolint:gocognit,gocyclo
 	} else {
 		c.TerminalEnable = DefaultTerminalEnable
 	}
+
+	return func() {
+		warnToken()
+		warnManaged()
+	}
+}
+
+// yesNo reads a setting that is yes or no. unset is what it says without a value.
+// A value that is neither says yes: bluetooth.managed and comms.roapi.requireToken
+// must not change to no because of a typing mistake. It returns what logs a warning
+// about such a value, once for each new one. warned remembers the last, after "=".
+// The caller holds c.mu.
+func (c *Config) yesNo(key string, unset bool, warned *string) (value bool, warn func()) {
+	warn = func() {}
+
+	raw := c.v.Get(key)
+	if raw == nil {
+		*warned = ""
+
+		return unset, warn
+	}
+
+	text := fmt.Sprint(raw)
+
+	switch strings.ToLower(text) {
+	case "true", "yes", "on", "1":
+		*warned = ""
+
+		return true, warn
+	case "false", "no", "off", "0":
+		*warned = ""
+
+		return false, warn
+	}
+
+	if last := *warned; last != "="+text {
+		*warned = "=" + text
+		log := c.log
+		warn = func() {
+			log.Warn().Str("key", key).Str("value", text).
+				Msg("value is not true, false, yes, no, on, off, 1 or 0, true is used")
+		}
+	}
+
+	return true, warn
 }
 
 // clampPct clamps v into the [0, 100] percent range.
@@ -1517,6 +1681,52 @@ func (c *Config) GetCommsLinkAlertsPeerTimeout() time.Duration {
 	return c.CommsLinkAlertsPeerTimeout
 }
 
+// GetCommsRoapiEnable reports whether ROAPI (Radio over API) is switched on.
+// Defaults to false.
+func (c *Config) GetCommsRoapiEnable() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.CommsRoapiEnable
+}
+
+// GetCommsRoapiRequireToken reports whether a ROAPI device has to send the
+// node's access token. Defaults to false. It has no effect while the login is
+// off, see GetAuthEnable.
+func (c *Config) GetCommsRoapiRequireToken() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.CommsRoapiRequireToken
+}
+
+// GetCommsRoapiTalkgroup returns the talk group saved for ROAPI, 1 to 32, or
+// 0 when none is saved.
+func (c *Config) GetCommsRoapiTalkgroup() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.CommsRoapiTalkgroup
+}
+
+// GetCommsRoapiMaxTalk returns the longest single talk by a ROAPI device,
+// clamped to [10s, 600s].
+func (c *Config) GetCommsRoapiMaxTalk() time.Duration {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.CommsRoapiMaxTalk
+}
+
+// GetBluetoothManaged reports whether the daemon manages the node's Bluetooth
+// adapters. Defaults to true.
+func (c *Config) GetBluetoothManaged() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.BluetoothManaged
+}
+
 // GetCommsAudioSpeakerControl returns the raw ALSA element-name override
 // for the playback volume control, or "" to use the built-in candidates.
 func (c *Config) GetCommsAudioSpeakerControl() string {
@@ -1662,14 +1872,14 @@ func clampDuration(d, lo, hi time.Duration) time.Duration {
 	return min(max(d, lo), hi)
 }
 
-// linkAlertSeconds reads a whole-seconds comms.linkAlerts key and clamps it
-// to [lo, hi]. An unset or non-numeric value (such as "10s" or abc) returns
-// def, not lo. The config package has no logger, so that fallback is silent.
+// clampedSeconds reads a whole-seconds key and clamps it to [lo, hi]. An
+// unset or non-numeric value (such as "10s" or abc) returns def, not lo. That
+// fallback is silent.
 //
 // The clamp runs on the bare number, before any conversion to an integer or a
 // time.Duration, so an absurd value cannot wrap on the way (int is 32 bits on
 // mipsle, and Duration overflows above about 9.2e9 seconds).
-func (c *Config) linkAlertSeconds(key string, def, lo, hi time.Duration) time.Duration {
+func (c *Config) clampedSeconds(key string, def, lo, hi time.Duration) time.Duration {
 	if !c.v.IsSet(key) {
 		return def
 	}

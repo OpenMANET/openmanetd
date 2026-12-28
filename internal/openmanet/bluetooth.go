@@ -8,11 +8,26 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/openmanet/openmanetd/internal/bluetooth"
 	"github.com/openmanet/openmanetd/internal/comms"
+	"github.com/openmanet/openmanetd/internal/config"
 	"github.com/openmanet/openmanetd/internal/openmanet/server/handlers"
 	"github.com/rs/zerolog"
 )
 
-func startBluetooth(ctx context.Context, runtime *comms.CommsManager, configPath string, log zerolog.Logger) (handlers.BluetoothManager, func()) {
+// startConfiguredBluetooth is startBluetooth with what the config says.
+func startConfiguredBluetooth(ctx context.Context, runtime *comms.CommsManager, cfg *config.Config, log zerolog.Logger) (handlers.BluetoothManager, func()) {
+	return startBluetooth(ctx, runtime, cfg.GetConfigFilePath(), cfg.GetBluetoothManaged(), log)
+}
+
+// startBluetooth takes over the node's Bluetooth controllers and returns their manager and
+// what stops it. When managed is false it leaves them alone, because another program may
+// use them, and there is no manager.
+func startBluetooth(ctx context.Context, runtime *comms.CommsManager, configPath string, managed bool, log zerolog.Logger) (handlers.BluetoothManager, func()) {
+	if !managed {
+		log.Info().Msg("Bluetooth is left alone because bluetooth.managed is false")
+
+		return nil, func() {}
+	}
+
 	conn, err := dbus.ConnectSystemBus()
 	if err != nil {
 		log.Warn().Err(err).Msg("Bluetooth system bus unavailable")

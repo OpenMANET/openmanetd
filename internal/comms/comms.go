@@ -73,15 +73,25 @@ func buildPortDecoders(ports []*PortChannel) error {
 			continue
 		}
 
-		dec, err := codec.NewOpusDecoder(audiopool.SampleRate, audiopool.Channels)
+		dec, err := newPortDecoder()
 		if err != nil {
-			return fmt.Errorf("port decoder: %w", err)
+			return err
 		}
 
 		pc.Decoder = dec
 	}
 
 	return nil
+}
+
+// newPortDecoder returns a decoder for one stream of one port.
+func newPortDecoder() (codec.AudioDecoder, error) {
+	dec, err := codec.NewOpusDecoder(audiopool.SampleRate, audiopool.Channels)
+	if err != nil {
+		return nil, fmt.Errorf("port decoder: %w", err)
+	}
+
+	return dec, nil
 }
 
 // sendToAllPorts sends an encoded RTP payload to every port where sendEnabled
@@ -109,12 +119,15 @@ func (cfg *CommsConfig) sendToAllPorts(rt *CommsRuntime, payload []byte) {
 // ─── buildEventSource ─────────────────────────────────────────────────────────
 
 // buildEventSource constructs the PTT EventSource for cfg.ControlSource by
-// looking the name up in the control-source registry. The four supported
-// backends — "openvlm", "roip", "web", "nanoptt" — register themselves via
-// init() in control_register.go. Validate() (called from CommsManager.Enable)
-// rejects unknown sources up front; this function returns an error if a
-// caller still reaches it with an unregistered source.
+// looking the name up in the control-source registry. The backends register
+// themselves via init() in control_register.go. Validate() (called from
+// CommsManager.Enable) rejects unknown sources up front; this function returns
+// an error if a caller still reaches it with an unregistered source.
 func (cfg *CommsConfig) buildEventSource(rt *CommsRuntime) (control.EventSource, error) {
+	if cfg.eventSourceFn != nil {
+		return cfg.eventSourceFn(cfg.Log)
+	}
+
 	factory, ok := controlLookup(cfg.ControlSource)
 	if !ok {
 		return nil, fmt.Errorf("comms: unknown ControlSource %q", cfg.ControlSource)

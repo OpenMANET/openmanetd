@@ -2,6 +2,7 @@ package comms
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/openmanet/openmanetd/internal/comms/announce"
@@ -258,11 +259,12 @@ func drainFrames(buf chan []int16) {
 }
 
 // blockedNoPeers reports whether a PTT press must be refused because the
-// node hears no mesh peer. The setting is checked first, so with the block
+// node hears no mesh peer. A connected radio device hears the press as well, so
+// with one nothing is refused. The setting is checked first, so with the block
 // off the probe is never consulted. Fails open: a nil watcher, a probe
 // error, or recent peer RTP all mean "not blocked".
 func (cfg *CommsConfig) blockedNoPeers(rt *CommsRuntime) bool {
-	return cfg.linkSettings().NoPeersBlock && rt.Link.IsolatedNow()
+	return cfg.linkSettings().NoPeersBlock && !rt.hasDevice() && rt.Link.IsolatedNow()
 }
 
 // webAudioBlocked reports whether the no-peers block applies to browser audio:
@@ -341,7 +343,13 @@ func (cfg *CommsConfig) beginTransmission(rt *CommsRuntime) {
 		return
 	}
 
-	rt.Broadcasting.Store(true)
+	// After every check that can ignore the press. From here on the headset holds the
+	// transmission, also while the start tone settles, until releaseTx.
+	if !rt.claimTx(talkerHeadset) {
+		cfg.Log.Debug().Msg("PTTDown ignored; the radio device has just started to transmit")
+
+		return
+	}
 
 	// Web mode: the browser provides its own audio I/O and UI feedback,
 	// so skip beep tones, playback drain, and capture-gate management.
@@ -359,6 +367,13 @@ func (cfg *CommsConfig) beginTransmission(rt *CommsRuntime) {
 	// whatever was playing.
 	rt.Announcer.Cancel()
 	cfg.drainPlaybackBuffer(rt)
+
+	// Nor may the end of the radio device's last talk play after this one. No more of it
+	// comes: the device gives the transmission back only after its last frame.
+	if rt.radio != nil {
+		rt.radio.speaker.Clear()
+	}
+
 	cfg.queueBeep(rt, rt.BeepBufferStart)
 
 	// Settle window before the TX gate opens. Holds the gate closed
@@ -375,7 +390,7 @@ func (cfg *CommsConfig) beginTransmission(rt *CommsRuntime) {
 	bs := rt.Broadcast()
 	if bs == nil {
 		cfg.Log.Error().Msg("BroadcastStream is nil; cannot begin transmission")
-		rt.Broadcasting.Store(false)
+		rt.releaseTx(talkerHeadset)
 
 		return
 	}
@@ -395,6 +410,7 @@ func (cfg *CommsConfig) beginTransmission(rt *CommsRuntime) {
 // endTransmission closes the TX gate on the always-on capture stream and
 // plays the stop-tone. The capture stream itself keeps running after
 // endTransmission so the VOX tap (if any) continues to observe the mic.
+// It ends only the headset's transmission and leaves the radio device's alone.
 func (cfg *CommsConfig) endTransmission(rt *CommsRuntime) {
 	if !rt.Broadcasting.Load() {
 		cfg.Log.Debug().Msg("PTTUp ignored; mic already idle")
@@ -402,10 +418,16 @@ func (cfg *CommsConfig) endTransmission(rt *CommsRuntime) {
 		return
 	}
 
+	if !rt.headsetMayEnd() {
+		cfg.Log.Debug().Msg("PTTUp ignored; the radio device is transmitting")
+
+		return
+	}
+
 	// Web mode: skip capture-gate management and beep tones.
 	if rt.WebBridge != nil {
 		cfg.Log.Debug().Msg("End web transmission")
-		rt.Broadcasting.Store(false)
+		rt.releaseTx(talkerHeadset)
 
 		return
 	}
@@ -425,13 +447,15 @@ func (cfg *CommsConfig) endTransmission(rt *CommsRuntime) {
 	cfg.drainPlaybackBuffer(rt)
 	cfg.queueBeep(rt, rt.BeepBufferStop)
 
-	rt.Broadcasting.Store(false)
+	rt.releaseTx(talkerHeadset)
 }
 
 // Run is the main event loop. It starts a receiveLoop goroutine for every
 // Receive-capable port plus a single halfDuplexDecayLoop that clears the
 // cached RemoteRxActive flag when every gate has gone quiet, then blocks
-// dispatching PTT events until ctx is canceled.
+// dispatching PTT events until ctx is canceled. With ROAPI it runs the engine
+// as well, and returns only when that has stopped. A headset that may be missing
+// is left to runHeadset, and src is not used then.
 func (cfg *CommsConfig) Run(parentCtx context.Context, rt *CommsRuntime, src control.EventSource) {
 	// Run owns the loops it spawns: derive a context canceled when Run
 	// returns for any reason — parent cancellation or the event source
@@ -469,6 +493,17 @@ func (cfg *CommsConfig) Run(parentCtx context.Context, rt *CommsRuntime, src con
 		go rt.Link.Run(ctx)
 	}
 
+	if rt.Roapi != nil {
+		stopEngine := cfg.startEngine(ctx, cancel, rt)
+		defer stopEngine()
+	}
+
+	if cfg.headsetOptional() {
+		cfg.runHeadset(ctx, rt)
+
+		return
+	}
+
 	events := src.Events(ctx)
 
 	if cfg.usesBluetooth() {
@@ -499,6 +534,32 @@ func (cfg *CommsConfig) Run(parentCtx context.Context, rt *CommsRuntime, src con
 	cfg.runEventLoop(ctx, rt, src, events, consentC)
 }
 
+// startEngine runs the ROAPI engine until ctx ends or stop is called. cancel must end
+// ctx. stop returns once the engine has: a talk is over by then, the transmission given
+// back, and the device told why its session ended.
+func (cfg *CommsConfig) startEngine(ctx context.Context, cancel context.CancelFunc, rt *CommsRuntime) (stop func()) {
+	var running sync.WaitGroup
+
+	running.Go(func() {
+		// The engine ends only with ctx. Should that ever change, comms has to end too:
+		// the node would look healthy and refuse every device.
+		defer func() {
+			if ctx.Err() == nil {
+				cfg.Log.Error().Msg("comms: Radio over API ended by itself; comms stops")
+			}
+
+			cancel()
+		}()
+
+		rt.Roapi.Run(ctx)
+	})
+
+	return func() {
+		cancel()
+		running.Wait()
+	}
+}
+
 func (cfg *CommsConfig) runEventLoop(ctx context.Context, rt *CommsRuntime, src control.EventSource, events <-chan control.PTTEvent, consentC <-chan time.Time) {
 	var speakerVolumes <-chan int
 	if volumes, ok := src.(control.SpeakerVolumeEventSource); ok {
@@ -511,11 +572,11 @@ func (cfg *CommsConfig) runEventLoop(ctx context.Context, rt *CommsRuntime, src 
 	}
 
 	// In-run audio recovery: when hardware audio failed at startup (or the
-	// dongle was absent), periodically re-attempt init. Disabled in web
-	// mode, when audio is already up, or when the interval is unset (<= 0,
-	// the zero value used by unit tests). recoverC stays nil when disabled;
-	// a receive from a nil channel blocks forever, so the extra case is
-	// inert. Single attempt per tick on this goroutine — bounded by design.
+	// dongle was absent), periodically re-attempt init. Disabled without
+	// local audio (web and none), when audio is already up, or when the
+	// interval is unset (<= 0, the zero value used by unit tests). recoverC
+	// stays nil when disabled; a receive from a nil channel blocks forever, so
+	// the extra case is inert. Single attempt per tick on this goroutine — bounded by design.
 	// Accepted tradeoff: tryAudioRecovery is not ctx-aware, so ctx
 	// cancellation during an in-flight ALSA open leaves shutdown waiting
 	// behind that one attempt before Run can return.
@@ -525,7 +586,7 @@ func (cfg *CommsConfig) runEventLoop(ctx context.Context, rt *CommsRuntime, src 
 		recoverAttempts int
 	)
 
-	if cfg.ControlSource != controlSourceWeb && cfg.audioRecoveryInterval > 0 && rt.Broadcast() == nil {
+	if cfg.hasLocalAudio() && cfg.audioRecoveryInterval > 0 && rt.Broadcast() == nil {
 		recoverTick = time.NewTicker(cfg.audioRecoveryInterval)
 		defer recoverTick.Stop()
 

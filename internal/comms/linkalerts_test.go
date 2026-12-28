@@ -1012,3 +1012,73 @@ func TestService_NotePTTBlocked(t *testing.T) {
 		assert.Equal(t, int64(1), snap.PTTBlocked)
 	})
 }
+
+// ─── none control source ─────────────────────────────────────────────────────
+
+// A node without a headset has no speaker for a cue and no button to refuse,
+// so both link alerts are off whatever the config says.
+func TestNone_LinkAlertsOff(t *testing.T) {
+	on := linkAlertsOn()
+
+	for _, src := range []string{controlSourceNone, " NONE "} {
+		t.Run(src, func(t *testing.T) {
+			cfg := cfgWithSettings(on)
+			cfg.ControlSource = src
+
+			assert.Equal(t, linkwatch.Settings{
+				RestoredAfter: on.RestoredAfter,
+				PeerTimeout:   on.PeerTimeout,
+			}, cfg.linkSettings())
+		})
+	}
+}
+
+func TestNone_LinkRestoredPlaysNothing(t *testing.T) {
+	// The watcher never asks for the cue: startLinkWatch hands it the
+	// settings with the tone forced off.
+	t.Run("watcher", func(t *testing.T) {
+		probe := &fakeLinkProbe{}
+		clock := newFakeLinkClock()
+
+		cfg := cfgWithSettings(linkAlertsOn())
+		cfg.ControlSource = controlSourceNone
+		cfg.LinkProbe = probe.linkProbe()
+		cfg.linkNow = clock.now
+
+		rt := newTestRuntime(&mockStream{})
+
+		cfg.startLinkWatch(rt)
+		require.NotNil(t, rt.Link)
+
+		rt.Link.Step()
+		require.Equal(t, linkwatch.StateIsolated, rt.Link.State())
+
+		clock.advance(3 * time.Minute)
+		probe.setNeighbors(1)
+		rt.Link.Step()
+
+		assert.Equal(t, linkwatch.StateConnected, rt.Link.State())
+		assert.Empty(t, bufferedFrames(rt))
+		assert.Equal(t, uint32(0), rt.Link.RestoredCues())
+	})
+
+	// And the callback itself queues nothing. openvlm is the counterpart that
+	// shows the same call does queue a frame when there is a speaker.
+	for _, tt := range []struct {
+		src  string
+		want int
+	}{
+		{src: controlSourceNone, want: 0},
+		{src: defaultCtrlSrc, want: 1},
+	} {
+		t.Run("callback "+tt.src, func(t *testing.T) {
+			cfg := newSilentComms()
+			cfg.ControlSource = tt.src
+			rt := newTestRuntime(&mockStream{})
+
+			cfg.playRestoredCue(rt)
+
+			assert.Len(t, bufferedFrames(rt), tt.want)
+		})
+	}
+}

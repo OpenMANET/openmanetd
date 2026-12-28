@@ -23,10 +23,17 @@ type BridgeSnapshot struct {
 	Consumers int32 `json:"consumers"`
 }
 
-// Snapshot copies the current counter values into dst using atomic loads.
-// Nil-safe on both receiver and dst. Allocation-free.
+// Snapshot copies the current counter values into dst using atomic loads. A nil
+// bridge gives the zero BridgeSnapshot, so a reused dst does not keep the values
+// of a bridge that is gone. It does nothing for a nil dst, and does not allocate.
 func (b *Bridge) Snapshot(dst *BridgeSnapshot) {
-	if b == nil || dst == nil {
+	if dst == nil {
+		return
+	}
+
+	if b == nil {
+		*dst = BridgeSnapshot{}
+
 		return
 	}
 

@@ -1,13 +1,17 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -462,6 +466,272 @@ func TestOpenVLMSource_AuxChannel_ClosedOnContextCancel(t *testing.T) {
 	}
 }
 
+// ─── Buttons held at the open ─────────────────────────────────────────────────
+
+// statefulHIDDevice is a mockHIDDevice that can also tell the state of its buttons.
+type statefulHIDDevice struct {
+	*mockHIDDevice
+
+	state    []byte // nil: the request fails
+	requests int
+	then     func() // runs right after the state was taken
+}
+
+func (d *statefulHIDDevice) InputReport(b []byte) (int, error) {
+	d.requests++
+
+	if d.state == nil {
+		return 0, errors.New("no answer")
+	}
+
+	n := copy(b, d.state)
+
+	if d.then != nil {
+		d.then()
+	}
+
+	return n, nil
+}
+
+func TestOpenVLMSource_StartsFromTheStateAtTheOpen(t *testing.T) {
+	const (
+		up   = OpenVLMVolUpMask
+		down = OpenVLMVolDnMask
+	)
+
+	report := makeOpenVLMReportFull
+
+	tests := map[string]struct {
+		state   []byte
+		between []byte // comes after the state was taken and before the first read
+		reports [][]byte
+		want    []PTTEvent
+		wantAux []AuxEvent
+		failed  bool // the state could not be used
+	}{
+		"button held": {
+			state:   report(0, true),
+			reports: [][]byte{report(up, true), report(0, true), report(0, false), report(0, true)},
+			want:    []PTTEvent{PTTUp, PTTDown},
+			wantAux: []AuxEvent{VolumeUpPressed, VolumeUpReleased},
+		},
+		"nothing held": {
+			state:   report(0, false),
+			reports: [][]byte{report(up, false), report(up, true)},
+			want:    []PTTEvent{PTTDown},
+			wantAux: []AuxEvent{VolumeUpPressed},
+		},
+		"volume up held": {
+			state:   report(up, false),
+			reports: [][]byte{report(up, true), report(0, true), report(up, true)},
+			want:    []PTTEvent{PTTDown},
+			wantAux: []AuxEvent{VolumeUpReleased, VolumeUpPressed},
+		},
+		"volume down held": {
+			state:   report(down, false),
+			reports: [][]byte{report(down, true), report(0, true), report(down, true)},
+			want:    []PTTEvent{PTTDown},
+			wantAux: []AuxEvent{VolumeDownReleased, VolumeDownPressed},
+		},
+		"pressed right after the state was taken": {
+			state:   report(0, false),
+			between: report(0, true),
+			want:    []PTTEvent{PTTDown},
+		},
+		"released right after the state was taken": {
+			state:   report(0, true),
+			between: report(0, false),
+			reports: [][]byte{report(0, true)},
+			want:    []PTTEvent{PTTUp, PTTDown},
+		},
+		"no answer": {
+			reports: [][]byte{report(up, true)},
+			want:    []PTTEvent{PTTDown},
+			wantAux: []AuxEvent{VolumeUpPressed},
+			failed:  true,
+		},
+		"answer without IR1": {
+			state:   []byte{0, up},
+			reports: [][]byte{report(up, true)},
+			want:    []PTTEvent{PTTDown},
+			wantAux: []AuxEvent{VolumeUpPressed},
+			failed:  true,
+		},
+		"shortest answer": {
+			state:   []byte{0, up, OpenVLMGPIO3Mask},
+			reports: [][]byte{report(up, true), report(0, false)},
+			want:    []PTTEvent{PTTUp},
+			wantAux: []AuxEvent{VolumeUpReleased},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logs bytes.Buffer
+
+				dev := &statefulHIDDevice{mockHIDDevice: newMockHIDDevice(), state: tc.state}
+				src := NewOpenVLMSourceWithOpener(openerReturning(dev), zerolog.New(&logs).Level(zerolog.DebugLevel))
+				dev.then = func() {
+					select {
+					case <-src.(OpenReporter).Opened(): //nolint:forcetypeassert // checked at compile time
+						t.Error("reported as open before the state was taken")
+					default:
+					}
+
+					if tc.between != nil {
+						dev.queueReport(tc.between)
+					}
+				}
+
+				ctx, cancel := context.WithCancel(t.Context())
+				ch := src.Events(ctx)
+
+				synctest.Wait()
+
+				for _, r := range tc.reports {
+					dev.queueReport(r)
+					synctest.Wait()
+				}
+
+				cancel()
+
+				var got []PTTEvent
+				for ev := range ch {
+					got = append(got, ev)
+				}
+
+				var gotAux []AuxEvent
+				for ev := range auxSource(t, src).AuxEvents() {
+					gotAux = append(gotAux, ev)
+				}
+
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("button events %v, want %v", got, tc.want)
+				}
+
+				if !slices.Equal(gotAux, tc.wantAux) {
+					t.Errorf("volume events %v, want %v", gotAux, tc.wantAux)
+				}
+
+				if dev.requests != 1 {
+					t.Errorf("asked for the state %d times, want once", dev.requests)
+				}
+
+				said := false
+
+				for line := range strings.Lines(logs.String()) {
+					if strings.Contains(line, "OpenVLM: state of the buttons not known; taking them as released") {
+						said = strings.Contains(line, `"level":"debug"`) && strings.Contains(line, `"error":`)
+					}
+				}
+
+				if said != tc.failed {
+					t.Errorf("failed: %t, logged: %s", tc.failed, &logs)
+				}
+			})
+		})
+	}
+}
+
+// A device that does not answer the request for its state would hold up the stop by up to 5 s.
+func TestOpenVLMSource_StopDuringTheOpen(t *testing.T) {
+	var logs bytes.Buffer
+
+	ctx, cancel := context.WithCancel(t.Context())
+	dev := &statefulHIDDevice{mockHIDDevice: newMockHIDDevice(), state: makeOpenVLMReport(true)}
+	src := NewOpenVLMSourceWithOpener(func(uint16, uint16, string) (HIDDevice, error) {
+		cancel()
+
+		return dev, nil
+	}, zerolog.New(&logs).Level(zerolog.WarnLevel))
+
+	for ev := range src.Events(ctx) {
+		t.Errorf("got event %v", ev)
+	}
+
+	if dev.requests != 0 {
+		t.Errorf("asked for the state %d times", dev.requests)
+	}
+
+	select {
+	case <-dev.closed:
+	default:
+		t.Error("the device is still open")
+	}
+
+	if logs.Len() != 0 {
+		t.Errorf("logged: %s", &logs)
+	}
+}
+
+// ─── OpenReporter ─────────────────────────────────────────────────────────────
+
+func TestOpenVLM_Opened(t *testing.T) {
+	// opened returns the source's channel, and fails when it has none.
+	opened := func(t *testing.T, src EventSource) <-chan struct{} {
+		t.Helper()
+
+		reporter, ok := src.(OpenReporter)
+		if !ok {
+			t.Fatalf("%T does not implement OpenReporter", src)
+		}
+
+		return reporter.Opened()
+	}
+
+	t.Run("opened", func(t *testing.T) {
+		release := make(chan struct{})
+		src := NewOpenVLMSourceWithOpener(func(_, _ uint16, _ string) (HIDDevice, error) {
+			<-release
+
+			return newMockHIDDevice(), nil
+		}, zerolog.Nop())
+
+		ctx, cancel := context.WithCancel(context.Background())
+		events := src.Events(ctx)
+
+		t.Cleanup(func() {
+			cancel()
+
+			for range events {
+			}
+		})
+
+		select {
+		case <-opened(t, src):
+			t.Error("Opened was closed before the device was open")
+		default:
+		}
+
+		close(release)
+
+		select {
+		case <-opened(t, src):
+		case <-time.After(5 * time.Second):
+			t.Error("Opened was not closed after the device was open")
+		}
+	})
+
+	t.Run("open fails", func(t *testing.T) {
+		src := NewOpenVLMSourceWithOpener(openerFailing(errors.New("no device")), zerolog.Nop())
+
+		for range src.Events(context.Background()) {
+		}
+
+		select {
+		case <-opened(t, src):
+			t.Error("Opened was closed although the device could not be opened")
+		default:
+		}
+	})
+
+	t.Run("production constructor", func(t *testing.T) {
+		if opened(t, NewOpenVLMSource(zerolog.Nop())) == nil {
+			t.Error("Opened is nil, so it would never be closed")
+		}
+	})
+}
+
 // ─── ALSA card detection tests ───────────────────────────────────────────────
 
 func TestDetectAndSetALSACardFromRoot_NoCards(t *testing.T) {
@@ -655,6 +925,110 @@ func TestDetectAndSetALSACard_FallsBackToRoot(t *testing.T) {
 	// both the FromSys (likely false) and FromRoot fallback paths without
 	// crashing.
 	DetectAndSetALSACard(zerolog.Nop())
+}
+
+// ─── ForgetDetectedALSACard ───────────────────────────────────────────────────
+
+func TestForgetDetectedALSACard(t *testing.T) {
+	fromSys := func(t *testing.T) {
+		t.Helper()
+
+		if !DetectAndSetALSACardFromSys(mkOpenVLMSysFS("1-1", "0d8c", "0012", "1-1:1.0", 4), zerolog.Nop()) {
+			t.Fatal("no card found")
+		}
+	}
+
+	fromRoot := func(t *testing.T) {
+		t.Helper()
+
+		root := t.TempDir()
+		if err := os.Mkdir(filepath.Join(root, "card3"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(filepath.Join(root, "card3", "usbid"), []byte("0d8c:0012\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		DetectAndSetALSACardFromRoot(root, zerolog.Nop())
+	}
+
+	setenv := func(value string) func(t *testing.T) {
+		return func(t *testing.T) {
+			t.Helper()
+
+			if err := os.Setenv("ALSA_CARD", value); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	tests := []struct {
+		name  string
+		steps []func(t *testing.T)
+		want  string // "" means not set
+		empty bool   // set, but to nothing
+	}{
+		{name: "found in sysfs", steps: []func(t *testing.T){fromSys}},
+		{name: "found in procfs", steps: []func(t *testing.T){fromRoot}},
+		{name: "nothing set"},
+		{name: "set by the operator", steps: []func(t *testing.T){setenv("7")}, want: "7"},
+		{name: "set by the operator before detection", steps: []func(t *testing.T){setenv("7"), fromSys, fromRoot}, want: "7"},
+		{name: "changed after detection", steps: []func(t *testing.T){fromSys, setenv("7")}, want: "7"},
+		{name: "set to nothing by the operator", steps: []func(t *testing.T){setenv("")}, empty: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ALSA_CARD", "") // puts the old value back after the test
+			os.Unsetenv("ALSA_CARD")  //nolint:errcheck
+
+			for _, step := range tc.steps {
+				step(t)
+			}
+
+			ForgetDetectedALSACard()
+
+			if got, set := os.LookupEnv("ALSA_CARD"); got != tc.want || set != (tc.want != "" || tc.empty) {
+				t.Errorf("ALSA_CARD = %q (set: %t), want %q", got, set, tc.want)
+			}
+		})
+	}
+
+	// A number that could not be set was not detected. The one before it still is.
+	t.Run("a second number cannot be set", func(t *testing.T) {
+		t.Setenv("ALSA_CARD", "")
+		fromSys(t)
+
+		if err := setDetectedALSACard("5\x00"); err == nil || !strings.HasPrefix(err.Error(), "set ALSA_CARD: ") {
+			t.Errorf("got error %v", err)
+		}
+
+		if got := os.Getenv("ALSA_CARD"); got != "4" {
+			t.Errorf("ALSA_CARD = %q, want 4", got)
+		}
+
+		ForgetDetectedALSACard()
+
+		if got, set := os.LookupEnv("ALSA_CARD"); set {
+			t.Errorf("ALSA_CARD is still %q", got)
+		}
+	})
+
+	// What was forgotten once is not forgotten again: the operator may set the number that
+	// detection had found.
+	t.Run("only once", func(t *testing.T) {
+		t.Setenv("ALSA_CARD", "")
+		os.Unsetenv("ALSA_CARD") //nolint:errcheck
+
+		fromSys(t)
+		ForgetDetectedALSACard()
+		setenv("4")(t)
+		ForgetDetectedALSACard()
+
+		if got := os.Getenv("ALSA_CARD"); got != "4" {
+			t.Errorf("ALSA_CARD = %q, want 4", got)
+		}
+	})
 }
 
 // ─── OpenVLM short-report test ─────────────────────────────────────────────────

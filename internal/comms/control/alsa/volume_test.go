@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -281,7 +283,7 @@ func TestVolume_ApplyStartup_AppliesEachFieldIndependently(t *testing.T) {
 
 	sp, mic := 100, 50
 	off := false
-	v.ApplyStartup(context.Background(), alsa.Update{SpeakerPct: &sp, MicPct: &mic, AGC: &off})
+	v.ApplyStartup(context.Background(), nil, alsa.Update{SpeakerPct: &sp, MicPct: &mic, AGC: &off})
 
 	assert.Equal(t, []int{38}, speaker.snapshotValues(), "speaker applied despite missing mic control")
 	assert.Equal(t, []int{0}, agc.snapshotValues(), "agc applied despite missing mic control")
@@ -302,7 +304,7 @@ func TestVolume_ApplyStartup_MissingControlLogsDebugNotWarn(t *testing.T) {
 	v := &alsa.Volume{Log: zerolog.New(&buf), Open: op.opener()}
 
 	off := false
-	v.ApplyStartup(context.Background(), alsa.Update{AGC: &off})
+	v.ApplyStartup(context.Background(), nil, alsa.Update{AGC: &off})
 
 	logs := buf.String()
 	assert.NotContains(t, logs, `"level":"warn"`,
@@ -324,10 +326,99 @@ func TestVolume_ApplyStartup_UnmutesSwitches(t *testing.T) {
 	op := &fakeOpener{mixer: mx}
 	v := &alsa.Volume{Log: zerolog.Nop(), Open: op.opener()}
 
-	v.ApplyStartup(context.Background(), alsa.Update{})
+	v.ApplyStartup(context.Background(), nil, alsa.Update{})
 
 	assert.Equal(t, []int{1}, pbSwitch.snapshotValues(), "playback switch forced on")
 	assert.Equal(t, []int{1}, capSwitch.snapshotValues(), "capture switch forced on")
+}
+
+// While the headset is missing, comms gives it a logger that keeps quiet, and nothing may
+// go past that.
+func TestVolume_ApplyStartup_ReportsTo(t *testing.T) {
+	broken := errors.New("broken")
+
+	// deaf takes every write and cannot be read, stuck is a switch that takes none.
+	deaf := func(isBool bool) *fakeCtl {
+		ctl := newFakeCtl([]int{0}, 0, 1)
+		ctl.isBool = isBool
+		ctl.valueErr = broken
+
+		return ctl
+	}
+	stuck := newFakeCtl([]int{0}, 0, 1)
+	stuck.isBool = true
+	stuck.setErr = broken
+
+	works := newFakeCtl([]int{0}, 0, 1)
+	works.isBool = true
+
+	mx := &fakeMixer{closeErr: broken, ctls: map[string]alsa.Ctl{
+		"Master":                  deaf(false),
+		"Mic Capture Volume":      deaf(false),
+		"Auto Gain Control":       deaf(true),
+		"Speaker Playback Switch": stuck,
+		"Mic Capture Switch":      works,
+	}}
+
+	pct, off := 1, false
+	all := alsa.Update{SpeakerPct: &pct, MicPct: &pct, AGC: &off}
+
+	// messages returns what is in buf, each message once and sorted, and empties it.
+	messages := func(buf *bytes.Buffer) []string {
+		var found []string
+
+		for line := range bytes.Lines(buf.Bytes()) {
+			_, rest, _ := strings.Cut(string(line), `"message":"`)
+			msg, _, _ := strings.Cut(rest, `"`)
+			found = append(found, msg)
+		}
+
+		buf.Reset()
+		slices.Sort(found)
+
+		return slices.Compact(found)
+	}
+
+	tests := map[string]struct {
+		card string
+		open error
+		want []string
+	}{
+		"broken controls": {card: "0", want: []string{
+			"alsa-vol: agc read failed",
+			"alsa-vol: card mixer controls",
+			"alsa-vol: error closing mixer",
+			"alsa-vol: mic read failed",
+			"alsa-vol: speaker read failed",
+			"alsa-vol: startup unmute applied",
+			"alsa-vol: startup unmute failed",
+		}},
+		"mixer does not open": {card: "0", open: broken, want: []string{"alsa-vol: startup mixer apply failed"}},
+		"no card":             {want: []string{"alsa-vol: startup mixer apply failed", "looked for a card"}},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			withCard(t, tc.card) // empty counts as unset
+
+			var own, given bytes.Buffer
+
+			log := zerolog.New(&given)
+			op := &fakeOpener{mixer: mx, openErr: tc.open}
+			v := &alsa.Volume{
+				Log:        zerolog.New(&own),
+				Open:       op.opener(),
+				DetectCard: func(log zerolog.Logger) { log.Info().Msg("looked for a card") },
+			}
+
+			v.ApplyStartup(t.Context(), &log, all)
+			assert.Equal(t, tc.want, messages(&given))
+			assert.Empty(t, messages(&own))
+
+			v.ApplyStartup(t.Context(), nil, all)
+			assert.Equal(t, tc.want, messages(&own))
+			assert.Empty(t, messages(&given))
+		})
+	}
 }
 
 func TestVolume_ApplyStartup_NoCard_DoesNotPanic(t *testing.T) {
@@ -342,7 +433,7 @@ func TestVolume_ApplyStartup_NoCard_DoesNotPanic(t *testing.T) {
 	}
 
 	sp := 50
-	v.ApplyStartup(context.Background(), alsa.Update{SpeakerPct: &sp})
+	v.ApplyStartup(context.Background(), nil, alsa.Update{SpeakerPct: &sp})
 
 	assert.Equal(t, 0, op.calls(), "no card: nothing opened, nothing panics")
 }
