@@ -90,13 +90,13 @@ func TestPrepareRoapiToken(t *testing.T) {
 	)
 
 	// comms calls prepare each time that it starts with ROAPI on.
-	start := func(t *testing.T, path string, required *bool) (token *auth.TokenFile, prepare func() (string, error)) {
+	start := func(t *testing.T, path string, login bool, required *bool) (token *auth.TokenFile, prepare func() (string, error)) {
 		t.Helper()
 
 		var log bytes.Buffer
 
 		parts := &fakeParts{}
-		token = prepareRoapiToken(parts, path, func() bool { return *required }, zerolog.New(&log))
+		token = prepareRoapiToken(parts, path, login, func() bool { return *required }, zerolog.New(&log))
 		require.NotNil(t, parts.prepare, "comms prepares the token")
 
 		return token, func() (string, error) {
@@ -111,7 +111,7 @@ func TestPrepareRoapiToken(t *testing.T) {
 	t.Run("none before one is required", func(t *testing.T) {
 		dir, required := t.TempDir(), false
 		file := filepath.Join(dir, "roapi.token")
-		token, prepare := start(t, filepath.Join(dir, "config.yml"), &required)
+		token, prepare := start(t, filepath.Join(dir, "config.yml"), true, &required)
 
 		log, err := prepare()
 		require.NoError(t, err)
@@ -143,11 +143,22 @@ func TestPrepareRoapiToken(t *testing.T) {
 		assert.True(t, token.Token() == first, "off and on again keeps the token")
 	})
 
+	t.Run("none while the login is off", func(t *testing.T) {
+		dir, required := t.TempDir(), true
+		_, prepare := start(t, filepath.Join(dir, "config.yml"), false, &required)
+
+		log, err := prepare()
+		require.NoError(t, err)
+		assert.Contains(t, log, open)
+		assert.NotContains(t, log, locked)
+		assert.NoFileExists(t, filepath.Join(dir, "roapi.token"))
+	})
+
 	t.Run("damaged", func(t *testing.T) {
 		dir, required := t.TempDir(), true
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "roapi.token"), []byte("short"), 0o600))
 
-		_, prepare := start(t, filepath.Join(dir, "config.yml"), &required)
+		_, prepare := start(t, filepath.Join(dir, "config.yml"), true, &required)
 		log, err := prepare()
 		require.Error(t, err)
 		assert.Empty(t, log, "comms logs the error; nobody can connect")
@@ -161,7 +172,7 @@ func TestPrepareRoapiToken(t *testing.T) {
 		dir, required := t.TempDir(), true
 		t.Chdir(dir)
 
-		_, prepare := start(t, "", &required)
+		_, prepare := start(t, "", true, &required)
 		_, err := prepare()
 		require.Error(t, err)
 
