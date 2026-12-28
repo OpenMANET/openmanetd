@@ -42,9 +42,7 @@ import { samplePayload, encodePayload } from '../meshJoinFixtures.js';
 import SettingsWireless from '../../pages/SettingsWireless.jsx';
 import { dBmToLevel, levelToDbm } from '../../pages/SettingsWireless.power.js';
 
-// The existing suites in this file don't touch mesh join at all, but the
-// Share Mesh panel (MeshJoinQR) is now always rendered, so every test needs
-// a safe default for the two new RPCs.
+// Default responses for tests that render the HaLow QR controls.
 beforeEach(() => {
   mockGetMeshJoinQR.mockResolvedValue(QR_RESPONSE);
   mockApplyMeshJoin.mockResolvedValue({ radios: [] });
@@ -509,6 +507,29 @@ describe('TestSettingsWirelessShareMesh', () => {
     expect(screen.getByText('bravo')).toBeInTheDocument();
   });
 
+  it.each([false, true])('hides sharing for MediaTek-only mesh (HaLow installed: %s)', async (hasHalow) => {
+    const mediatek = { ...RADIO_AP, hardwareName: 'MediaTek MT7915AN' };
+    mockListRadios.mockResolvedValue({ radios: hasHalow ? [RADIO_S1G, mediatek] : [mediatek] });
+    mockGetRadioStatus.mockImplementation(({ radioName }) => Promise.resolve({
+      status: radioName === 'radio0' ? { ...STATUS_S1G, active: false } : { ...STATUS_AP, wifiMode: 2 },
+    }));
+    settingsFor({
+      radio0: { ...SETTINGS_S1G, settings: { ...SETTINGS_S1G.settings, disabled: true } },
+      radio2: SETTINGS_2G_MESH,
+    });
+    render(<SettingsWireless />);
+
+    expect(await screen.findByDisplayValue('old-2g')).toBeInTheDocument();
+    if (hasHalow) {
+      expect(await screen.findByDisplayValue('old-mesh')).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Join from QR' })).toBeInTheDocument();
+    } else {
+      expect(screen.queryByRole('heading', { name: 'Join from QR' })).toBeNull();
+    }
+    expect(screen.queryByRole('heading', { name: 'Share Mesh' })).toBeNull();
+    expect(mockGetMeshJoinQR).not.toHaveBeenCalled();
+  });
+
   it('fills the HaLow and mesh-mode 2.4 GHz drafts from a pasted code', async () => {
     await renderMeshNode();
     pasteCode(encodePayload(samplePayload()));
@@ -606,7 +627,7 @@ describe('TestSettingsWirelessShareMesh', () => {
     });
     mockGetMeshJoinQR.mockResolvedValue(QR_RESPONSE);
     render(<SettingsWireless />);
-    await waitFor(() => screen.getByText('bravo-mesh'));
+    await screen.findByRole('heading', { name: 'Join from QR' });
 
     pasteCode(encodePayload(samplePayload()));
 
@@ -633,7 +654,7 @@ describe('TestSettingsWirelessShareMesh', () => {
     });
     mockGetMeshJoinQR.mockResolvedValue(QR_RESPONSE);
     render(<SettingsWireless />);
-    await waitFor(() => screen.getByText('bravo-mesh'));
+    await screen.findByRole('heading', { name: 'Join from QR' });
 
     // The scan lands while radio0's draft is still null.
     pasteCode(encodePayload(samplePayload()));

@@ -128,12 +128,12 @@ func (m *mockInterfaceProvider) ListAll() ([]network.NetworkInterfaceInfo, error
 }
 
 type mockWifiProvider struct {
-	count int
-	err   error
+	counts map[string]int
+	err    error
 }
 
-func (m *mockWifiProvider) GetMeshNeighborCount() (int, error) {
-	return m.count, m.err
+func (m *mockWifiProvider) GetMeshNeighborCount(ifname string) (int, error) {
+	return m.counts[ifname], m.err
 }
 
 type mockOriginatorProvider struct {
@@ -204,7 +204,7 @@ func newTestDashboardService() *DashboardService {
 				{Name: "tailscale0", LinkType: network.LinkTypeUnknown, State: network.OperStateDown, RxBytes: 555, TxBytes: 666},
 			},
 		},
-		Wifi: &mockWifiProvider{count: 3},
+		Wifi: &mockWifiProvider{counts: map[string]int{"phy1-ap0": 3}},
 		Originators: &mockOriginatorProvider{
 			originators: []batmanadv.Originator{
 				{OrigAddress: "aa:bb:cc:dd:ee:01"},
@@ -265,7 +265,7 @@ func TestDashboardService_GetDashboardStatus_NetworkSummary(t *testing.T) {
 
 	ns := resp.NetworkSummary
 	require.NotNil(t, ns)
-	require.Len(t, ns.Entries, 5) // WAN, LAN, HaLow, BATMAN, Tailscale
+	require.Len(t, ns.Entries, 5) // WAN, LAN, Wi-Fi mesh, BATMAN, Tailscale
 
 	// WAN — disconnected
 	wan := ns.Entries[0]
@@ -283,9 +283,9 @@ func TestDashboardService_GetDashboardStatus_NetworkSummary(t *testing.T) {
 	assert.Equal(t, uint64(142300000), lan.RxBytes)
 	assert.Equal(t, uint64(87600000), lan.TxBytes)
 
-	// HaLow Mesh — 3 neighbors
+	// Wi-Fi mesh — 3 neighbors
 	mesh := ns.Entries[2]
-	assert.Contains(t, mesh.DisplayName, "HaLow Mesh")
+	assert.Equal(t, "Wi-Fi Mesh (phy1-ap0)", mesh.DisplayName)
 	assert.Equal(t, v1.NetworkInterfaceState_NETWORK_INTERFACE_STATE_CONNECTED, mesh.State)
 	assert.Contains(t, mesh.Detail, "3 neighbors")
 	assert.Equal(t, uint64(12345678), mesh.RxBytes)
@@ -305,6 +305,26 @@ func TestDashboardService_GetDashboardStatus_NetworkSummary(t *testing.T) {
 	assert.Equal(t, v1.NetworkInterfaceState_NETWORK_INTERFACE_STATE_NOT_CONNECTED, ts.State)
 	assert.Equal(t, uint64(555), ts.RxBytes)
 	assert.Equal(t, uint64(666), ts.TxBytes)
+}
+
+func TestDashboardService_GetDashboardStatus_WiFiMeshRows(t *testing.T) {
+	svc := newTestDashboardService()
+	svc.Interfaces = &mockInterfaceProvider{ifaces: []network.NetworkInterfaceInfo{
+		{Name: "phy0-mesh0", LinkType: network.LinkTypeHaLowMesh, State: network.OperStateUp, RxBytes: 120},
+		{Name: "wlh0", LinkType: network.LinkTypeHaLowMesh, State: network.OperStateUp},
+	}}
+	svc.Wifi = &mockWifiProvider{counts: map[string]int{"phy0-mesh0": 2}}
+
+	resp, err := svc.GetDashboardStatus(t.Context(), &emptypb.Empty{})
+	require.NoError(t, err)
+
+	entries := resp.GetNetworkSummary().GetEntries()
+	require.Len(t, entries, 3) // Two mesh interfaces and the Tailscale placeholder.
+	assert.Equal(t, "Wi-Fi Mesh (phy0-mesh0)", entries[0].GetDisplayName())
+	assert.Equal(t, "Connected — 2 neighbors", entries[0].GetDetail())
+	assert.Equal(t, uint64(120), entries[0].GetRxBytes())
+	assert.Equal(t, "Wi-Fi Mesh (wlh0)", entries[1].GetDisplayName())
+	assert.Equal(t, "No neighbors", entries[1].GetDetail())
 }
 
 func TestDashboardService_GetDashboardStatus_ActiveServices(t *testing.T) {
@@ -618,7 +638,7 @@ func TestDashboardService_GetDashboardStatus_PartialNetworkFailure(t *testing.T)
 	require.NotNil(t, ns)
 	require.GreaterOrEqual(t, len(ns.Entries), 4, "WAN, LAN, mesh (fallback), BATMAN must all appear")
 
-	// Find the HaLow Mesh entry — it should have the fallback detail rather
+	// Find the mesh entry — it should have the fallback detail rather
 	// than being omitted entirely.
 	var meshEntry *v1.NetworkSummaryEntry
 

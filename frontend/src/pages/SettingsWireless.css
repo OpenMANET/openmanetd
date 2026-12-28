@@ -229,6 +229,10 @@
   gap: 8px;
 }
 
+.share-mesh .share-mesh-join:only-child {
+  grid-column: 1 / -1;
+}
+
 .share-mesh .share-mesh-help {
   font-size: 11px;
   color: var(--muted);

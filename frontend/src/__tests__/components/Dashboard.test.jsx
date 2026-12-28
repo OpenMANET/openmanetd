@@ -159,7 +159,7 @@ function makeNetworkInterfaceList() {
       makeNetworkInterface({ name: 'eth0', type: 2, status: 2, rxBytes: BigInt(1024), txBytes: BigInt(2048) }),
       makeNetworkInterface({ name: 'br-ahwlan', type: 1, status: 1, ipAddress: '10.41.25.72/16', rxBytes: BigInt(142300000), txBytes: BigInt(87600000) }),
       makeNetworkInterface({ name: 'wlh0', type: 3, status: 1, ipAddress: '', rxBytes: BigInt(2048), txBytes: BigInt(4096) }),
-      makeNetworkInterface({ name: 'phy1-ap0', type: 4, status: 1, rxBytes: BigInt(12345678), txBytes: BigInt(9876543) }),
+      makeNetworkInterface({ name: 'phy0-mesh0', type: 4, status: 1, rxBytes: BigInt(12345678), txBytes: BigInt(9876543) }),
       makeNetworkInterface({ name: 'bat0', type: 5, status: 1, rxBytes: BigInt(5_000_000_000), txBytes: BigInt(3_000_000_000) }),
       makeNetworkInterface({ name: 'tailscale0', type: 7, status: 2, rxBytes: BigInt(0), txBytes: BigInt(0) }),
       makeNetworkInterface({ name: 'lo', type: 6, status: 1, rxBytes: BigInt(0), txBytes: BigInt(0) }),
@@ -175,7 +175,7 @@ function makeDashboardResponse(overrides = {}) {
       entries: [
         makeNetworkEntry({ interfaceName: 'eth0', displayName: 'WAN (eth0)', state: 2, detail: 'Disconnected', rxBytes: BigInt(1024), txBytes: BigInt(2048) }),
         makeNetworkEntry({ interfaceName: 'br-ahwlan', displayName: 'LAN (br-ahwlan)', state: 1, detail: '10.41.25.72/16', rxBytes: BigInt(142300000), txBytes: BigInt(87600000) }),
-        makeNetworkEntry({ interfaceName: 'phy1-ap0', displayName: 'HaLow Mesh (phy1-ap0)', state: 1, detail: 'Connected — 3 neighbors', rxBytes: BigInt(12345678), txBytes: BigInt(9876543) }),
+        makeNetworkEntry({ interfaceName: 'phy0-mesh0', displayName: 'Wi-Fi Mesh (phy0-mesh0)', state: 1, detail: 'Connected — 3 neighbors', rxBytes: BigInt(12345678), txBytes: BigInt(9876543) }),
         makeNetworkEntry({ interfaceName: 'bat0', displayName: 'BATMAN (bat0)', state: 1, detail: '4 originators', rxBytes: BigInt(5_000_000_000), txBytes: BigInt(3_000_000_000) }),
         makeNetworkEntry({ interfaceName: 'tailscale0', displayName: 'Tailscale (tailscale0)', state: 3, detail: 'Not connected', rxBytes: BigInt(0), txBytes: BigInt(0) }),
       ],
@@ -347,6 +347,9 @@ describe('TestDashboardPanels', () => {
     expect(table.textContent).toContain('AP');
     expect(table.textContent).toContain('mesh radio');
     expect(table.textContent).toContain('BLOS');
+    const meshRow = [...table.querySelectorAll('tbody tr')].find(row => row.textContent.includes('phy0-mesh0'));
+    expect(meshRow).toHaveTextContent('Connected — 3 neighbors');
+    expect(table.textContent).not.toContain('4 originators');
   });
 
   it('renders RX/TX byte counters in the network interfaces table', async () => {
