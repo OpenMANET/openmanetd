@@ -32,6 +32,10 @@ func (m *GetCommsConfigResponse) CloneVT() *GetCommsConfigResponse {
 	r.Callsign = m.Callsign
 	r.RoapiEnabled = m.RoapiEnabled
 	r.RoapiAvailable = m.RoapiAvailable
+	if rhs := m.RoapiTokenRequired; rhs != nil {
+		tmpVal := *rhs
+		r.RoapiTokenRequired = &tmpVal
+	}
 	if len(m.unknownFields) > 0 {
 		r.unknownFields = make([]byte, len(m.unknownFields))
 		copy(r.unknownFields, m.unknownFields)
@@ -54,6 +58,10 @@ func (m *UpdateCommsConfigRequest) CloneVT() *UpdateCommsConfigRequest {
 	if rhs := m.RoapiEnabled; rhs != nil {
 		tmpVal := *rhs
 		r.RoapiEnabled = &tmpVal
+	}
+	if rhs := m.RoapiTokenRequired; rhs != nil {
+		tmpVal := *rhs
+		r.RoapiTokenRequired = &tmpVal
 	}
 	if len(m.unknownFields) > 0 {
 		r.unknownFields = make([]byte, len(m.unknownFields))
@@ -201,6 +209,9 @@ func (this *GetCommsConfigResponse) EqualVT(that *GetCommsConfigResponse) bool {
 	if this.RoapiAvailable != that.RoapiAvailable {
 		return false
 	}
+	if p, q := this.RoapiTokenRequired, that.RoapiTokenRequired; (p == nil && q != nil) || (p != nil && (q == nil || *p != *q)) {
+		return false
+	}
 	return string(this.unknownFields) == string(that.unknownFields)
 }
 
@@ -227,6 +238,9 @@ func (this *UpdateCommsConfigRequest) EqualVT(that *UpdateCommsConfigRequest) bo
 		return false
 	}
 	if p, q := this.RoapiEnabled, that.RoapiEnabled; (p == nil && q != nil) || (p != nil && (q == nil || *p != *q)) {
+		return false
+	}
+	if p, q := this.RoapiTokenRequired, that.RoapiTokenRequired; (p == nil && q != nil) || (p != nil && (q == nil || *p != *q)) {
 		return false
 	}
 	return string(this.unknownFields) == string(that.unknownFields)
@@ -401,6 +415,16 @@ func (m *GetCommsConfigResponse) MarshalToSizedBufferVT(dAtA []byte) (int, error
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if m.RoapiTokenRequired != nil {
+		i--
+		if *m.RoapiTokenRequired {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x30
+	}
 	if m.RoapiAvailable {
 		i--
 		if m.RoapiAvailable {
@@ -475,6 +499,16 @@ func (m *UpdateCommsConfigRequest) MarshalToSizedBufferVT(dAtA []byte) (int, err
 	if m.unknownFields != nil {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
+	}
+	if m.RoapiTokenRequired != nil {
+		i--
+		if *m.RoapiTokenRequired {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x28
 	}
 	if m.RoapiEnabled != nil {
 		i--
@@ -854,6 +888,16 @@ func (m *GetCommsConfigResponse) MarshalToSizedBufferVTStrict(dAtA []byte) (int,
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
 	}
+	if m.RoapiTokenRequired != nil {
+		i--
+		if *m.RoapiTokenRequired {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x30
+	}
 	if m.RoapiAvailable {
 		i--
 		if m.RoapiAvailable {
@@ -928,6 +972,16 @@ func (m *UpdateCommsConfigRequest) MarshalToSizedBufferVTStrict(dAtA []byte) (in
 	if m.unknownFields != nil {
 		i -= len(m.unknownFields)
 		copy(dAtA[i:], m.unknownFields)
+	}
+	if m.RoapiTokenRequired != nil {
+		i--
+		if *m.RoapiTokenRequired {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x28
 	}
 	if m.RoapiEnabled != nil {
 		i--
@@ -1299,6 +1353,9 @@ func (m *GetCommsConfigResponse) SizeVT() (n int) {
 	if m.RoapiAvailable {
 		n += 2
 	}
+	if m.RoapiTokenRequired != nil {
+		n += 2
+	}
 	n += len(m.unknownFields)
 	return n
 }
@@ -1320,6 +1377,9 @@ func (m *UpdateCommsConfigRequest) SizeVT() (n int) {
 		n += 1 + l + protohelpers.SizeOfVarint(uint64(l))
 	}
 	if m.RoapiEnabled != nil {
+		n += 2
+	}
+	if m.RoapiTokenRequired != nil {
 		n += 2
 	}
 	n += len(m.unknownFields)
@@ -1568,6 +1628,27 @@ func (m *GetCommsConfigResponse) UnmarshalVT(dAtA []byte) error {
 				}
 			}
 			m.RoapiAvailable = bool(v != 0)
+		case 6:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field RoapiTokenRequired", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			b := bool(v != 0)
+			m.RoapiTokenRequired = &b
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -1711,6 +1792,27 @@ func (m *UpdateCommsConfigRequest) UnmarshalVT(dAtA []byte) error {
 			}
 			b := bool(v != 0)
 			m.RoapiEnabled = &b
+		case 5:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field RoapiTokenRequired", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			b := bool(v != 0)
+			m.RoapiTokenRequired = &b
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -2520,6 +2622,27 @@ func (m *GetCommsConfigResponse) UnmarshalVTUnsafe(dAtA []byte) error {
 				}
 			}
 			m.RoapiAvailable = bool(v != 0)
+		case 6:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field RoapiTokenRequired", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			b := bool(v != 0)
+			m.RoapiTokenRequired = &b
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])
@@ -2667,6 +2790,27 @@ func (m *UpdateCommsConfigRequest) UnmarshalVTUnsafe(dAtA []byte) error {
 			}
 			b := bool(v != 0)
 			m.RoapiEnabled = &b
+		case 5:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field RoapiTokenRequired", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return protohelpers.ErrIntOverflow
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			b := bool(v != 0)
+			m.RoapiTokenRequired = &b
 		default:
 			iNdEx = preIndex
 			skippy, err := protohelpers.Skip(dAtA[iNdEx:])

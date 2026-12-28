@@ -104,8 +104,12 @@ type GetCommsConfigResponse struct {
 	// Whether the saved settings allow ROAPI, which depends on the control source
 	// and on Bluetooth PTT.
 	RoapiAvailable bool `protobuf:"varint,5,opt,name=roapi_available,json=roapiAvailable,proto3" json:"roapi_available,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Whether a ROAPI device has to send the node's access token. The node asks for
+	// none while its authentication is turned off, whatever this says. Left out by
+	// a node that is too old to have the setting.
+	RoapiTokenRequired *bool `protobuf:"varint,6,opt,name=roapi_token_required,json=roapiTokenRequired,proto3,oneof" json:"roapi_token_required,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *GetCommsConfigResponse) Reset() {
@@ -173,6 +177,13 @@ func (x *GetCommsConfigResponse) GetRoapiAvailable() bool {
 	return false
 }
 
+func (x *GetCommsConfigResponse) GetRoapiTokenRequired() bool {
+	if x != nil && x.RoapiTokenRequired != nil {
+		return *x.RoapiTokenRequired
+	}
+	return false
+}
+
 // UpdateCommsConfigRequest is used to update the communications configuration.
 type UpdateCommsConfigRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -184,9 +195,12 @@ type UpdateCommsConfigRequest struct {
 	// Truncated server-side if longer than 12 characters.
 	Callsign string `protobuf:"bytes,3,opt,name=callsign,proto3" json:"callsign,omitempty"`
 	// Whether to turn Radio over API (ROAPI) on or off. Left out means unchanged.
-	RoapiEnabled  *bool `protobuf:"varint,4,opt,name=roapi_enabled,json=roapiEnabled,proto3,oneof" json:"roapi_enabled,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	RoapiEnabled *bool `protobuf:"varint,4,opt,name=roapi_enabled,json=roapiEnabled,proto3,oneof" json:"roapi_enabled,omitempty"`
+	// Whether a ROAPI device has to send the node's access token. Left out means
+	// unchanged.
+	RoapiTokenRequired *bool `protobuf:"varint,5,opt,name=roapi_token_required,json=roapiTokenRequired,proto3,oneof" json:"roapi_token_required,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *UpdateCommsConfigRequest) Reset() {
@@ -243,6 +257,13 @@ func (x *UpdateCommsConfigRequest) GetCallsign() string {
 func (x *UpdateCommsConfigRequest) GetRoapiEnabled() bool {
 	if x != nil && x.RoapiEnabled != nil {
 		return *x.RoapiEnabled
+	}
+	return false
+}
+
+func (x *UpdateCommsConfigRequest) GetRoapiTokenRequired() bool {
+	if x != nil && x.RoapiTokenRequired != nil {
+		return *x.RoapiTokenRequired
 	}
 	return false
 }
@@ -588,19 +609,23 @@ var File_openmanet_comms_v1_config_proto protoreflect.FileDescriptor
 
 const file_openmanet_comms_v1_config_proto_rawDesc = "" +
 	"\n" +
-	"\x1fopenmanet/comms/v1/config.proto\x12\x12openmanet.comms.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1egoogle/protobuf/duration.proto\x1a!openmanet/common/v1/options.proto\x1a\x1fopenmanet/comms/v1/status.proto\"\xfa\x01\n" +
+	"\x1fopenmanet/comms/v1/config.proto\x12\x12openmanet.comms.v1\x1a\x1bbuf/validate/validate.proto\x1a\x1egoogle/protobuf/duration.proto\x1a!openmanet/common/v1/options.proto\x1a\x1fopenmanet/comms/v1/status.proto\"\xca\x02\n" +
 	"\x16GetCommsConfigResponse\x12#\n" +
 	"\rcomms_enabled\x18\x01 \x01(\bR\fcommsEnabled\x12H\n" +
 	"\x0econtrol_source\x18\x02 \x01(\x0e2!.openmanet.comms.v1.ControlSourceR\rcontrolSource\x12#\n" +
 	"\bcallsign\x18\x03 \x01(\tB\a\xbaH\x04r\x02\x18\fR\bcallsign\x12#\n" +
 	"\rroapi_enabled\x18\x04 \x01(\bR\froapiEnabled\x12'\n" +
-	"\x0froapi_available\x18\x05 \x01(\bR\x0eroapiAvailable\"\xe8\x01\n" +
+	"\x0froapi_available\x18\x05 \x01(\bR\x0eroapiAvailable\x125\n" +
+	"\x14roapi_token_required\x18\x06 \x01(\bH\x00R\x12roapiTokenRequired\x88\x01\x01B\x17\n" +
+	"\x15_roapi_token_required\"\xb8\x02\n" +
 	"\x18UpdateCommsConfigRequest\x12!\n" +
 	"\fenable_comms\x18\x01 \x01(\bR\venableComms\x12H\n" +
 	"\x0econtrol_source\x18\x02 \x01(\x0e2!.openmanet.comms.v1.ControlSourceR\rcontrolSource\x12#\n" +
 	"\bcallsign\x18\x03 \x01(\tB\a\xbaH\x04r\x02\x18\fR\bcallsign\x12(\n" +
-	"\rroapi_enabled\x18\x04 \x01(\bH\x00R\froapiEnabled\x88\x01\x01B\x10\n" +
-	"\x0e_roapi_enabled\"\x1b\n" +
+	"\rroapi_enabled\x18\x04 \x01(\bH\x00R\froapiEnabled\x88\x01\x01\x125\n" +
+	"\x14roapi_token_required\x18\x05 \x01(\bH\x01R\x12roapiTokenRequired\x88\x01\x01B\x10\n" +
+	"\x0e_roapi_enabledB\x17\n" +
+	"\x15_roapi_token_required\"\x1b\n" +
 	"\x19UpdateCommsConfigResponse\"\xbd\x01\n" +
 	"\x10LinkAlertsConfig\x123\n" +
 	"\x16no_peers_block_enabled\x18\x01 \x01(\bR\x13noPeersBlockEnabled\x122\n" +
@@ -685,6 +710,7 @@ func file_openmanet_comms_v1_config_proto_init() {
 		return
 	}
 	file_openmanet_comms_v1_status_proto_init()
+	file_openmanet_comms_v1_config_proto_msgTypes[0].OneofWrappers = []any{}
 	file_openmanet_comms_v1_config_proto_msgTypes[1].OneofWrappers = []any{}
 	file_openmanet_comms_v1_config_proto_msgTypes[6].OneofWrappers = []any{}
 	type x struct{}

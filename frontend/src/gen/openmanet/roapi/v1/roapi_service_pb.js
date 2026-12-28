@@ -14,7 +14,7 @@ export const file_openmanet_roapi_v1_roapi_service = /*@__PURE__*/
 /**
  * RoapiService (Radio over API) lets one external audio device, such as a radio
  * gateway, exchange voice with the mesh through a node. It is a service of its
- * own so that the device's access token can be limited to it.
+ * own so that a device can be let in here without the node's normal login.
  *
  * @generated from service openmanet.roapi.v1.RoapiService
  */

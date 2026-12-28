@@ -49,14 +49,16 @@ type RoapiServiceClient interface {
 	// has failed, or ROAPI is not available with the node's control source, with
 	// Unavailable while comms starts, with ResourceExhausted when another device is
 	// connected, with InvalidArgument when the first message is not a valid Hello,
-	// and with DeadlineExceeded when no Hello arrives within 5 seconds. A wrong or
-	// missing token is HTTP 401. The call ends with Unavailable when comms stops or
-	// restarts.
+	// and with DeadlineExceeded when no Hello arrives within 5 seconds. The call ends
+	// with Unavailable when comms stops or restarts.
 	//
-	// It needs HTTP/2. It accepts the device token and no other credential. No
-	// token is needed when authentication is turned off on the node.
+	// It needs HTTP/2. By default it needs no credential, so any device that can
+	// reach the node can connect. A node can be set to require its access token,
+	// see roapi_token_required in openmanet.comms.v1. It then accepts that token and
+	// no other credential, and a wrong or missing one is HTTP 401. No token is needed
+	// while authentication is turned off on the node.
 	StreamAudio(context.Context) (*connect.BidiStreamForClientSimple[v1.StreamAudioRequest, v1.StreamAudioResponse], error)
-	// Reports which device is connected. It takes the normal login, not the device
+	// Reports which device is connected. It takes the normal login, not the access
 	// token.
 	GetRoapiStatus(context.Context, *v1.GetRoapiStatusRequest) (*v1.GetRoapiStatusResponse, error)
 }
@@ -115,14 +117,16 @@ type RoapiServiceHandler interface {
 	// has failed, or ROAPI is not available with the node's control source, with
 	// Unavailable while comms starts, with ResourceExhausted when another device is
 	// connected, with InvalidArgument when the first message is not a valid Hello,
-	// and with DeadlineExceeded when no Hello arrives within 5 seconds. A wrong or
-	// missing token is HTTP 401. The call ends with Unavailable when comms stops or
-	// restarts.
+	// and with DeadlineExceeded when no Hello arrives within 5 seconds. The call ends
+	// with Unavailable when comms stops or restarts.
 	//
-	// It needs HTTP/2. It accepts the device token and no other credential. No
-	// token is needed when authentication is turned off on the node.
+	// It needs HTTP/2. By default it needs no credential, so any device that can
+	// reach the node can connect. A node can be set to require its access token,
+	// see roapi_token_required in openmanet.comms.v1. It then accepts that token and
+	// no other credential, and a wrong or missing one is HTTP 401. No token is needed
+	// while authentication is turned off on the node.
 	StreamAudio(context.Context, *connect.BidiStream[v1.StreamAudioRequest, v1.StreamAudioResponse]) error
-	// Reports which device is connected. It takes the normal login, not the device
+	// Reports which device is connected. It takes the normal login, not the access
 	// token.
 	GetRoapiStatus(context.Context, *v1.GetRoapiStatusRequest) (*v1.GetRoapiStatusResponse, error)
 }
