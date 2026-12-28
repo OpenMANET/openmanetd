@@ -1,4 +1,7 @@
-.bluetooth-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
-.bluetooth-action { min-height: 44px; }
-.bluetooth-device, .bluetooth-preference { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-block: 12px; }
-.bluetooth-device > div { overflow-wrap: anywhere; }
+/* Layout glue only: the device panel spans both rows beside the link check
+   and startup panels. Collapses with the body grid at the mobile breakpoint. */
+.bluetooth-device-panel { grid-row: span 2; }
+
+@media (max-width: 768px) {
+  .bluetooth-device-panel { grid-row: auto; }
+}

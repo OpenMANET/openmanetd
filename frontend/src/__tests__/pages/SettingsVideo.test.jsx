@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import SettingsVideo from '../../pages/SettingsVideo.jsx';
 
 import { videoClient } from '../../services/videoApi.js';
@@ -17,13 +17,13 @@ it('saves the local encoder choice and switches the playback URL to RTSP', async
   render(<SettingsVideo />);
   const toggle = await screen.findByLabelText('Hardware acceleration');
   await screen.findByText('wlh0 via aa:bb:cc:dd:ee:ff');
-  expect(toggle.checked).toBe(true);
+  expect(toggle).toHaveAttribute('aria-checked', 'true');
   expect(screen.getByLabelText('Camera playback URL').value).toContain('?streamid=read:camera');
   const resolution = screen.getByLabelText('Resolution');
   expect(resolution.value).toBe('current');
   fireEvent.change(resolution, { target: { value: '720p' } });
   const advertise = screen.getByLabelText('Advertise camera via CoT');
-  expect(advertise.checked).toBe(true);
+  expect(advertise).toHaveAttribute('aria-checked', 'true');
   fireEvent.click(advertise);
   fireEvent.click(screen.getByLabelText('Push video to a remote SRT listener'));
   fireEvent.change(screen.getByLabelText('Remote publish URL'), { target: { value: 'srt://receiver:8890?streamid=publish:camera' } });
@@ -35,7 +35,9 @@ it('saves the local encoder choice and switches the playback URL to RTSP', async
   expect(highResolution).toBeEnabled();
   fireEvent.change(resolution, { target: { value: '1440p' } });
   expect(toggle).toBeDisabled();
-  fireEvent.change(screen.getByLabelText('Preferred transport'), { target: { value: 'rtsp' } });
+  expect(screen.getByRole('radiogroup', { name: 'Preferred transport' })).toBeVisible();
+  fireEvent.click(screen.getByRole('radio', { name: 'RTSP' }));
+  expect(screen.getByRole('radio', { name: 'RTSP' })).toHaveAttribute('aria-checked', 'true');
   fireEvent.click(screen.getByRole('button', { name: 'Save video settings' }));
   await screen.findByText('Video settings saved.');
   const { options: saved } = videoClient.updateVideoSettings.mock.calls[0][0];
@@ -82,14 +84,29 @@ it('opens and closes relay and ingest paths with the selected source', async () 
   expect(publishURL.value).toContain('?streamid=publish:srt-ingest&latency=120000');
   fireEvent.focus(publishURL);
   expect(publishURL.selectionEnd - publishURL.selectionStart).toBe(publishURL.value.length);
+  expect(screen.getAllByText('Unknown')).toHaveLength(2);
   for (const [kind, source] of [['ingest', ''], ['relay', 'srt://upstream:8890?streamid=read:camera']]) {
     if (source) fireEvent.change(screen.getByLabelText('Remote source URL'), { target: { value: source } });
     for (const [action, message] of [['open', 'Transfer opened.'], ['close', 'Transfer closed.']]) {
       fireEvent.click(screen.getByRole('button', { name: new RegExp('^' + action + ' ' + kind + '$', 'i') }));
       expect(await screen.findByText(message)).toBeVisible();
       expect(videoClient.executeVideoTransfer).toHaveBeenLastCalledWith({ kind, action, source });
+      const panel = within(screen.getByRole('button', { name: new RegExp('^open ' + kind + '$', 'i') }).closest('section'));
+      expect(panel.getByText(action === 'open' ? 'Last: opened' : 'Last: closed')).toBeVisible();
     }
   }
+  expect(screen.getAllByText('Last: closed')).toHaveLength(2);
+  expect(screen.getByText(/chips show the last action taken here, not live state/)).toBeVisible();
+  expect(screen.queryByText('Unknown')).toBeNull();
+});
+
+it('reports a failed transfer and leaves its state unknown', async () => {
+  loadCamera();
+  videoClient.executeVideoTransfer.mockRejectedValue(new Error('Path busy'));
+  render(<SettingsVideo />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Open ingest' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Path busy');
+  expect(screen.getAllByText('Unknown')).toHaveLength(2);
 });
 
 it('shows listener and outgoing push statistics including unavailable measurements', async () => {
@@ -100,13 +117,15 @@ it('shows listener and outgoing push statistics including unavailable measuremen
       { id: 'b', state: 'publish', path: 'srt-ingest', remoteAddr: '192.0.2.2' },
     ],
     adaptive: { kbps: 450, reason: 'loss' },
-    push: { state: 'Sending', remoteAddr: '192.0.2.3', rttMillis: 12.34, sendBufferMillis: 18, bytesSent: '400', retransmissions: '3' },
+    push: { state: 'Sending', remoteAddr: '192.0.2.3', rttMillis: 12.34, sendBufferMillis: 18, bytesSent: 400n, retransmissions: 3n },
   });
   render(<SettingsVideo />);
-  for (const value of ['read · camera', '192.0.2.1', '7.2 / 9 ms', '1200 / 42 bytes', '— / — ms',
-    '450 kbit/s', 'loss', 'Sending 192.0.2.3', '12.3 / 18 ms', '400 bytes / 3 packets']) {
-    expect(await screen.findByText(value)).toBeVisible();
+  // The connection list renders as a table and as a card list, so its values appear twice.
+  for (const value of ['read', 'camera', '192.0.2.1', '7.2 ms', '9 ms', '1.2 KB', '42 B', 'publish', '—',
+    '2 connected', '2 active', '450 kbit/s', '450', 'loss', 'Push Sending', 'Sending', '192.0.2.3', '12.3 / 18 ms', '400 B', '3 packets']) {
+    expect((await screen.findAllByText(value))[0]).toBeVisible();
   }
+  expect(screen.getByRole('table', { name: 'SRT connections' })).toBeVisible();
 });
 
 it('displays a settings load error', async () => {
@@ -123,6 +142,10 @@ it('keeps edits after a failed save and retries with the chosen bitrate, push pa
   videoClient.updateVideoSettings.mockRejectedValueOnce(new Error('Reload failed')).mockImplementation(async req => req);
   render(<SettingsVideo />);
   await screen.findByText('Listener unavailable');
+  // A failed status read says nothing about whether these are running.
+  expect(screen.getAllByText('Status unavailable.')).toHaveLength(2);
+  expect(screen.queryByText('Adaptive bitrate not running.')).toBeNull();
+  expect(screen.queryByText('No outgoing push.')).toBeNull();
   fireEvent.change(screen.getByLabelText('SRT caller latency (ms)'), { target: { value: '300' } });
   fireEvent.click(screen.getByLabelText('GhostNet adaptive bitrate'));
   fireEvent.change(screen.getByLabelText('Minimum bitrate (kbit/s)'), { target: { value: '200' } });
@@ -147,6 +170,8 @@ it('waits for the pending stats request before polling again', async () => {
   videoClient.getVideoStatus.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   render(<SettingsVideo />);
   expect(await screen.findByText('Loading statistics…')).toBeVisible();
+  expect(screen.getAllByText('Loading…')).toHaveLength(2);
+  expect(screen.queryByText('No outgoing push.')).toBeNull();
   const visibility = vi.spyOn(document, 'visibilityState', 'get');
   function resumeTab() {
     visibility.mockReturnValue('hidden');
@@ -161,6 +186,8 @@ it('waits for the pending stats request before polling again', async () => {
     expect(screen.getByText('— / 0 ms')).toBeVisible();
     resumeTab();
     await screen.findByText('No active listener connections.');
+    expect(screen.getByText('Adaptive bitrate not running.')).toBeVisible();
+    expect(screen.getByText('No outgoing push.')).toBeVisible();
     expect(videoClient.getVideoStatus).toHaveBeenCalledTimes(2);
   } finally {
     visibility.mockRestore();
@@ -179,7 +206,7 @@ it.each(['success', 'error'])('ignores a late settings %s after leaving the page
   render(<SettingsVideo />);
   await screen.findByLabelText('Preferred transport');
   await act(async () => settle());
-  expect(screen.getByLabelText('Preferred transport')).toHaveValue('srt');
+  expect(screen.getByRole('radio', { name: 'SRT' })).toHaveAttribute('aria-checked', 'true');
   expect(screen.queryByText('Old request failed')).toBeNull();
 });
 
@@ -195,4 +222,97 @@ it('requires both adaptive bitrate limits before saving', async () => {
   expect(max).toBeInvalid();
   fireEvent.click(screen.getByRole('button', { name: 'Save video settings' }));
   expect(videoClient.updateVideoSettings).not.toHaveBeenCalled();
+});
+
+it('tracks unsaved changes and discards them', async () => {
+  loadCamera();
+  render(<SettingsVideo />);
+  const resolution = await screen.findByLabelText('Resolution');
+  const discard = screen.getByRole('button', { name: 'Discard' });
+  expect(screen.getByText('No unsaved changes')).toBeVisible();
+  expect(discard).toBeDisabled();
+  fireEvent.change(resolution, { target: { value: '720p' } });
+  expect(screen.getByText('Unsaved changes')).toBeVisible();
+  fireEvent.click(discard);
+  expect(resolution.value).toBe('current');
+  expect(screen.getByText('No unsaved changes')).toBeVisible();
+  expect(videoClient.updateVideoSettings).not.toHaveBeenCalled();
+});
+
+it('copies a URL to the clipboard and falls back to selecting it without the clipboard API', async () => {
+  loadCamera();
+  const writeText = vi.fn().mockResolvedValue();
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  try {
+    render(<SettingsVideo />);
+    const copy = await screen.findByRole('button', { name: 'Copy Camera playback URL' });
+    const url = screen.getByLabelText('Camera playback URL');
+    fireEvent.click(copy);
+    expect(await screen.findByText('Copied')).toBeVisible();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(url.value);
+    vi.stubGlobal('navigator', {});
+    document.execCommand = vi.fn().mockReturnValue(true);
+    const relay = screen.getByLabelText('Relay playback URL');
+    fireEvent.click(screen.getByRole('button', { name: 'Copy Relay playback URL' }));
+    await waitFor(() => expect(document.execCommand).toHaveBeenCalledWith('copy'));
+    expect(relay.selectionEnd - relay.selectionStart).toBe(relay.value.length);
+    expect(document.activeElement).toBe(relay);
+  } finally {
+    vi.unstubAllGlobals();
+    delete document.execCommand;
+  }
+});
+
+it('moves between transports with the arrow keys from a single tab stop', async () => {
+  loadCamera();
+  render(<SettingsVideo />);
+  const srt = await screen.findByRole('radio', { name: 'SRT' });
+  const rtsp = screen.getByRole('radio', { name: 'RTSP' });
+  expect(srt).toHaveAttribute('tabindex', '0');
+  expect(rtsp).toHaveAttribute('tabindex', '-1');
+  srt.focus();
+  fireEvent.keyDown(srt, { key: 'ArrowRight' });
+  expect(rtsp).toHaveAttribute('aria-checked', 'true');
+  expect(rtsp).toHaveAttribute('tabindex', '0');
+  expect(srt).toHaveAttribute('tabindex', '-1');
+  expect(document.activeElement).toBe(rtsp);
+  fireEvent.keyDown(rtsp, { key: 'ArrowDown' });
+  expect(srt).toHaveAttribute('aria-checked', 'true');
+  expect(document.activeElement).toBe(srt);
+  fireEvent.keyDown(srt, { key: 'ArrowLeft' });
+  expect(rtsp).toHaveAttribute('aria-checked', 'true');
+  fireEvent.keyDown(rtsp, { key: 'Enter' });
+  expect(rtsp).toHaveAttribute('aria-checked', 'true');
+});
+
+it('treats settings as saved when the node stored them but could not reload the video services', async () => {
+  loadCamera();
+  const reloadFailed = 'settings saved. Could not reload the video services';
+  videoClient.updateVideoSettings.mockRejectedValue(new Error(reloadFailed));
+  render(<SettingsVideo />);
+  const resolution = await screen.findByLabelText('Resolution');
+  fireEvent.change(resolution, { target: { value: '720p' } });
+  videoClient.getVideoSettings.mockResolvedValue({
+    options: { transport: 'srt', latency: 120, hardwareAcceleration: true, push: false, path: '', destination: '', resolution: '720p', cameraCotEnabled: true },
+    cameraPath: 'camera', srtPort: '8890', rtspPort: '554', softwareAvailable: false,
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save video settings' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(reloadFailed);
+  expect(screen.getByText('Video settings saved.')).toBeVisible();
+  expect(screen.queryByText('Unsaved changes')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Discard' })).toBeDisabled();
+  expect(resolution.value).toBe('720p');
+});
+
+it('says a failed save could not be confirmed when the settings cannot be read back', async () => {
+  loadCamera();
+  videoClient.updateVideoSettings.mockRejectedValue(new Error('Reload failed.'));
+  render(<SettingsVideo />);
+  const resolution = await screen.findByLabelText('Resolution');
+  fireEvent.change(resolution, { target: { value: '720p' } });
+  videoClient.getVideoSettings.mockRejectedValue(new Error('offline'));
+  fireEvent.click(screen.getByRole('button', { name: 'Save video settings' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Reload failed. Could not confirm whether the settings were saved.');
+  expect(screen.getByText('Unsaved changes')).toBeVisible();
+  expect(resolution.value).toBe('720p');
 });

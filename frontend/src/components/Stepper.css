@@ -78,4 +78,13 @@
     min-width: 0;
     flex: 0 0 auto;
   }
+
+  /* Opt-in: keep the names, sharing the row equally and wrapping. */
+  .stepper-labels .stepper-item { flex: 1 1 0; }
+  .stepper-labels .stepper-label {
+    display: block;
+    white-space: normal;
+    letter-spacing: 0.1em;
+    overflow-wrap: anywhere;
+  }
 }

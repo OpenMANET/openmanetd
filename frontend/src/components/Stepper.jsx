@@ -8,9 +8,11 @@
 
 import './Stepper.css';
 
-export default function Stepper({ steps, currentIndex }) {
+// labelsOnMobile keeps the step names on screen (and in the accessibility
+// tree) below the mobile breakpoint, for flows short enough to fit them.
+export default function Stepper({ steps, currentIndex, labelsOnMobile = false }) {
   return (
-    <ol className="stepper" aria-label="Setup progress">
+    <ol className={`stepper${labelsOnMobile ? ' stepper-labels' : ''}`} aria-label="Setup progress">
       {steps.map((label, i) => {
         let status = 'future';
         if (i < currentIndex) status = 'done';
