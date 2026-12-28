@@ -53,6 +53,8 @@ function savedComms(resp) {
     control_source: controlSourceToString(resp.controlSource),
     roapi_enabled: resp.roapiEnabled,
     roapi_available: resp.roapiAvailable,
+    // Undefined from a node that does not know the setting.
+    roapi_token_required: resp.roapiTokenRequired,
   };
 }
 
@@ -87,6 +89,7 @@ function sentComms(req, before) {
     control_source: controlSourceToString(req.controlSource),
     roapi_enabled: req.roapiEnabled ?? before.roapiEnabled,
     roapi_available: req.controlSource === before.controlSource ? before.roapiAvailable : undefined,
+    roapi_token_required: req.roapiTokenRequired ?? before.roapiTokenRequired,
   };
 }
 
@@ -96,7 +99,8 @@ function mayHold(held, req) {
   if (held === null) return true;
   return held.comms_enabled === req.enableComms
     && held.control_source === controlSourceToString(req.controlSource)
-    && (req.roapiEnabled === undefined || held.roapi_enabled === req.roapiEnabled);
+    && (req.roapiEnabled === undefined || held.roapi_enabled === req.roapiEnabled)
+    && (req.roapiTokenRequired === undefined || held.roapi_token_required === req.roapiTokenRequired);
 }
 
 // The message of one form, beside its button. The live region is always there,
@@ -246,6 +250,10 @@ export default function SettingsPage() {
     if (config.roapi_enabled || (merged.comms.roapi && config.roapi_enabled !== undefined)) {
       merged.comms.roapi = { ...merged.comms.roapi, enable: config.roapi_enabled };
     }
+    if (config.roapi_token_required
+      || (merged.comms.roapi?.requireToken !== undefined && config.roapi_token_required !== undefined)) {
+      merged.comms.roapi = { ...merged.comms.roapi, requireToken: config.roapi_token_required };
+    }
     return formatYaml(merged, 0);
   }, [fullConfig, config]);
 
@@ -278,6 +286,7 @@ export default function SettingsPage() {
       const sourceChanged = config.control_source !== originalConfig?.control_source;
       const debugChanged = config.debug !== originalConfig?.debug;
       const roapiChanged = config.roapi_enabled !== originalConfig?.roapi_enabled;
+      const tokenChanged = config.roapi_token_required !== originalConfig?.roapi_token_required;
       let next = { ...config };
       let unread = false;
 
@@ -291,7 +300,7 @@ export default function SettingsPage() {
       // Live-apply enable, control source and ROAPI via the comms RPC. The
       // handler persists to YAML and bounces only the comms subsystem — no
       // daemon restart needed.
-      if (retry || enableChanged || sourceChanged || roapiChanged) {
+      if (retry || enableChanged || sourceChanged || roapiChanged || tokenChanged) {
         // The RPC always writes enable and control source. Read them first, so
         // that one the user did not change goes back as the node has it now,
         // not as it was when this page loaded.
@@ -302,6 +311,7 @@ export default function SettingsPage() {
         };
         // Left out means unchanged.
         if (roapiChanged) req.roapiEnabled = config.roapi_enabled;
+        if (tokenChanged) req.roapiTokenRequired = config.roapi_token_required;
 
         try {
           await commsClient.updateCommsConfig(req);
@@ -321,6 +331,7 @@ export default function SettingsPage() {
               control_source: sourceChanged ? undefined : controlSourceToString(now.controlSource),
               roapi_available: undefined,
               roapi_enabled: roapiChanged ? undefined : now.roapiEnabled,
+              roapi_token_required: tokenChanged ? undefined : now.roapiTokenRequired,
             }),
           }));
           // Kept but not running, it has to be sent again. A request the node
@@ -435,12 +446,17 @@ export default function SettingsPage() {
     config.comms_enabled !== originalConfig.comms_enabled ||
     config.control_source !== originalConfig.control_source ||
     config.roapi_enabled !== originalConfig.roapi_enabled ||
+    config.roapi_token_required !== originalConfig.roapi_token_required ||
     config.debug !== originalConfig.debug
   );
 
   // Undefined when the node's comms settings could not be read.
   const roapiKnown = config.roapi_enabled !== undefined;
   const roapiUsable = roapiSelectable(config.control_source, originalConfig);
+  // A node whose login is off asks for no token, whatever the setting says.
+  const showTokenSwitch = authEnabled && roapiUsable
+    && config.roapi_enabled === true
+    && config.roapi_token_required !== undefined;
   const showRoapiStatus = roapiUsable
     && originalConfig?.roapi_enabled === true
     && originalConfig.roapi_available === true
@@ -622,6 +638,26 @@ export default function SettingsPage() {
                       Not available with this control source.
                     </span>
                   )}
+                </div>
+              )}
+
+              {showTokenSwitch && (
+                <div className="lat-field">
+                  <label htmlFor="roapi-token-required">Require access token</label>
+                  <LatToggle
+                    id="roapi-token-required"
+                    className="settings-roapi-toggle"
+                    role="switch"
+                    aria-checked={config.roapi_token_required}
+                    aria-describedby="roapi-token-hint"
+                    checked={config.roapi_token_required}
+                    onChange={(v) => setConfig(c => ({ ...c, roapi_token_required: v }))}
+                  />
+                  <span id="roapi-token-hint" className="lat-hint">
+                    {config.roapi_token_required
+                      ? 'The device needs the token in roapi.token on the node.'
+                      : 'Any device that can reach this node can connect and talk.'}
+                  </span>
                 </div>
               )}
             </div>

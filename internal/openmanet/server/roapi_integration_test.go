@@ -60,6 +60,8 @@ comms:
     enable: true
 `
 
+const roapiLocked = roapiOn + "    requireToken: true\n"
+
 // ── the node ─────────────────────────────────────────────────────────────────
 
 // testServer is the real API server with the real ROAPI engine on a fake node.
@@ -660,14 +662,58 @@ func TestRoapi_Refusals(t *testing.T) {
 	})
 }
 
-func TestRoapi_Auth(t *testing.T) {
+// TestRoapi_OpenByDefault shows whom a node lets in that requires a login but no token: every
+// device, whatever it sends, and only into the stream.
+func TestRoapi_OpenByDefault(t *testing.T) {
+	const (
+		stream   = roapiv1connect.RoapiServiceStreamAudioProcedure
+		status   = roapiv1connect.RoapiServiceGetRoapiStatusProcedure
+		settings = "/openmanet.comms.v1.CommsService/GetCommsConfig"
+		other    = "/openmanet.roapi.v1.RoapiService/Other"
+	)
+
+	srv := startServer(t, serverOptions{auth: true})
+	client, _ := srv.transport(t)
+
+	credentials := map[string]http.Header{
+		"nothing":             nil,
+		"empty token":         bearer(""),
+		"wrong token":         bearer("wrong"),
+		"token":               bearer(srv.token),
+		"session":             bearer(srv.session),
+		"session in a cookie": cookie(srv.session),
+		"old session":         cookie("gone"),
+	}
+	for name, header := range credentials {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, http.StatusOK, srv.post(t, client, stream, header).StatusCode)
+		})
+	}
+
+	assert.EqualValues(t, len(credentials), srv.comms.counters().Sessions, "each was a session")
+
+	for _, path := range []string{status, settings, other, "/"} {
+		for _, name := range []string{"nothing", "wrong token", "token", "old session"} {
+			assert.Equal(t, http.StatusUnauthorized, srv.post(t, client, path, credentials[name]).StatusCode, "%s, %s", path, name)
+		}
+	}
+
+	assert.Equal(t, http.StatusOK, srv.post(t, client, status, credentials["session"]).StatusCode)
+
+	d := srv.open(t, nil)
+	d.send(t, hello("gateway"))
+	assert.NotNil(t, d.receive(t).GetReady())
+	d.startTalk(t, 1)
+}
+
+func TestRoapi_TokenRequired(t *testing.T) {
 	const (
 		stream   = roapiv1connect.RoapiServiceStreamAudioProcedure
 		status   = roapiv1connect.RoapiServiceGetRoapiStatusProcedure
 		settings = "/openmanet.comms.v1.CommsService/GetCommsConfig"
 	)
 
-	srv := startServer(t, serverOptions{auth: true})
+	srv := startServer(t, serverOptions{auth: true, settings: roapiLocked})
 	client, _ := srv.transport(t)
 
 	tests := map[string]struct {
@@ -702,8 +748,8 @@ func TestRoapi_Auth(t *testing.T) {
 		})
 	}
 
-	t.Run("auth off", func(t *testing.T) {
-		open := startServer(t, serverOptions{})
+	t.Run("login off", func(t *testing.T) {
+		open := startServer(t, serverOptions{settings: roapiLocked})
 		d := open.open(t, nil)
 		d.send(t, hello("gateway"))
 		assert.NotNil(t, d.receive(t).GetReady())
@@ -746,15 +792,17 @@ func (s *testServer) post(t *testing.T, client *http.Client, path string, header
 	return response
 }
 
-// TestRoapi_OnlyOnePath shows that no other spelling of the path leads to the stream. The
-// caller has a login session, so everything but the stream's own path lets it in.
+// TestRoapi_OnlyOnePath shows that no other spelling of the path leads to the stream. On a
+// node that requires the token the caller has a login session, so everything but the
+// stream's own path lets it in. On a node that does not, it has nothing, and only the
+// stream's own path lets it in.
 func TestRoapi_OnlyOnePath(t *testing.T) {
 	const (
 		service = "/openmanet.roapi.v1.RoapiService"
 		stream  = service + "/StreamAudio"
 	)
 
-	srv := startServer(t, serverOptions{auth: true})
+	srv := startServer(t, serverOptions{auth: true, settings: roapiLocked})
 	client, _ := srv.transport(t)
 
 	tests := map[string]struct {
@@ -787,6 +835,24 @@ func TestRoapi_OnlyOnePath(t *testing.T) {
 	}
 
 	assert.Zero(t, srv.comms.counters().Sessions, "no request got a session")
+
+	open := startServer(t, serverOptions{auth: true})
+	client, _ = open.transport(t)
+
+	var sessions int64
+
+	for name, tt := range tests {
+		want := http.StatusUnauthorized
+
+		if tt.want == http.StatusUnauthorized { // another spelling that HTTP itself takes for the same path
+			want = http.StatusOK
+			sessions++
+		}
+
+		assert.Equal(t, want, open.post(t, client, tt.path, nil).StatusCode, "no token required: %s", name)
+	}
+
+	assert.EqualValues(t, sessions, open.comms.counters().Sessions)
 }
 
 // TestRoapi_LoginFirst shows that the stream's own route changes nothing for the others: a
@@ -801,25 +867,37 @@ func TestRoapi_LoginFirst(t *testing.T) {
 }
 
 // TestRoapi_HTTP1 shows that a device that speaks HTTP/1.1 is told so at once. It keeps
-// its request open, as a stream does.
+// its request open, as a stream does. A web page speaks HTTP/1.1 to the node too, so this
+// also keeps web pages out while no token is required, whichever protocol they try.
 func TestRoapi_HTTP1(t *testing.T) {
+	const connectProto = "application/connect+proto"
+
+	locked := startServer(t, serverOptions{auth: true, settings: roapiLocked, readTimeout: tooLong})
 	srv := startServer(t, serverOptions{auth: true, readTimeout: tooLong})
 
 	for name, tt := range map[string]struct {
-		token string
-		want  int
+		srv         *testServer
+		token       string
+		contentType string
+		want        int
 	}{
-		"with the token": {srv.token, http.StatusHTTPVersionNotSupported},
-		"without it":     {"", http.StatusUnauthorized},
+		"with the token":      {locked, locked.token, connectProto, http.StatusHTTPVersionNotSupported},
+		"without it":          {locked, "", connectProto, http.StatusUnauthorized},
+		"none required":       {srv, "", connectProto, http.StatusHTTPVersionNotSupported},
+		"none, Connect JSON":  {srv, "", "application/connect+json", http.StatusHTTPVersionNotSupported},
+		"none, gRPC":          {srv, "", "application/grpc", http.StatusHTTPVersionNotSupported},
+		"none, gRPC-Web":      {srv, "", "application/grpc-web+proto", http.StatusHTTPVersionNotSupported},
+		"none, no stream":     {srv, "", "application/proto", http.StatusHTTPVersionNotSupported},
+		"none, a web's guess": {srv, "", "text/plain", http.StatusHTTPVersionNotSupported},
 	} {
 		t.Run(name, func(t *testing.T) {
-			conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", strings.TrimPrefix(srv.url, "http://"))
+			conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", strings.TrimPrefix(tt.srv.url, "http://"))
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = conn.Close() })
 			require.NoError(t, conn.SetDeadline(time.Now().Add(soon)))
 
 			_, err = io.WriteString(conn, "POST "+roapiv1connect.RoapiServiceStreamAudioProcedure+" HTTP/1.1\r\nHost: node\r\n"+
-				"Content-Type: application/connect+proto\r\nAuthorization: Bearer "+tt.token+"\r\nTransfer-Encoding: chunked\r\n\r\n")
+				"Content-Type: "+tt.contentType+"\r\nAuthorization: Bearer "+tt.token+"\r\nTransfer-Encoding: chunked\r\n\r\n")
 			require.NoError(t, err)
 
 			response, err := http.ReadResponse(bufio.NewReader(conn), nil)
@@ -838,9 +916,6 @@ func TestRoapi_HTTP1(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), soon)
 		defer cancel()
 
-		ctx, call := connect.NewClientContext(ctx)
-		call.RequestHeader().Set("Authorization", "Bearer "+srv.token)
-
 		stream, err := client.StreamAudio(ctx)
 		require.NoError(t, err)
 
@@ -848,6 +923,8 @@ func TestRoapi_HTTP1(t *testing.T) {
 		require.Error(t, err)
 		assert.NoError(t, ctx.Err(), "the answer comes before the time is up")
 	})
+
+	assert.Zero(t, srv.comms.counters().Sessions, "nobody got a session")
 }
 
 func TestRoapi_ClosedByDevice(t *testing.T) {
@@ -1137,6 +1214,91 @@ func TestRoapi_SettingsChange(t *testing.T) {
 	srv.connect(t, "gateway").startTalk(t, 1)
 }
 
+// TestRoapi_TokenBecomesRequired requires the token while devices without one are there. None
+// may stay or get in, not even one that has opened its stream before and says hello after.
+func TestRoapi_TokenBecomesRequired(t *testing.T) {
+	srv := startServer(t, serverOptions{auth: true, readTimeout: tooLong})
+	httpClient, _ := srv.transport(t)
+	settings := commsv1connect.NewCommsServiceClient(httpClient, srv.url)
+
+	setRequired := func(token bool) {
+		t.Helper()
+
+		ctx, call := connect.NewClientContext(t.Context())
+		call.RequestHeader().Set("Authorization", "Bearer "+srv.session)
+
+		_, err := settings.UpdateCommsConfig(ctx, &commsv1.UpdateCommsConfigRequest{EnableComms: true, RoapiTokenRequired: &token})
+		assert.NoError(t, err)
+	}
+
+	connected := srv.open(t, nil)
+	connected.send(t, hello("connected"))
+	assert.NotNil(t, connected.receive(t).GetReady())
+
+	early := srv.open(t, nil)
+	earlyWithToken := srv.open(t, bearer(srv.token))
+
+	eventually(t, func() bool { return handlersRunning() == 3 }, "the streams are open")
+	setRequired(true)
+
+	_, err := connected.receiveEnd(t)
+	assertRefused(t, connect.CodeUnavailable, "stopped", err)
+
+	early.send(t, hello("early"))
+	_, err = early.receiveEnd(t)
+	assertRefused(t, connect.CodeUnauthenticated, "access token", err)
+	assert.Zero(t, srv.comms.counters().Sessions, "it never had the session")
+
+	earlyWithToken.send(t, hello("early"))
+	assert.NotNil(t, earlyWithToken.receive(t).GetReady(), "it has the token")
+
+	late := srv.open(t, nil)
+	_, err = late.receiveEnd(t)
+	assertCode(t, connect.CodeUnauthenticated, err)
+
+	setRequired(false)
+	_, err = earlyWithToken.receiveEnd(t)
+	assertRefused(t, connect.CodeUnavailable, "stopped", err)
+
+	again := srv.open(t, nil)
+	again.send(t, hello("again"))
+	assert.NotNil(t, again.receive(t).GetReady(), "no token is required any more")
+}
+
+// TestRoapi_AsksForTheTokenLast requires the token while the stream asks for the engine. The
+// engine that it gets may be the new one, so it has to look at the token after that.
+func TestRoapi_AsksForTheTokenLast(t *testing.T) {
+	var required atomic.Bool
+
+	srv := startHandler(t, spyCodec{}, handlers.WithResponseController, func(s *handlers.RoapiService) {
+		s.Service = func() *comms.Service {
+			required.Store(true)
+
+			return comms.Default()
+		}
+		s.Allowed = func(http.Header) bool { return !required.Load() }
+	})
+
+	d := srv.open(t, nil)
+	d.send(t, hello("gateway"))
+	_, err := d.receiveEnd(t)
+	assertRefused(t, connect.CodeUnauthenticated, "access token", err)
+	assert.Zero(t, srv.comms.counters().Sessions)
+}
+
+// handlersRunning returns how many streams have reached StreamAudio.
+func handlersRunning() int {
+	count := 0
+
+	for _, stack := range streamGoroutines() {
+		if strings.Contains(stack, "RoapiService).StreamAudio(") {
+			count++
+		}
+	}
+
+	return count
+}
+
 // TestRoapi_Compression checks that the node sends everything as it is. To compress costs a
 // small router much more than all else that it does with a frame. It still understands a
 // device that compresses. Every ConnectRPC client says that it accepts gzip.
@@ -1396,7 +1558,7 @@ func (c spyCodec) Unmarshal(data []byte, v any) error {
 }
 
 // startHandler serves the handler alone. wrap is what stands between it and the server.
-func startHandler(t *testing.T, codec connect.Codec, wrap func(http.Handler) http.Handler) *testServer {
+func startHandler(t *testing.T, codec connect.Codec, wrap func(http.Handler) http.Handler, changes ...func(*handlers.RoapiService)) *testServer {
 	t.Helper()
 
 	srv := &testServer{node: newFakeNode(), log: &fakeLog{}}
@@ -1405,8 +1567,12 @@ func startHandler(t *testing.T, codec connect.Codec, wrap func(http.Handler) htt
 	require.NoError(t, srv.comms.Enable())
 	t.Cleanup(srv.comms.Disable)
 
-	_, handler := roapiv1connect.NewRoapiServiceHandler(
-		&handlers.RoapiService{Log: log, Service: comms.Default}, connect.WithCodec(codec))
+	service := &handlers.RoapiService{Log: log, Service: comms.Default, Allowed: func(http.Header) bool { return true }}
+	for _, change := range changes {
+		change(service)
+	}
+
+	_, handler := roapiv1connect.NewRoapiServiceHandler(service, connect.WithCodec(codec))
 
 	listening := httptest.NewUnstartedServer(wrap(handler))
 	listening.Config.Protocols = new(http.Protocols)

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,8 @@ import (
 	_ "unsafe" // for go:linkname
 
 	"connectrpc.com/connect"
+	roapiv1 "github.com/openmanet/openmanetd/internal/api/openmanet/roapi/v1"
+	"github.com/openmanet/openmanetd/internal/api/openmanet/roapi/v1/roapiv1connect"
 	batmanadv "github.com/openmanet/openmanetd/internal/batman-adv"
 	"github.com/openmanet/openmanetd/internal/testutil/roapidevice"
 	"github.com/openmanet/openmanetd/internal/util/board"
@@ -52,9 +55,18 @@ func TestStart(t *testing.T) {
 		t.Skipf("this machine has names of mesh nodes in %s, which the daemon would empty", batmanadv.BatHostsFilePath)
 	}
 
+	t.Run("no token by default", func(t *testing.T) { testStart(t, true, false) })
+	t.Run("token required", func(t *testing.T) { testStart(t, true, true) })
+	t.Run("token required, but login off", func(t *testing.T) { testStart(t, false, true) })
+}
+
+func testStart(t *testing.T, login, tokenSetting bool) {
+	t.Helper()
+
 	const enough = 5 * time.Second // for each step; an open stream would hold up the stop for 10 s
 
-	d := startDaemon(t)
+	tokenRequired := login && tokenSetting
+	d := startDaemon(t, login, tokenSetting)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 6*enough)
 	defer cancel()
@@ -64,10 +76,20 @@ func TestStart(t *testing.T) {
 
 	assert.EqualValues(t, 3, device.Ready().GetActiveTalkgroup())
 
+	// The first device holds the only session, which a device learns once it is let in.
+	want := connect.CodeResourceExhausted
+	if tokenRequired {
+		want = connect.CodeUnauthenticated
+	}
+
 	for name, token := range map[string]string{"no token": "", "wrong token": "wrong"} {
 		_, err := roapidevice.Dial(ctx, d.url, token)
-		assert.Equal(t, connect.CodeUnauthenticated, connect.CodeOf(err), name)
+		assert.Equal(t, want, connect.CodeOf(err), name)
 	}
+
+	client := roapiv1connect.NewRoapiServiceClient(http.DefaultClient, d.url)
+	_, err := client.GetRoapiStatus(ctx, &roapiv1.GetRoapiStatusRequest{})
+	assert.Equal(t, login, connect.CodeOf(err) == connect.CodeUnauthenticated, "everything else takes the login: %v", err)
 
 	require.NoError(t, d.process.Signal(syscall.SIGTERM))
 
@@ -86,7 +108,12 @@ func TestStart(t *testing.T) {
 	}
 
 	assert.Zero(t, d.busCalls.Load(), "the Bluetooth adapter belongs to somebody else")
-	assert.False(t, strings.Contains(d.output.String(), d.token(t)), "the token is never logged")
+
+	if tokenRequired {
+		assert.False(t, strings.Contains(d.output.String(), d.token(t)), "the token is never logged")
+	} else {
+		assert.NoFileExists(t, filepath.Join(d.dir, "roapi.token"), "nobody needs one")
+	}
 
 	saved := viper.New()
 	saved.SetConfigFile(filepath.Join(d.dir, "config.yml"))
@@ -121,14 +148,21 @@ type daemon struct {
 	url      string // of the API
 	output   lockedBuffer
 	busCalls atomic.Int32 // connections to the system's D-Bus, where the Bluetooth adapter is
+
+	tokenRequired bool
 }
 
-func startDaemon(t *testing.T) *daemon {
+func startDaemon(t *testing.T, login, tokenSetting bool) *daemon {
 	t.Helper()
 
-	d := &daemon{dir: t.TempDir(), exited: make(chan struct{})}
+	d := &daemon{dir: t.TempDir(), exited: make(chan struct{}), tokenRequired: login && tokenSetting}
 	addresses := freeAddresses(t, 3)
 	d.url = "http://" + addresses[0]
+
+	lock := "" // the key is missing, as on a new node
+	if tokenSetting {
+		lock = "    requireToken: true\n"
+	}
 
 	path := filepath.Join(d.dir, "config.yml")
 	require.NoError(t, os.WriteFile(path, fmt.Appendf(nil, `
@@ -142,7 +176,7 @@ frontend:
 alfred:
   enable: false
 auth:
-  enable: true
+  enable: %t
 terminal:
   enable: false
 bluetooth:
@@ -152,7 +186,7 @@ comms:
   controlSource: none
   roapi:
     enable: true
-`, filepath.Join(d.dir, "openmanet.db"), addresses[0], d.url, addresses[1], addresses[2]), 0o600))
+%s`, filepath.Join(d.dir, "openmanet.db"), addresses[0], d.url, addresses[1], addresses[2], login, lock), 0o600))
 
 	bus := d.listenOnBus(t)
 	program, err := os.Executable()
@@ -230,12 +264,18 @@ func (d *daemon) token(t *testing.T) string {
 	return strings.TrimSpace(string(token))
 }
 
-// dial connects a radio device as soon as the daemon lets it, and selects talk group 3.
+// dial connects a radio device as soon as the daemon lets it, and selects talk group 3. The
+// device sends the token if there is one.
 func (d *daemon) dial(ctx context.Context, t *testing.T) *roapidevice.Device {
 	t.Helper()
 
 	for {
-		device, err := roapidevice.Dial(ctx, d.url, d.token(t), roapidevice.WithTalkgroup(3))
+		var token string
+		if d.tokenRequired {
+			token = d.token(t)
+		}
+
+		device, err := roapidevice.Dial(ctx, d.url, token, roapidevice.WithTalkgroup(3))
 		if err == nil {
 			return device
 		}

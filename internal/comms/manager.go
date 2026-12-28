@@ -137,8 +137,8 @@ func (m *CommsManager) SetLinkProbe(p LinkProbe) {
 	m.linkProbe = p
 }
 
-// SetRoapiPrepare installs what gets the access token for ROAPI ready each time
-// comms starts with ROAPI. It applies from the next Enable; call it before the
+// SetRoapiPrepare installs what gets the access token for ROAPI ready, if devices
+// need one, each time comms starts with ROAPI. It applies from the next Enable; call it before the
 // first one.
 func (m *CommsManager) SetRoapiPrepare(fn func() error) {
 	m.mu.Lock()

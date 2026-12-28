@@ -1,16 +1,20 @@
 package openmanet
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/openmanet/openmanetd/internal/auth"
 	"github.com/openmanet/openmanetd/internal/comms"
 	"github.com/openmanet/openmanetd/internal/comms/roapi"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -80,29 +84,93 @@ func TestStopAPI(t *testing.T) {
 }
 
 func TestPrepareRoapiToken(t *testing.T) {
-	t.Run("next to the config file", func(t *testing.T) {
-		dir := t.TempDir()
+	const (
+		open   = "devices connect without an access token"
+		locked = "devices need the access token"
+	)
+
+	// comms calls prepare each time that it starts with ROAPI on.
+	start := func(t *testing.T, path string, required *bool) (token *auth.TokenFile, prepare func() (string, error)) {
+		t.Helper()
+
+		var log bytes.Buffer
+
 		parts := &fakeParts{}
-		token := prepareRoapiToken(parts, filepath.Join(dir, "config.yml"))
+		token = prepareRoapiToken(parts, path, func() bool { return *required }, zerolog.New(&log))
 		require.NotNil(t, parts.prepare, "comms prepares the token")
 
-		require.NoError(t, parts.prepare())
-		assert.FileExists(t, filepath.Join(dir, "roapi.token"))
+		return token, func() (string, error) {
+			log.Reset()
+
+			err := parts.prepare()
+
+			return log.String(), err
+		}
+	}
+
+	t.Run("none before one is required", func(t *testing.T) {
+		dir, required := t.TempDir(), false
+		file := filepath.Join(dir, "roapi.token")
+		token, prepare := start(t, filepath.Join(dir, "config.yml"), &required)
+
+		log, err := prepare()
+		require.NoError(t, err)
+		assert.Contains(t, log, open)
+		assert.NotContains(t, log, locked)
+		assert.NoFileExists(t, file)
+
+		required = true
+		log, err = prepare()
+		require.NoError(t, err)
+		assert.Contains(t, log, locked)
+		assert.Contains(t, log, file, "where it is")
+		assert.NotContains(t, log, open)
+		assert.FileExists(t, file)
+
 		// Not NotEmpty, which would print the token.
-		assert.True(t, token.Token() != "", "the server gets the token that comms has prepared") //nolint:testifylint // see above
+		first := token.Token()
+		assert.True(t, first != "", "the server gets the token that comms has prepared") //nolint:testifylint // see above
+		assert.False(t, strings.Contains(log, first), "the token is never logged")
+
+		required = false
+		_, err = prepare()
+		require.NoError(t, err)
+		assert.FileExists(t, file, "the devices have this token")
+
+		required = true
+		_, err = prepare()
+		require.NoError(t, err)
+		assert.True(t, token.Token() == first, "off and on again keeps the token")
+	})
+
+	t.Run("damaged", func(t *testing.T) {
+		dir, required := t.TempDir(), true
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "roapi.token"), []byte("short"), 0o600))
+
+		_, prepare := start(t, filepath.Join(dir, "config.yml"), &required)
+		log, err := prepare()
+		require.Error(t, err)
+		assert.Empty(t, log, "comms logs the error; nobody can connect")
+
+		required = false
+		_, err = prepare()
+		require.NoError(t, err, "nobody needs the file")
 	})
 
 	t.Run("without a config file", func(t *testing.T) {
-		dir := t.TempDir()
+		dir, required := t.TempDir(), true
 		t.Chdir(dir)
 
-		parts := &fakeParts{}
-		prepareRoapiToken(parts, "")
-		require.NotNil(t, parts.prepare, "comms prepares the token")
-		require.Error(t, parts.prepare())
+		_, prepare := start(t, "", &required)
+		_, err := prepare()
+		require.Error(t, err)
 
 		left, err := os.ReadDir(dir)
 		require.NoError(t, err)
 		assert.Empty(t, left, "nothing is created in the working directory")
+
+		required = false
+		_, err = prepare()
+		require.NoError(t, err)
 	})
 }

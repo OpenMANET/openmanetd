@@ -553,7 +553,7 @@ func TestRoapi_PrepareFailureIsNotFatal(t *testing.T) {
 		{name: "works"},
 		{
 			name: "fails", err: errors.New("no space left"),
-			want: []string{"error: comms: the access token for Radio over API could not be prepared; devices are refused while sign-in is required"},
+			want: []string{"error: comms: the access token for Radio over API could not be prepared; devices are refused"},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

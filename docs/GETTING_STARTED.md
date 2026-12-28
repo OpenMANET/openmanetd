@@ -118,9 +118,11 @@ comms:
     enable: true
 ```
 
-The device needs an access token, which the node writes to `roapi.token` next to
-its config file. The protocol, the rules that a device must follow, and the
-settings are in [roapi.md](roapi.md).
+Any device that can reach the node can then connect and talk. On a network that you
+share with others, also turn on "Require access token" on the Settings page
+(`requireToken: true` under `roapi`). The device then needs the token that the node
+writes to `roapi.token` next to its config file. The protocol, the rules that a
+device must follow, and the settings are in [roapi.md](roapi.md).
 
 A gateway whose device program uses the node's own Bluetooth adapter also needs
 `bluetooth.managed: false`, or openmanetd powers the adapter off. See

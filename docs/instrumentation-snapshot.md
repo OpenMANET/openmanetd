@@ -274,7 +274,7 @@ resets them. A frame is 20 ms of audio, 50 a second.
 | `connected` | bool | `true` while a device holds the session: from just before the node sends it `Ready` until the session ends. One device at a time. |
 | `headset_on` | bool | `true` while the headset at the node takes part: its button and its sound card are open. `false` while it is missing or being opened, and always with control source `none`. |
 | `sessions` | count | Times a device took the session, also one then turned away (unknown talk group, or `Ready` not sent). Rising steadily: a device keeps reconnecting. For why, see `roapi: device left`, or at debug level `roapi: stream refused`. |
-| `sessions_refused` | count | Devices turned away because another device held the session (debug log: `roapi: device refused`). A refusal before that point is **not** counted: no token or a wrong one, no `Hello` or a bad one, comms off or ROAPI not available, or the engine stopping. |
+| `sessions_refused` | count | Devices turned away because another device held the session (debug log: `roapi: device refused`). A refusal before that point is **not** counted: no token or a wrong one where the node requires it, no `Hello` or a bad one, comms off or ROAPI not available, or the engine stopping. |
 | `device_talks` | count | Talks that the device was granted. A second request during a granted talk is not a new talk. |
 | `mesh_talks` | count | Node talks of a talk group of the mesh that the node started to the device. |
 | `headset_talks` | count | Node talks of the headset that the node started to the device. |

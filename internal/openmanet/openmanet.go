@@ -80,8 +80,11 @@ func Start(staticFS fs.FS) {
 	// The probe must be set before the first Enable, or that run has no watcher.
 	commsManager.SetLinkProbe(newLinkProbe(batctlSnapshotter))
 
-	// Set before the first Enable too, or that run has no token for the radio device.
-	roapiTokenFile := prepareRoapiToken(commsManager, cfg.GetConfigFilePath())
+	// Set before the first Enable too, or that run has no token for the radio device. The
+	// servers go by the same settings. They keep the login as it is now, so this does too.
+	authEnabled := cfg.GetAuthEnable()
+	roapiTokenFile := prepareRoapiToken(commsManager, cfg.GetConfigFilePath(),
+		func() bool { return authEnabled && cfg.GetCommsRoapiRequireToken() }, logger.GetLogger("comms"))
 
 	bluetoothManager, stopBluetooth := startConfiguredBluetooth(ctx, commsManager, cfg, logger.GetLogger("bluetooth"))
 
@@ -238,7 +241,7 @@ func Start(staticFS fs.FS) {
 		authenticator auth.Authenticator
 	)
 
-	if cfg.GetAuthEnable() {
+	if authEnabled {
 		sessionStore = auth.NewSessionStore(
 			time.Duration(cfg.GetAuthSessionMaxAgeSecs())*time.Second,
 			cfg.GetAuthSessionMaxSize(),
@@ -293,7 +296,7 @@ func Start(staticFS fs.FS) {
 		SessionStore:        sessionStore,
 		Authenticator:       authenticator,
 		Sysupgrade:          sysupgradeMgr,
-		AuthEnabled:         cfg.GetAuthEnable(),
+		AuthEnabled:         authEnabled,
 		RoapiToken:          roapiTokenFile.Token,
 		SetupUCIReader:      setupReader,
 		SetupSnapshotter:    setupSnapshotter,
@@ -338,7 +341,7 @@ func Start(staticFS fs.FS) {
 
 	termMgr := buildTerminalManager(cfg, log)
 
-	frontendServer := frontend.NewFrontendServer(ctx, cfg, staticFS, sessionStore, cfg.GetAuthEnable(), termMgr)
+	frontendServer := frontend.NewFrontendServer(ctx, cfg, staticFS, sessionStore, authEnabled, termMgr)
 
 	go func() {
 		if err := frontendServer.Run(ctx); err != nil {
@@ -368,17 +371,31 @@ func Start(staticFS fs.FS) {
 	os.Exit(0)
 }
 
-// prepareRoapiToken returns the file with the radio device's access token, and has comms
-// load it before it starts ROAPI. The file lies next to the config file. Without a config
-// file there is no place for it. ROAPI then runs without a token, and devices are refused
-// while sign-in is required.
-func prepareRoapiToken(c interface{ SetRoapiPrepare(func() error) }, configPath string) *auth.TokenFile {
+// prepareRoapiToken returns the file with the radio device's access token. Each time that
+// comms starts ROAPI, it logs whether devices need the token, and has it loaded if they do.
+// The file is made then, not before. It lies next to the config file. Without a config file
+// there is no place for it, and devices that need a token are refused.
+func prepareRoapiToken(c interface{ SetRoapiPrepare(func() error) }, configPath string, required func() bool, log zerolog.Logger) *auth.TokenFile {
 	token := &auth.TokenFile{}
 	if configPath != "" {
 		token.Path = filepath.Join(filepath.Dir(configPath), "roapi.token")
 	}
 
-	c.SetRoapiPrepare(token.Ensure)
+	c.SetRoapiPrepare(func() error {
+		if !required() {
+			log.Info().Msg("comms: Radio over API is on; devices connect without an access token")
+
+			return nil
+		}
+
+		if err := token.Ensure(); err != nil {
+			return fmt.Errorf("prepare the access token: %w", err)
+		}
+
+		log.Info().Str("file", token.Path).Msg("comms: Radio over API is on; devices need the access token")
+
+		return nil
+	})
 
 	return token
 }

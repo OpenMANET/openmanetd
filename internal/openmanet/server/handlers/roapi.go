@@ -44,6 +44,9 @@ type RoapiService struct {
 	Log          zerolog.Logger
 	Service      func() *comms.Service // the running comms service, nil while there is none
 	CommsManager comms.CommsLifecycle
+	// Allowed reports whether the header of a request lets a device in now. The route of
+	// StreamAudio has asked it before, but the answer may have changed.
+	Allowed func(header http.Header) bool
 }
 
 // audioStream is the node's end of a StreamAudio call.
@@ -165,6 +168,12 @@ func (s *RoapiService) StreamAudio(ctx context.Context, stream *audioStream) err
 
 	// Asked once, because comms may restart at any time and make a new engine.
 	service := s.Service()
+
+	// The device was let in up to helloTimeout ago. Only after Service: whoever turns the
+	// setting on saves it and then restarts comms, which ends a session with the old engine.
+	if !s.Allowed(stream.RequestHeader()) {
+		return s.refuse(stream, connect.NewError(connect.CodeUnauthenticated, errors.New("the node now requires its access token")))
+	}
 
 	engine := service.Roapi()
 	if engine == nil {

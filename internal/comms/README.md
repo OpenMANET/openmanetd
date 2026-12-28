@@ -833,8 +833,10 @@ warning and refuses devices.
 
 What the node does while ROAPI is active:
 
-- **Access token.** Each time that comms starts, it loads the device's token
-  from `roapi.token` next to the config file, or creates it. See
+- **Access token.** By default a device needs none. With
+  `comms.roapi.requireToken: true` and the login on, comms loads the device's token
+  from `roapi.token` next to the config file each time that it starts, or creates
+  it. The API server looks at the setting for every connection. See
   [API Authentication](../../docs/api-authentication.md#the-roapi-device-token).
 - **Talk group.** The node saves the last selection in `comms.roapi.talkgroup`
   once it has stood for 3 s, and when comms stops. A power cut within those 3 s
@@ -875,6 +877,7 @@ up to 3 times. A press of the button before the headset is ready starts no talk.
 
 | Level | Message | Meaning |
 |---|---|---|
+| info | `comms: Radio over API is on; devices connect without an access token`, `comms: Radio over API is on; devices need the access token` | At each start of comms. `file` says where the token is |
 | info | `roapi: device connected`, `roapi: device left` | With the device's name, version and address, and the reason why it left |
 | error | `roapi: stream cannot be served` | A fault inside openmanetd: the stream's connection cannot be controlled. The device gets `Internal`. Please report it |
 | info | `comms: headset ready` | The button and the sound card are open |
@@ -882,14 +885,14 @@ up to 3 times. A press of the button before the headset is ready starts no talk.
 | info | `comms: talk of the headset has reached its limit` | The time limit, with a device connected |
 | warn | `roapi: device talk stopped at the time limit`, `roapi: talk to the device stopped at the time limit` | The same for a talk of the device, and for one sent to it |
 | warn | `comms: Radio over API is on, but it does not work with this control source` | See the table above |
-| error | `comms: the access token for Radio over API could not be prepared; devices are refused while sign-in is required` | `error` says why. A damaged token file is not replaced: delete it and restart comms |
+| error | `comms: the access token for Radio over API could not be prepared; devices are refused` | `error` says why. A damaged token file is not replaced: delete it and restart comms. Only while a token is required |
 | warn | `comms: the talk group saved for Radio over API does not exist on this node` | The node starts with its usual talk group |
 | warn | `comms: the talk group for Radio over API was not saved` | The config file could not be written. The selection counts until comms restarts |
 | error | `comms: Radio over API ended by itself; comms stops` | Must not happen. Please report it |
 
 At debug level the node also logs why it refuses a device: `roapi: device
-refused` and `roapi: stream refused`. A wrong or missing token is not logged; the
-device gets HTTP 401.
+refused` and `roapi: stream refused`. If a token is required, a wrong or missing one
+is not logged; the device gets HTTP 401.
 
 ---
 

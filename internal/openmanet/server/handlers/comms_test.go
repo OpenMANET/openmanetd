@@ -391,6 +391,36 @@ func TestCommsConfig_Roapi(t *testing.T) {
 		assert.False(t, resp.GetRoapiEnabled())
 	})
 
+	t.Run("token", func(t *testing.T) {
+		cfg := setupCommsTestConfig(t, "comms:\n  controlSource: openvlm\n  roapi:\n    enable: true\n")
+		svc := &handlers.CommsService{Cfg: cfg, Log: zerolog.Nop()}
+		on, off := true, false
+
+		for _, step := range []struct {
+			name string
+			set  *bool
+			want bool
+		}{
+			{"left out on a new node", nil, false},
+			{"on", &on, true},
+			{"left out", nil, true},
+			{"off", &off, false},
+		} {
+			_, err := svc.UpdateCommsConfig(ctx, &commsv1.UpdateCommsConfigRequest{
+				EnableComms:        true,
+				ControlSource:      commsv1.ControlSource_CONTROL_SOURCE_OPENVLM,
+				RoapiTokenRequired: step.set,
+			})
+			require.NoError(t, err, step.name)
+
+			resp, err := svc.GetCommsConfig(ctx, &emptypb.Empty{})
+			require.NoError(t, err, step.name)
+			require.NotNil(t, resp.RoapiTokenRequired, "only a node without the setting leaves it out")
+			assert.Equal(t, step.want, resp.GetRoapiTokenRequired(), step.name)
+			assert.True(t, resp.GetRoapiEnabled(), step.name)
+		}
+	})
+
 	availability := []struct {
 		name, yaml string
 		want       bool

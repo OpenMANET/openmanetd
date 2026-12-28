@@ -38,6 +38,9 @@ comms:
   # and not with bluetoothPtt.
   # roapi:
   #   enable: false         # accept a ROAPI device; default false
+  #   requireToken: false   # ask the device for the token in roapi.token beside this
+  #                         # file; default false: any device that reaches the API
+  #                         # port may connect and talk
   #   talkgroup: 1          # talk group [1-32] restored at start; saved by the daemon
   #   maxTalkSeconds: 60    # longest single talk by the device [10-600]; default 60
   # DSCP marking for outgoing voice (RTP/RTCP). 46 = EF (default): voice

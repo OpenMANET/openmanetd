@@ -63,26 +63,37 @@ func (f *TokenFile) Token() string {
 	return f.token
 }
 
-// NewBearerMiddleware returns HTTP middleware that accepts only
-// "Authorization: Bearer <token()>". Session cookies and login sessions are not
-// accepted, and an empty server token refuses every request. When enabled is
-// false the middleware is a no-op.
-func NewBearerMiddleware(token func() string, enabled bool) func(http.Handler) http.Handler {
+// NewBearerCheck returns a check of a request's header. While required says so, it accepts
+// only "Authorization: Bearer <token()>". Session cookies and login sessions are not
+// accepted then, and an empty server token refuses every request. Otherwise it accepts any
+// header. It asks both functions each time.
+func NewBearerCheck(token func() string, required func() bool) func(http.Header) bool {
+	return func(header http.Header) bool {
+		if !required() {
+			return true
+		}
+
+		want := token()
+
+		return want != "" && subtle.ConstantTimeCompare([]byte(bearerToken(header)), []byte(want)) == 1
+	}
+}
+
+// NewBearerMiddleware returns HTTP middleware that refuses every request whose header is not
+// allowed, as NewBearerCheck says.
+func NewBearerMiddleware(allowed func(http.Header) bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if enabled {
-				want := token()
-				if want == "" || subtle.ConstantTimeCompare([]byte(bearerToken(r)), []byte(want)) != 1 {
-					// An HTTP/1.1 server first reads the rest of the request, unless it closes the
-					// connection. A stream has no end, so its caller would wait for the read timeout.
-					if r.ProtoMajor == 1 {
-						w.Header().Set("Connection", "close")
-					}
-
-					writeUnauthorized(w)
-
-					return
+			if !allowed(r.Header) {
+				// An HTTP/1.1 server first reads the rest of the request, unless it closes the
+				// connection. A stream has no end, so its caller would wait for the read timeout.
+				if r.ProtoMajor == 1 {
+					w.Header().Set("Connection", "close")
 				}
+
+				writeUnauthorized(w)
+
+				return
 			}
 
 			next.ServeHTTP(w, r)

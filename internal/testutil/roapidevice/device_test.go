@@ -252,6 +252,19 @@ func TestDevice_Hello(t *testing.T) {
 	})
 }
 
+// Most nodes ask for no token.
+func TestDevice_NoToken(t *testing.T) {
+	onNode(t, func(t *testing.T, n *fakeNode) {
+		n.setDeaf(true) // which is enough to see the request
+
+		_, err := roapidevice.Dial(t.Context(), "http://node", "", n.throughMemory())
+		require.Equal(t, connect.CodeUnavailable, connect.CodeOf(err))
+
+		_, tokens := n.attempts()
+		assert.Equal(t, []string{""}, tokens, "no header")
+	})
+}
+
 func TestDevice_Heartbeat(t *testing.T) {
 	onNode(t, func(t *testing.T, n *fakeNode) {
 		n.connect(t)

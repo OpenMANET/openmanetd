@@ -112,8 +112,8 @@ type ownTalk struct {
 	open     bool // not refused and not stopped, so its audio counts
 }
 
-// Dial opens a session with the node at baseURL and returns once the node is ready. The
-// session lasts until ctx ends, or Close is called, or either side drops it.
+// Dial opens a session with the node at baseURL and returns once the node is ready. It sends
+// the token unless that is empty, because most nodes ask for none. The session lasts until ctx ends, or Close is called, or either side drops it.
 func Dial(ctx context.Context, baseURL, token string, options ...Option) (*Device, error) {
 	s := settings{dial: (&net.Dialer{}).DialContext}
 	for _, option := range options {
@@ -144,7 +144,10 @@ func Dial(ctx context.Context, baseURL, token string, options ...Option) (*Devic
 	context.AfterFunc(ctx, d.line.close)
 
 	ctx, call := connect.NewClientContext(ctx)
-	call.RequestHeader().Set("Authorization", "Bearer "+token)
+
+	if token != "" {
+		call.RequestHeader().Set("Authorization", "Bearer "+token)
+	}
 
 	stream, err := client.StreamAudio(ctx)
 	if err != nil {

@@ -377,9 +377,9 @@ func (cfg *CommsConfig) prepareSoundCard() {
 	cfg.applyMixerStartup(nil)
 }
 
-// prepareRoapi gets the access token ready, or says why ROAPI does not run although it is
-// turned on. Without a token comms runs all the same. The RPC then refuses devices, but only
-// while sign-in is required.
+// prepareRoapi gets the access token ready if devices need one, or says why ROAPI does not
+// run although it is turned on. If the token fails, comms runs all the same, and the RPC
+// refuses devices.
 func (cfg *CommsConfig) prepareRoapi() {
 	if !cfg.roapiActive() {
 		if cfg.RoapiEnable {
@@ -396,7 +396,7 @@ func (cfg *CommsConfig) prepareRoapi() {
 
 	if err := cfg.RoapiPrepare(); err != nil {
 		cfg.Log.Error().Err(err).
-			Msg("comms: the access token for Radio over API could not be prepared; devices are refused while sign-in is required")
+			Msg("comms: the access token for Radio over API could not be prepared; devices are refused")
 	}
 }
 

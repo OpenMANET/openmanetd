@@ -308,7 +308,8 @@ CommsConfig
 │                                                   says whether ROAPI runs
 ├── RoapiMaxTalk              time.Duration         longest single talk
 ├── RoapiTalkgroup            int                   to start with, 0 = unset
-├── RoapiPrepare              func() error          loads the access token
+├── RoapiPrepare              func() error          loads the access token, if
+│                                                   devices need one
 ├── SaveRoapiTalkgroup        func(int) error       once a selection has stood
 │                                                   for 3 s, and at stop
 │
@@ -601,7 +602,8 @@ Start(ctx)
   │       expands BluetoothAudioDeviceHint, applies ROIP defaults
   │
   ├─ 3. cfg.prepareRoapi()
-  │       ROAPI active → RoapiPrepare (access token; an error is logged)
+  │       ROAPI active → RoapiPrepare (access token, if devices need one;
+  │                                    an error is logged)
   │       turned on but not available → one Warn
   │
   ├─ 3a. control.DetectAndSetALSACard(cfg.Log)        (openvlm/roip only;
@@ -2134,7 +2136,11 @@ is about how the parts fit together.
 - **`handlers.RoapiService`** ([server/handlers/roapi.go](../openmanet/server/handlers/roapi.go))
   translates between the messages of the RPC and those of the engine, and ends
   the stream. It decides nothing about talks. The stream has a route of its own
-  in the API server, which takes the device token instead of the login.
+  in the API server, which skips the login. It asks for the device token only
+  while `comms.roapi.requireToken` and `auth.enable` are on: once when the call
+  comes in, and again after the hello, when the handler has its engine. The save
+  that turns the setting on then restarts comms, so no session without a token
+  outlives it.
 - **`roapi.Engine`** holds the sessions, the talk rules, the limits and the
   counters. `Engine.Run` is the only goroutine that touches the state of a talk
   and the only caller of `Deps`, every `Source` and the `Speaker`, so no talk rule

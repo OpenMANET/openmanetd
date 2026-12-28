@@ -38,10 +38,12 @@ func persistCases() []persistCase {
 		},
 		{
 			"comms", "comms config",
-			func(c *Config) error { return c.PersistCommsConfig(false, "nanoptt", &off) },
+			func(c *Config) error {
+				return c.PersistCommsConfig(false, "nanoptt", &RoapiSettings{Enable: &off, RequireToken: &off})
+			},
 			strings.NewReplacer("comms:\n    enable: true", "comms:\n    enable: false",
 				"controlSource: web", "controlSource: nanoptt",
-				"roapi:\n        enable: true", "roapi:\n        enable: false"),
+				"roapi:\n        enable: true", "roapi:\n        enable: false", "requireToken: true", "requireToken: false"),
 		},
 		{
 			"comms without ROAPI", "comms config",

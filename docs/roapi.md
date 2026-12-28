@@ -38,9 +38,9 @@ call is `/openmanet.roapi.v1.RoapiService/StreamAudio`.
 **Transport.** HTTP/2 without TLS (h2c). Two-way streams do not work over
 HTTP/1.1, so your client must speak HTTP/2 from the first byte ("prior
 knowledge"). To a call over HTTP/1.1 the node answers HTTP 505, which connect-go
-reports as `Unknown`, and closes the connection. With a wrong token it answers
-401 first. It accepts the Connect and gRPC protocols, so a ConnectRPC or gRPC
-library generated from the proto files works.
+reports as `Unknown`, and closes the connection. If it requires a token and yours is
+wrong, it answers 401 first. It accepts the Connect and gRPC protocols, so a
+ConnectRPC or gRPC library generated from the proto files works.
 
 - **Set no time limit on the call**, neither a deadline nor a timeout of the HTTP
   client. It would end the session in the middle of whatever goes on.
@@ -59,27 +59,37 @@ library generated from the proto files works.
 
 Without TLS, the token and the audio are not encrypted by the connection itself.
 
-**Token.** Send it as a request header:
+**Token.** By default the node asks for none: any device that can reach the node's
+API port can connect, listen and talk. Whoever runs the node can require an access
+token with "Require access token" on the Settings page, or with
+`comms.roapi.requireToken` in the config file. Then send it as a request header:
 
 ```
 Authorization: Bearer <token>
 ```
 
-- The node creates the token when comms starts with ROAPI on. It is in the file
-  `roapi.token`, next to openmanetd's `config.yml`
+- **Let the user of your program enter a token, but do not insist on one.** A node
+  that asks for none ignores the header, so a device can always send what it has.
+- The node creates the token when comms starts with ROAPI on and a token required.
+  It is in the file `roapi.token`, next to openmanetd's `config.yml`
   (`/etc/openmanetd/roapi.token` on a node). Only root can read it. The file
   holds the token and a line break, which is not part of the token.
 - A program on the node reads that file. For a device elsewhere, an
   administrator copies the token over by hand.
-- **Read the token file at every connection attempt.** The token can be
-  replaced, and the file may not exist yet when your program starts.
-- The token works for `StreamAudio` and nothing else, and `StreamAudio` accepts
-  nothing else. A normal login is refused.
+- **Read the token file at every connection attempt**, if your program runs on the
+  node. The token can be replaced, and the file does not exist until a token is
+  required.
+- The token works for `StreamAudio` and nothing else. While it is required,
+  `StreamAudio` accepts nothing else: a normal login is refused.
 - If authentication is turned off on the node (`auth.enable: false`), no token
-  is needed.
+  is needed, whatever the setting says.
+- Saving the setting on the Settings page restarts comms, which ends a session. A
+  device that connected without a token has to come back with one. After a change in
+  the config file, restart openmanetd. Until then a token that is newly required may
+  not be loaded yet, and every device is refused.
 - To replace the token, delete the file and restart openmanetd.
 - If the node cannot create the file, its log says why, and devices are refused
-  while authentication is on. Make the file by hand then: one line of at least
+  while the token is required. Make the file by hand then: one line of at least
   32 printable ASCII characters without spaces, in a file of at most 4096 bytes.
   Restart openmanetd afterwards. The node never replaces a file that is there.
 - A power cut while the node makes the token can leave a file
@@ -245,7 +255,7 @@ The node refuses a session with:
 
 | Situation | Result |
 |---|---|
-| Wrong or missing token | HTTP 401, which a Connect or gRPC library reports as `Unauthenticated` |
+| Wrong or missing token, if the node requires one | HTTP 401, which a Connect or gRPC library reports as `Unauthenticated`. Only the latter, if the node began to require it between your call and your `hello` |
 | Comms is off, ROAPI is off, or ROAPI is not available with the control source | `FailedPrecondition`, saying which |
 | Comms is on, but could not start or ended by itself | `FailedPrecondition`, `"comms has failed: the node's log has the reason"` |
 | Another device is connected | `ResourceExhausted`, `"in use by <name>"` |
@@ -388,6 +398,7 @@ These are in the node's `config.yml`.
 | Key | Default | Meaning |
 |---|---|---|
 | `comms.roapi.enable` | `false` | Turns ROAPI on. Also on the Settings page. Saving it restarts comms |
+| `comms.roapi.requireToken` | `false` | Whether a device needs the [access token](#connecting). Also on the Settings page while ROAPI is on. Saving it there restarts comms. Takes the same values as `bluetooth.managed` below, and any other value counts as `true` too |
 | `comms.roapi.maxTalkSeconds` | `60` | Longest talk, kept within 10 to 600 |
 | `comms.roapi.talkgroup` | none | Written by the node: the last selected talk group, restored when comms starts. It is written once a selection has stood for 3 s, and when comms stops |
 | `bluetooth.managed` | `true` | Whether openmanetd controls the node's Bluetooth adapters. `false`, `no`, `off` or `0` turns this off, `true`, `yes`, `on` or `1` on, in any case. Any other value counts as `true`, and the log warns about it |

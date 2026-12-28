@@ -298,24 +298,41 @@ func setScalarWithTag(mapping *yaml.Node, key string, value string, tag string) 
 	mapping.Content = append(mapping.Content, keyNode, valueNode)
 }
 
-// PersistCommsConfig updates the comms.enable, comms.controlSource and
-// comms.roapi.enable values in the YAML config file and refreshes the
-// in-memory config state. A nil roapi leaves comms.roapi.enable alone. It
-// preserves comments and key ordering by operating on the yaml.Node tree.
-func (c *Config) PersistCommsConfig(enable bool, controlSource string, roapi *bool) error {
+// RoapiSettings are the comms.roapi settings that PersistCommsConfig saves. It
+// leaves alone what is nil.
+type RoapiSettings struct {
+	Enable       *bool
+	RequireToken *bool
+}
+
+// PersistCommsConfig updates the comms.enable and comms.controlSource values
+// and those of roapi, which may be nil, in the YAML config file and refreshes
+// the in-memory config state. It preserves comments and key ordering by
+// operating on the yaml.Node tree.
+func (c *Config) PersistCommsConfig(enable bool, controlSource string, roapi *RoapiSettings) error {
 	values := map[string]any{"comms.enable": enable, "comms.controlSource": controlSource}
-	if roapi != nil {
-		values["comms.roapi.enable"] = *roapi
+	saved := make(map[string]bool, 2)
+
+	if roapi != nil && roapi.Enable != nil {
+		saved["enable"] = *roapi.Enable
+	}
+
+	if roapi != nil && roapi.RequireToken != nil {
+		saved["requireToken"] = *roapi.RequireToken
+	}
+
+	for key, value := range saved {
+		values["comms.roapi."+key] = value
 	}
 
 	return c.persist("comms config",
-		func(doc *yaml.Node) error { return setCommsConfig(doc, enable, controlSource, roapi) },
+		func(doc *yaml.Node) error { return setCommsConfig(doc, enable, controlSource, saved) },
 		values)
 }
 
 // setCommsConfig finds or creates the comms section in the YAML document and
-// sets the enable and controlSource keys, and roapi.enable when roapi is set.
-func setCommsConfig(doc *yaml.Node, enable bool, controlSource string, roapi *bool) error {
+// sets the enable and controlSource keys, and those of roapi in its own section.
+func setCommsConfig(doc *yaml.Node, enable bool, controlSource string, roapi map[string]bool) error {
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
 		return fmt.Errorf("unexpected YAML structure: expected document node")
 	}
@@ -333,13 +350,17 @@ func setCommsConfig(doc *yaml.Node, enable bool, controlSource string, roapi *bo
 	setScalarValue(commsMapping, "enable", fmt.Sprintf("%t", enable))
 	setScalarWithTag(commsMapping, "controlSource", controlSource, "!!str")
 
-	if roapi != nil {
-		roapiMapping, err := findOrCreateMapping(commsMapping, "roapi")
-		if err != nil {
-			return err
-		}
+	if len(roapi) == 0 {
+		return nil
+	}
 
-		setScalarValue(roapiMapping, "enable", strconv.FormatBool(*roapi))
+	roapiMapping, err := findOrCreateMapping(commsMapping, "roapi")
+	if err != nil {
+		return err
+	}
+
+	for _, key := range slices.Sorted(maps.Keys(roapi)) {
+		setScalarValue(roapiMapping, key, strconv.FormatBool(roapi[key]))
 	}
 
 	return nil

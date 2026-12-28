@@ -33,6 +33,7 @@ comms:
     roapi:
         enable: true
         talkgroup: 2
+        requireToken: true
     audio:
         speakerVolume: 40
         micVolume: 30

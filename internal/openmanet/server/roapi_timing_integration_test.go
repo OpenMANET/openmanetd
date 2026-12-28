@@ -430,7 +430,7 @@ func TestRoapi_DeafSocket(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			inBubble(t, serverOptions{auth: tt.token != ""}, func(t *testing.T, srv *testServer) {
+			inBubble(t, serverOptions{auth: tt.token != "", settings: roapiLocked}, func(t *testing.T, srv *testServer) {
 				d := srv.dialRaw(t)
 				d.token = tt.token
 				d.request(t, tt.contentType)

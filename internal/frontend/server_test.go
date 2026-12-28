@@ -414,6 +414,39 @@ func TestBuildAPIProxies_StripsRPCPrefix(t *testing.T) {
 	assert.Equal(t, http.MethodPost, capture.method.Load())
 }
 
+// The API takes a radio device's audio stream over HTTP/2 only, and by default asks it for no
+// login. A web page must not get there through this server, so calls go on over HTTP/1.1,
+// whatever the browser speaks and the API could.
+func TestBuildAPIProxies_UpstreamIsHTTP1(t *testing.T) {
+	reached := make(chan string, 1) // for the one call, so that the handler never waits
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		reached <- r.Proto
+	}))
+	upstream.Config.Protocols = new(http.Protocols)
+	upstream.Config.Protocols.SetHTTP1(true)
+	upstream.Config.Protocols.SetUnencryptedHTTP2(true)
+	upstream.Start()
+	t.Cleanup(upstream.Close)
+
+	rpcProxy, _ := buildAPIProxies(upstream.URL, zerolog.Nop())
+	require.NotNil(t, rpcProxy)
+
+	front := httptest.NewUnstartedServer(rpcProxy)
+	front.EnableHTTP2 = true
+	front.StartTLS()
+	t.Cleanup(front.Close)
+
+	resp, err := front.Client().Post(front.URL+"/rpc/openmanet.roapi.v1.RoapiService/StreamAudio",
+		"application/connect+proto", http.NoBody)
+	require.NoError(t, err)
+
+	defer resp.Body.Close()
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "HTTP/2.0", resp.Proto, "the browser's side")
+	assert.Equal(t, "HTTP/1.1", <-reached, "the API's side")
+}
+
 func TestBuildAPIProxies_AuthPassthroughWithSetCookie(t *testing.T) {
 	upstream, capture := newProxyUpstream(t, `{"username":"root","token":"abc"}`,
 		http.Header{"Set-Cookie": []string{"session=abc; Path=/; HttpOnly; SameSite=Lax"}})

@@ -491,6 +491,7 @@ function saved(overrides = {}) {
     controlSource: ControlSource.OPENVLM,
     roapiEnabled: false,
     roapiAvailable: true,
+    roapiTokenRequired: false,
     ...overrides,
   };
 }
@@ -504,6 +505,7 @@ async function renderSaved(overrides = {}) {
 }
 
 const roapiSwitch = () => screen.getByRole('switch', { name: 'Radio over API' });
+const tokenSwitch = () => screen.queryByRole('switch', { name: 'Require access token' });
 const sourceList = () => screen.getByRole('button', { name: 'Control Source' });
 const statusLine = () => screen.queryByRole('group', { name: 'Radio over API device' });
 
@@ -693,6 +695,219 @@ describe('TestSettingsRoapiSwitch', () => {
 
     expect(screen.queryByRole('switch', { name: 'Radio over API' })).toBeNull();
     expect(screen.queryByText('Radio over API')).toBeNull();
+  });
+});
+
+const ANYBODY = 'Any device that can reach this node can connect and talk.';
+const NEEDS_TOKEN = 'The device needs the token in roapi.token on the node.';
+
+describe('TestSettingsRoapiToken', () => {
+  it('comes with ROAPI, and is off until it is turned on', async () => {
+    await renderSaved();
+    expect(tokenSwitch()).toBeNull();
+    expect(screen.queryByText(ANYBODY)).toBeNull();
+
+    fireEvent.click(roapiSwitch());
+
+    expect(tokenSwitch()).toHaveAttribute('aria-checked', 'false');
+    expect(tokenSwitch()).toHaveAccessibleDescription(ANYBODY);
+    // Below the switch that it belongs to.
+    expect(roapiSwitch().compareDocumentPosition(tokenSwitch())).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it.each([
+    ['any device', false, ANYBODY],
+    ['the token', true, NEEDS_TOKEN],
+  ])('says who can connect with %s', async (_, roapiTokenRequired, hint) => {
+    await renderSaved({ roapiEnabled: true, roapiTokenRequired });
+
+    expect(tokenSwitch()).toHaveAttribute('aria-checked', String(roapiTokenRequired));
+    expect(tokenSwitch()).toHaveAccessibleDescription(hint);
+    expect(saveButton()).toBeDisabled();
+
+    fireEvent.click(tokenSwitch());
+
+    expect(tokenSwitch()).toHaveAccessibleDescription(roapiTokenRequired ? ANYBODY : NEEDS_TOKEN);
+    expect(screen.getByText('Unsaved changes')).toBeTruthy();
+  });
+
+  it.each([
+    ['ROAPI is off', { roapiEnabled: false, roapiTokenRequired: true }],
+    ['ROAPI is not available', { roapiEnabled: true, roapiAvailable: false, roapiTokenRequired: true }],
+    ['the node does not know the setting', { roapiEnabled: true, roapiTokenRequired: undefined }],
+  ])('is hidden while %s', async (_, held) => {
+    await renderSaved(held);
+
+    expect(roapiSwitch()).toBeTruthy();
+    expect(tokenSwitch()).toBeNull();
+    expect(screen.queryByText(ANYBODY)).toBeNull();
+    expect(screen.queryByText(NEEDS_TOKEN)).toBeNull();
+  });
+
+  it('is hidden while a source without ROAPI is picked', async () => {
+    mockGetRoapiStatus.mockReturnValue(new Promise(() => {})); // not what this is about
+    await renderSaved({ roapiEnabled: true });
+
+    pickSource('web');
+    expect(tokenSwitch()).toBeNull();
+
+    pickSource('nanoptt');
+    expect(tokenSwitch()).toBeTruthy();
+  });
+
+  // The node then asks for no token, whatever the setting says.
+  it('is hidden while the login is off', async () => {
+    authEnabledRef.current = false;
+    await renderSaved({ roapiEnabled: true, roapiTokenRequired: true });
+
+    expect(roapiSwitch()).toBeTruthy();
+    expect(tokenSwitch()).toBeNull();
+    expect(screen.queryByText(NEEDS_TOKEN)).toBeNull();
+  });
+
+  it.each([[false, true], [true, false]])('saves a change from %s to %s alone', async (from, to) => {
+    await renderSaved({ roapiEnabled: true, roapiTokenRequired: from });
+
+    fireEvent.click(tokenSwitch());
+
+    expect(await save()).toEqual({
+      enableComms: true, controlSource: ControlSource.OPENVLM, roapiTokenRequired: to,
+    });
+  });
+
+  it('is saved together with ROAPI', async () => {
+    await renderSaved();
+
+    fireEvent.click(roapiSwitch());
+    fireEvent.click(tokenSwitch());
+
+    expect(await save()).toEqual({
+      enableComms: true, controlSource: ControlSource.OPENVLM, roapiEnabled: true, roapiTokenRequired: true,
+    });
+  });
+
+  it.each([[false], [true]])('leaves %s out when only ROAPI changed', async (roapiTokenRequired) => {
+    await renderSaved({ roapiTokenRequired });
+
+    fireEvent.click(roapiSwitch());
+
+    expect(await save()).toEqual({ enableComms: true, controlSource: ControlSource.OPENVLM, roapiEnabled: true });
+  });
+
+  it('is left out after it was changed back', async () => {
+    await renderSaved({ roapiEnabled: true });
+
+    fireEvent.click(tokenSwitch());
+    fireEvent.click(tokenSwitch());
+    expect(saveButton()).toBeDisabled();
+    fireEvent.click(commsToggle());
+
+    expect(await save()).not.toHaveProperty('roapiTokenRequired');
+  });
+
+  it('takes the node\'s value into the form after a save', async () => {
+    await renderSaved({ roapiEnabled: true });
+    // The token was required elsewhere after this page loaded.
+    mockGetCommsConfig.mockResolvedValue(saved({ roapiEnabled: true, roapiTokenRequired: true }));
+    fireEvent.click(commsToggle());
+
+    expect(await save()).not.toHaveProperty('roapiTokenRequired');
+
+    await waitFor(() => expect(tokenSwitch()).toHaveAttribute('aria-checked', 'true'));
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it('previews the setting once it is on, or in the file', async () => {
+    const { container } = await renderSaved({ roapiEnabled: true });
+    fireEvent.click(screen.getByText('Raw Configuration (YAML)'));
+    const yaml = () => container.querySelector('pre').textContent;
+    expect(yaml()).toContain('  roapi:\n    enable: true\n');
+    expect(yaml()).not.toContain('requireToken');
+
+    fireEvent.click(tokenSwitch());
+
+    expect(yaml()).toContain('  roapi:\n    enable: true\n    requireToken: true\n');
+  });
+
+  it('previews the setting that was turned off over a file that has it', async () => {
+    mockFetchSuccess(HOSTNAME_RESPONSE, { comms: { roapi: { requireToken: true, enable: true, talkgroup: 3 } } });
+    mockGetCommsConfig.mockResolvedValue(saved({ roapiEnabled: true, roapiTokenRequired: true }));
+    const { container } = render(<SettingsPage />);
+    await screen.findByText('OpenMANETd Configuration');
+    fireEvent.click(screen.getByText('Raw Configuration (YAML)'));
+
+    fireEvent.click(tokenSwitch());
+
+    expect(container.querySelector('pre').textContent)
+      .toContain('  roapi:\n    requireToken: false\n    enable: true\n    talkgroup: 3\n');
+  });
+});
+
+// Whoever turned the lock on must not read that it is saved while the node is open.
+describe('TestSettingsRoapiTokenFailedSave', () => {
+  async function failOn(held) {
+    await renderSaved({ roapiEnabled: true });
+    fireEvent.click(tokenSwitch());
+    failUpdate(held);
+    await saveAndFail();
+    expect(tokenSwitch()).toHaveAttribute('aria-checked', 'true');
+  }
+
+  it('is saved again when the node kept it but comms did not start', async () => {
+    await failOn({ roapiEnabled: true, roapiTokenRequired: true });
+
+    expect(screen.queryByText('Unsaved changes')).toBeNull();
+    expect(await saveAgain()).toEqual({ enableComms: true, controlSource: ControlSource.OPENVLM });
+    await waitFor(() => expect(saveButton()).toBeDisabled());
+  });
+
+  it('stays unsaved when the node did not take it', async () => {
+    await failOn({ roapiEnabled: true });
+
+    expect(screen.getByText('Unsaved changes')).toBeTruthy();
+    expect(await saveAgain()).toHaveProperty('roapiTokenRequired', true);
+  });
+
+  it('leaves nothing to send when the node did not take it and it is turned back', async () => {
+    await failOn({ roapiEnabled: true });
+
+    fireEvent.click(tokenSwitch());
+
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it.each([[true], [false]])('is sent as %s when nothing could be read back', async (roapiTokenRequired) => {
+    await failOn(null);
+
+    expect(screen.getByText('Unsaved changes')).toBeTruthy();
+    if (!roapiTokenRequired) fireEvent.click(tokenSwitch());
+
+    expect(await saveAgain({ roapiEnabled: true })).toHaveProperty('roapiTokenRequired', roapiTokenRequired);
+  });
+
+  it('follows the node when something else could not be saved nor read back', async () => {
+    await renderSaved({ roapiEnabled: true });
+    mockGetCommsConfig.mockResolvedValue(saved({ roapiEnabled: true, roapiTokenRequired: true }));
+    pickSource('nanoptt');
+    failUpdate(null);
+    await saveAndFail();
+
+    expect(tokenSwitch()).toHaveAttribute('aria-checked', 'true');
+    expect(await saveAgain({ roapiEnabled: true, roapiTokenRequired: true })).not.toHaveProperty('roapiTokenRequired');
+  });
+
+  it('keeps what was sent when a save cannot be read back', async () => {
+    await renderSaved({ roapiEnabled: true });
+    fireEvent.click(tokenSwitch());
+    mockUpdateCommsConfig.mockImplementationOnce(() => {
+      mockGetCommsConfig.mockRejectedValue(new Error('gone'));
+      return Promise.resolve({});
+    });
+    fireEvent.click(saveButton());
+    await screen.findByText(READ_BACK);
+
+    expect(tokenSwitch()).toHaveAttribute('aria-checked', 'true');
+    expect(saveButton()).toBeDisabled();
   });
 });
 

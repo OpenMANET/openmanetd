@@ -100,6 +100,7 @@ const (
 	DefaultCommsNanoPTTDeviceName                    string = ""
 	DefaultCommsBluetoothPttEnable                   bool   = false
 	DefaultCommsRoapiEnable                          bool   = false
+	DefaultCommsRoapiRequireToken                    bool   = false
 	DefaultBluetoothManaged                          bool   = true
 	DefaultCommsBluetoothPttBluetoothAudioDeviceHint string = ""
 	DefaultCommsBluetoothPttBluetoothInputDevice     string = ""
@@ -240,8 +241,9 @@ type Config struct {
 	rename func(from, to string) error // os.Rename except in tests
 	log    zerolog.Logger
 
-	// The unreadable bluetooth.managed that was warned about last, after "=".
-	bluetoothManagedWarned string
+	// The unreadable values that were warned about last, see yesNo.
+	bluetoothManagedWarned  string
+	roapiRequireTokenWarned string
 
 	// Network, API and frontend.
 	MeshNetInterface             string
@@ -355,6 +357,7 @@ type Config struct {
 	CommsLinkAlertsNoPeersBlock bool
 	CommsLinkAlertsRestoredTone bool
 	CommsRoapiEnable            bool
+	CommsRoapiRequireToken      bool
 }
 
 // New creates a new Config instance with the given viper instance.
@@ -914,7 +917,12 @@ func (c *Config) reload() (warn func()) { //nolint:gocognit,gocyclo
 	c.CommsRoapiMaxTalk = c.clampedSeconds("comms.roapi.maxTalkSeconds",
 		DefaultCommsRoapiMaxTalk, CommsRoapiMaxTalkMin, CommsRoapiMaxTalkMax)
 
-	warn = c.loadBluetoothManaged()
+	var warnToken, warnManaged func()
+
+	c.CommsRoapiRequireToken, warnToken = c.yesNo("comms.roapi.requireToken",
+		DefaultCommsRoapiRequireToken, &c.roapiRequireTokenWarned)
+	c.BluetoothManaged, warnManaged = c.yesNo("bluetooth.managed",
+		DefaultBluetoothManaged, &c.bluetoothManagedWarned)
 
 	// Load auth configuration
 	if c.v.IsSet("auth.enable") {
@@ -988,44 +996,50 @@ func (c *Config) reload() (warn func()) { //nolint:gocognit,gocyclo
 		c.TerminalEnable = DefaultTerminalEnable
 	}
 
-	return warn
+	return func() {
+		warnToken()
+		warnManaged()
+	}
 }
 
-// loadBluetoothManaged reads bluetooth.managed. A value that is no yes or no
-// gives the default, so that a typing mistake does not take Bluetooth away from
-// the daemon. It returns what logs a warning about such a value, once for each
-// new one. The caller holds c.mu.
-func (c *Config) loadBluetoothManaged() (warn func()) {
-	const key = "bluetooth.managed"
-
-	c.BluetoothManaged = DefaultBluetoothManaged
-	warned := ""
+// yesNo reads a setting that is yes or no. unset is what it says without a value.
+// A value that is neither says yes: bluetooth.managed and comms.roapi.requireToken
+// must not change to no because of a typing mistake. It returns what logs a warning
+// about such a value, once for each new one. warned remembers the last, after "=".
+// The caller holds c.mu.
+func (c *Config) yesNo(key string, unset bool, warned *string) (value bool, warn func()) {
 	warn = func() {}
 
-	if raw := c.v.Get(key); raw != nil {
-		text := fmt.Sprint(raw)
+	raw := c.v.Get(key)
+	if raw == nil {
+		*warned = ""
 
-		switch strings.ToLower(text) {
-		case "true", "yes", "on", "1":
-			c.BluetoothManaged = true
-		case "false", "no", "off", "0":
-			c.BluetoothManaged = false
-		default:
-			warned = "=" + text
-		}
+		return unset, warn
+	}
 
-		if warned != "" && warned != c.bluetoothManagedWarned {
-			log := c.log
-			warn = func() {
-				log.Warn().Str("key", key).Str("value", text).
-					Msg("value is not true, false, yes, no, on, off, 1 or 0, the default true is used")
-			}
+	text := fmt.Sprint(raw)
+
+	switch strings.ToLower(text) {
+	case "true", "yes", "on", "1":
+		*warned = ""
+
+		return true, warn
+	case "false", "no", "off", "0":
+		*warned = ""
+
+		return false, warn
+	}
+
+	if last := *warned; last != "="+text {
+		*warned = "=" + text
+		log := c.log
+		warn = func() {
+			log.Warn().Str("key", key).Str("value", text).
+				Msg("value is not true, false, yes, no, on, off, 1 or 0, true is used")
 		}
 	}
 
-	c.bluetoothManagedWarned = warned
-
-	return warn
+	return true, warn
 }
 
 // clampPct clamps v into the [0, 100] percent range.
@@ -1674,6 +1688,16 @@ func (c *Config) GetCommsRoapiEnable() bool {
 	defer c.mu.RUnlock()
 
 	return c.CommsRoapiEnable
+}
+
+// GetCommsRoapiRequireToken reports whether a ROAPI device has to send the
+// node's access token. Defaults to false. It has no effect while the login is
+// off, see GetAuthEnable.
+func (c *Config) GetCommsRoapiRequireToken() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	return c.CommsRoapiRequireToken
 }
 
 // GetCommsRoapiTalkgroup returns the talk group saved for ROAPI, 1 to 32, or

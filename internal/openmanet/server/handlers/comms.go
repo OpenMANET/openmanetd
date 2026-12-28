@@ -122,18 +122,22 @@ func (c *CommsService) GetCommsConfig(_ context.Context, _ *emptypb.Empty) (*com
 		RoapiEnabled:  c.Cfg.GetCommsRoapiEnable(),
 		RoapiAvailable: comms.RoapiAvailable(c.Cfg.GetCommsControlSource(),
 			c.Cfg.GetCommsBluetoothPttEnable()),
+		RoapiTokenRequired: new(c.Cfg.GetCommsRoapiRequireToken()),
 	}, nil
 }
 
-// UpdateCommsConfig updates the EnableComms, ControlSource and, when given,
-// RoapiEnabled settings, persisting them to the config file and applying changes at runtime.
+// UpdateCommsConfig updates the EnableComms, ControlSource and, when given, RoapiEnabled
+// and RoapiTokenRequired settings, persisting them to the config file and applying changes
+// at runtime. That ends a ROAPI session, so no device stays connected without a token once
+// one is required.
 func (c *CommsService) UpdateCommsConfig(_ context.Context, req *commsv1.UpdateCommsConfigRequest) (*commsv1.UpdateCommsConfigResponse, error) {
 	ctrlSrc := protoToControlSource(req.GetControlSource())
 
 	c.updateMu.Lock()
 	defer c.updateMu.Unlock()
 
-	if err := c.Cfg.PersistCommsConfig(req.GetEnableComms(), ctrlSrc, req.RoapiEnabled); err != nil {
+	roapi := &config.RoapiSettings{Enable: req.RoapiEnabled, RequireToken: req.RoapiTokenRequired}
+	if err := c.Cfg.PersistCommsConfig(req.GetEnableComms(), ctrlSrc, roapi); err != nil {
 		c.Log.Error().Err(err).Msg("Failed to persist comms config")
 
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("failed to persist comms config: %w", err))

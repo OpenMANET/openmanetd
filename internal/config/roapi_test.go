@@ -85,12 +85,61 @@ func TestPersistCommsConfig_Roapi(t *testing.T) {
 		c := setupTestConfigFromYAML(t, "comms:\n  enable: false\n")
 
 		for _, want := range []bool{true, false} {
-			require.NoError(t, c.PersistCommsConfig(true, "openvlm", &want))
+			require.NoError(t, c.PersistCommsConfig(true, "openvlm", &RoapiSettings{Enable: &want}))
 			assert.Equal(t, want, c.GetCommsRoapiEnable())
 
 			assert.Equal(t, want, rereadConfig(t, c).GetCommsRoapiEnable())
 		}
 	})
+}
+
+func TestPersistCommsConfig_RoapiRequireToken(t *testing.T) {
+	on, off := true, false
+
+	const saved = "comms:\n    enable: true\n    controlSource: openvlm\n"
+
+	for name, tt := range map[string]struct {
+		before, want string // what follows controlSource
+		roapi        RoapiSettings
+	}{
+		"nothing given":                 {"", "", RoapiSettings{}},
+		"nothing given, keeps the lock": {"    roapi:\n        requireToken: true\n", "    roapi:\n        requireToken: true\n", RoapiSettings{}},
+		"on":                            {"", "    roapi:\n        requireToken: true\n", RoapiSettings{RequireToken: &on}},
+		"off": {
+			"    roapi:\n        requireToken: yes # shared network\n",
+			"    roapi:\n        requireToken: false # shared network\n", RoapiSettings{RequireToken: &off},
+		},
+		"instead of a typing mistake": {
+			"    roapi:\n        requireToken: ture\n", "    roapi:\n        requireToken: true\n", RoapiSettings{RequireToken: &on},
+		},
+		"leaves ROAPI as it is": {
+			"    roapi:\n        enable: true\n        talkgroup: 3\n",
+			"    roapi:\n        enable: true\n        talkgroup: 3\n        requireToken: true\n", RoapiSettings{RequireToken: &on},
+		},
+		"ROAPI leaves it as it is": {
+			"    roapi:\n        requireToken: true\n", "    roapi:\n        requireToken: true\n        enable: false\n",
+			RoapiSettings{Enable: &off},
+		},
+		"both": {"", "    roapi:\n        enable: true\n        requireToken: true\n", RoapiSettings{Enable: &on, RequireToken: &on}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := setupTestConfigFromYAML(t, saved+tt.before)
+
+			require.NoError(t, c.PersistCommsConfig(true, "openvlm", &tt.roapi))
+
+			data, err := os.ReadFile(c.GetConfigFilePath())
+			require.NoError(t, err)
+			assert.Equal(t, saved+tt.want, string(data))
+
+			again := rereadConfig(t, c)
+			assert.Equal(t, again.GetCommsRoapiRequireToken(), c.GetCommsRoapiRequireToken(), "as after a restart")
+			assert.Equal(t, again.GetCommsRoapiEnable(), c.GetCommsRoapiEnable(), "as after a restart")
+
+			if tt.roapi.RequireToken != nil {
+				assert.Equal(t, *tt.roapi.RequireToken, c.GetCommsRoapiRequireToken())
+			}
+		})
+	}
 }
 
 // rereadConfig loads the saved file into a fresh Config, so that nothing comes
@@ -116,7 +165,7 @@ func TestPersist_KeyWithoutValue(t *testing.T) {
 	}{
 		{
 			"roapi enable", "comms:\n  roapi:\n",
-			func(c *Config) error { return c.PersistCommsConfig(true, "openvlm", &on) },
+			func(c *Config) error { return c.PersistCommsConfig(true, "openvlm", &RoapiSettings{Enable: &on}) },
 			func(t *testing.T, c *Config) { assert.True(t, c.GetCommsRoapiEnable()) },
 		},
 		{
@@ -174,7 +223,7 @@ func TestPersist_KeyHoldsData(t *testing.T) {
 	}{
 		{
 			"roapi scalar", "comms:\n  roapi: yes please\n", "roapi",
-			func(c *Config) error { return c.PersistCommsConfig(true, "openvlm", &on) },
+			func(c *Config) error { return c.PersistCommsConfig(true, "openvlm", &RoapiSettings{Enable: &on}) },
 		},
 		{
 			"roapi list", "comms:\n  roapi:\n    - 3\n", "roapi",
@@ -210,7 +259,7 @@ func TestPersist_SectionIsNoMapping(t *testing.T) {
 	after := 30 * time.Second
 
 	blos := func(c *Config) error { return c.PersistBLOSConfig(true) }
-	comms := func(c *Config) error { return c.PersistCommsConfig(true, "openvlm", &on) }
+	comms := func(c *Config) error { return c.PersistCommsConfig(true, "openvlm", &RoapiSettings{Enable: &on}) }
 	talkgroup := func(c *Config) error { return c.PersistCommsRoapiTalkgroup(3) }
 	audio := func(c *Config) error { return c.PersistCommsAudio(&volume, &volume, &on) }
 	alerts := func(c *Config) error { return c.PersistCommsLinkAlerts(&on, &on, &after) }

@@ -83,8 +83,9 @@ type APIServer struct {
 	SetupHostnameSetter handlers.HostnameSetter
 	SetupReloader       system.ServiceReloader
 	SetupRNG            *rand.Rand
-	// RoapiToken returns the only credential that opens a ROAPI stream, or "" while there
-	// is none. Required when AuthEnabled is set.
+	// RoapiToken returns the only credential that opens a ROAPI stream while
+	// comms.roapi.requireToken is on, or "" while there is none. Required when AuthEnabled
+	// is set.
 	RoapiToken  func() string
 	AuthEnabled bool
 }
@@ -294,10 +295,15 @@ func NewAPIServer(cfg APIServer) *APIServer {
 		})
 	}
 
+	// Asked for each device, because the settings page changes it while the server runs.
+	roapiAllowed := auth.NewBearerCheck(cfg.RoapiToken, func() bool {
+		return cfg.AuthEnabled && cfg.Cfg.GetCommsRoapiRequireToken()
+	})
 	roapiPath, roapiHandler := roapiconnect.NewRoapiServiceHandler(&handlers.RoapiService{
 		Log:          cfg.Log,
 		Service:      comms.Default,
 		CommsManager: cfg.CommsManager,
+		Allowed:      roapiAllowed,
 	},
 		connect.WithInterceptors(validateInterceptor),
 		connect.WithReadMaxBytes(roapiMaxMessage),
@@ -328,7 +334,7 @@ func NewAPIServer(cfg APIServer) *APIServer {
 	}
 
 	authMW := auth.NewAPIAuthMiddleware(cfg.SessionStore, cfg.AuthEnabled)
-	bearerMW := auth.NewBearerMiddleware(cfg.RoapiToken, cfg.AuthEnabled)
+	bearerMW := auth.NewBearerMiddleware(roapiAllowed)
 	// The controller goes outside, because a device may not take even the refusal of its token.
 	root := withStreamRoute(handlers.WithResponseController(bearerMW(roapiHandler)), authMW(api))
 

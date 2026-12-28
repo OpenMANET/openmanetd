@@ -288,7 +288,7 @@ func TestBearerMiddleware(t *testing.T) {
 		serverToken string
 		header      string
 		cookie      string
-		disabled    bool
+		notRequired bool
 		want        int
 	}{
 		{name: "right token", serverToken: token, header: "Bearer " + token, want: http.StatusOK},
@@ -301,12 +301,15 @@ func TestBearerMiddleware(t *testing.T) {
 		{name: "no server token, no header", want: http.StatusUnauthorized},
 		{name: "no server token, empty bearer", header: "Bearer ", want: http.StatusUnauthorized},
 		{name: "no server token, any header", header: "Bearer " + token, want: http.StatusUnauthorized},
-		{name: "disabled", disabled: true, want: http.StatusOK},
+		{name: "not required, no header", serverToken: token, notRequired: true, want: http.StatusOK},
+		{name: "not required, wrong token", serverToken: token, header: "Bearer nope", notRequired: true, want: http.StatusOK},
+		{name: "not required, no server token", notRequired: true, want: http.StatusOK},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			mw := auth.NewBearerMiddleware(func() string { return tc.serverToken }, !tc.disabled)
+			mw := auth.NewBearerMiddleware(auth.NewBearerCheck(
+				func() string { return tc.serverToken }, func() bool { return !tc.notRequired }))
 			called := false
 			handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				called = true
@@ -332,11 +335,38 @@ func TestBearerMiddleware(t *testing.T) {
 	}
 }
 
+// The setting may change at any time, and the next request goes by the new one.
+func TestBearerCheck_AsksEachTime(t *testing.T) {
+	var (
+		token    string
+		required bool
+	)
+
+	allowed := auth.NewBearerCheck(func() string { return token }, func() bool { return required })
+	right := http.Header{"Authorization": {"Bearer secret"}}
+
+	assert.True(t, allowed(nil), "nothing is required")
+
+	required = true
+
+	assert.False(t, allowed(nil), "required now")
+	assert.False(t, allowed(right), "the server has no token yet")
+
+	token = "secret"
+
+	assert.True(t, allowed(right), "the server has its token")
+	assert.False(t, allowed(nil), "still required")
+
+	required = false
+
+	assert.True(t, allowed(nil), "nothing is required again")
+}
+
 // An HTTP/1.1 server reads the rest of a request before it answers, unless the answer
 // closes the connection. A stream has no rest to wait for. With HTTP/2 the header would
 // close the connection for the other calls on it too.
 func TestBearerMiddleware_RefusalClosesHTTP1(t *testing.T) {
-	handler := auth.NewBearerMiddleware(func() string { return strings.Repeat("a", 64) }, true)(http.NotFoundHandler())
+	handler := auth.NewBearerMiddleware(func(http.Header) bool { return false })(http.NotFoundHandler())
 
 	for major, want := range map[int]string{1: "close", 2: ""} {
 		req := httptest.NewRequest(http.MethodPost, "/some.Service/Stream", nil)

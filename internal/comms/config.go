@@ -218,8 +218,8 @@ type CommsConfig struct {
 	// to the mixer's own logger when that is nil. The field is nil only when
 	// no mixer is wired (tests, frontend-only mode).
 	AudioMixerStartup func(log *zerolog.Logger)
-	// RoapiPrepare gets the access token for ROAPI ready. Start calls it once, only while
-	// ROAPI is active. Its error is logged, so it must not contain the token.
+	// RoapiPrepare gets the access token for ROAPI ready, if devices need one. Start calls it
+	// once, only while ROAPI is active. Its error is logged, so it must not contain the token.
 	RoapiPrepare func() error
 	// SaveRoapiTalkgroup saves the talk group that was selected last, while ROAPI is
 	// active. It is called from one goroutine at a time and may take a while.

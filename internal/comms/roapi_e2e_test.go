@@ -84,7 +84,9 @@ comms:
   controlSource: openvlm
   roapi:
     enable: true
+    requireToken: true
 `
+	// A node with the default settings, which asks the device for no token.
 	withoutHeadset = `
 meshNetInterface: lo
 comms:
@@ -143,7 +145,13 @@ func newNode(t *testing.T, settings string) (*node, *config.Config) {
 	}
 
 	n.headset.plugIn()
-	n.manager.SetRoapiPrepare(n.token.Ensure)
+	n.manager.SetRoapiPrepare(func() error {
+		if !cfg.GetCommsRoapiRequireToken() {
+			return nil
+		}
+
+		return n.token.Ensure()
+	})
 	n.manager.UseBench(n.bench(n.headset.openSound))
 
 	require.NoError(t, n.manager.Enable())
