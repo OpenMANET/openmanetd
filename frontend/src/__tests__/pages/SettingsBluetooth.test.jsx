@@ -174,6 +174,52 @@ describe('SettingsBluetooth', () => {
     expect(screen.getByText(/play a test tone, then choose Use this PTT/)).toBeVisible();
   });
 
+  it('follows the adapter the node powered, not the first one, while Bluetooth is on', async () => {
+    const second = { path: '/org/bluez/hci1', address: 'CC:DD', name: 'USB adapter', powered: true };
+    const device = { path: '/org/bluez/hci1/dev_1', controllerPath: second.path, name: 'BS-22', address: '41:42:86:99:1D:61', supported: true };
+    fetchBluetoothStatus.mockResolvedValue({ ...offStatus, enabled: true, connectionAllowed: true, controllers: [...offStatus.controllers, second], accessories: [device] });
+    render(<SettingsBluetooth />);
+    expect(await screen.findByRole('button', { name: 'Pair and connect' })).toBeVisible();
+    expect(screen.getByText('Adapter').nextSibling).toHaveTextContent('USB adapter');
+    expect(screen.getByLabelText('Bluetooth adapter')).toHaveValue(second.path);
+  });
+
+  it('keeps a connected saved PTT out of the found list while its audio is still coming up', async () => {
+    const device = { path: '/org/bluez/hci0/dev_41_42_86_99_1D_61', controllerPath: '/org/bluez/hci0', name: 'BS-22', address: readyStatus.savedDeviceAddress, supported: true, paired: true, connected: true };
+    fetchBluetoothStatus.mockResolvedValue({
+      ...offStatus, enabled: true, connectionAllowed: true, selectedDevicePath: device.path,
+      savedDeviceAddress: readyStatus.savedDeviceAddress, savedDeviceName: 'BS-22', accessories: [device],
+    });
+    render(<SettingsBluetooth />);
+    expect(await screen.findByText('PTT connected. Getting audio and buttons ready…')).toBeVisible();
+    expect(screen.getAllByText('BS-22')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Connect', exact: true })).toBeNull();
+    expect(screen.queryByText(/^Found/)).toBeNull();
+  });
+
+  it('does not tell the operator to speak while the link of an authorized PTT is not ready', async () => {
+    fetchBluetoothStatus.mockResolvedValue({ ...readyStatus, active: true, ready: false, audioReady: false, hfpReady: false, buttonsReady: false, autoEnable: true });
+    render(<SettingsBluetooth />);
+    expect(await screen.findByText('Link not ready')).toBeVisible();
+    expect(screen.getByText(/Transmission is blocked until audio and buttons are ready/)).toBeVisible();
+    expect(screen.queryByText(/Hold PTT to speak/)).toBeNull();
+    expect(screen.getByText('In use', { selector: '.stepper-label' }).closest('li')).not.toHaveAttribute('aria-current');
+    expect(screen.getAllByText('In use')).toHaveLength(1);
+  });
+
+  it('lets the operator disconnect during setup before any PTT is paired', async () => {
+    fetchBluetoothStatus.mockResolvedValue({ ...offStatus, enabled: true, connectionAllowed: true });
+    render(<SettingsBluetooth />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Disconnect' }));
+    await waitFor(() => expect(executeBluetoothAction).toHaveBeenCalledExactlyOnceWith(Action.DISCONNECT, undefined, expect.any(AbortSignal)));
+  });
+
+  it('keeps the step names for phones and screen readers', async () => {
+    const { container } = render(<SettingsBluetooth />);
+    await screen.findByRole('button', { name: 'Start Bluetooth setup' });
+    expect(container.querySelector('.stepper').classList.contains('stepper-labels')).toBe(true);
+  });
+
   it('guides a first-time setup while Bluetooth is off', async () => {
     render(<SettingsBluetooth />);
     expect(await screen.findByText('Bluetooth is off. It stays off until you start setup.')).toBeVisible();

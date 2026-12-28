@@ -74,25 +74,40 @@ export default function SettingsBluetooth() {
   }
 
   const controllers = status?.controllers || [];
-  const selectedController = controllers.some((item) => item.path === controller) ? controller : controllers[0]?.path || '';
-  const devices = (status?.accessories || []).filter((item) => item.supported && item.controllerPath === selectedController);
   const available = status?.available === true;
   const enabled = status?.enabled === true;
   const active = status?.active === true;
+  const ready = status?.ready === true;
+  const saved = Boolean(status?.savedDeviceAddress);
+  // Transmission needs both: the operator's go-ahead and a verified link. After
+  // a startup reconnect or a dropped link the go-ahead outlives the link.
+  const inUse = active && ready;
+  const linkDown = active && !ready;
+  const selectedController = controllers.some((item) => item.path === controller) ? controller : controllers[0]?.path || '';
+  // The browser's choice only matters while Bluetooth is off. Once it is on,
+  // the node says which adapter is powered (a startup reconnect may have
+  // picked another one).
+  const poweredController = enabled ? controllers.find((item) => item.powered)?.path : '';
+  const currentController = poweredController || selectedController;
+  const devices = (status?.accessories || []).filter((item) => item.supported && item.controllerPath === currentController);
   const working = busy !== '';
   const controlsBlocked = working || statusUnavailable;
   const selected = (status?.accessories || []).find((item) => item.path === status?.selectedDevicePath);
   const selectedName = selected?.name || status?.savedDeviceName || 'Bluetooth PTT';
   const pairing = enabled && !status?.connectionAllowed ? 'Disconnected' : 'Setup';
-  const canChoosePTT = devices.some((device) => !status.ready || device.path !== status.selectedDevicePath);
+  // The saved PTT has its own row once it is connected, including while its
+  // audio and buttons are still coming up; listing it again would offer a
+  // Connect button that restarts setup.
+  const found = devices.filter((device) => !(saved && device.path === status.selectedDevicePath && (ready || device.connected)));
+  const canChoosePTT = found.length > 0;
   const preparingAudio = status?.connectionAllowed && selected?.connected && !status.ready;
   const progress = busy === scanLabel && canChoosePTT
     ? 'PTT found. Choose it below to continue.'
     : busy ? `${busy}…` : preparingAudio && !statusUnavailable ? 'PTT connected. Getting audio and buttons ready…' : '';
-  const stateLabel = statusUnavailable ? 'Checking status' : !available ? 'Unavailable' : !enabled ? 'Off' : active ? 'In use' : status?.ready ? 'Ready to test' : pairing;
+  const stateLabel = statusUnavailable ? 'Checking status' : !available ? 'Unavailable' : !enabled ? 'Off' : inUse ? 'In use' : linkDown ? 'Link not ready' : ready ? 'Ready to test' : pairing;
   const error = !working ? failure : null;
   const begin = () => run('Starting setup', async (signal) => {
-    await executeBluetoothAction(Action.BEGIN_SETUP, { controllerPath: selectedController }, signal);
+    await executeBluetoothAction(Action.BEGIN_SETUP, { controllerPath: currentController }, signal);
     await refresh();
     if (signal.aborted) return;
     setBusy(scanLabel);
@@ -113,29 +128,27 @@ export default function SettingsBluetooth() {
   const activate = () => action(Action.ACTIVATE, 'Activating PTT', undefined, (next) => next?.active);
   const scan = status?.connectionAllowed ? () => action(Action.DISCOVER, scanLabel) : begin;
 
-  const ready = status?.ready === true;
-  const saved = Boolean(status?.savedDeviceAddress);
   const audioOk = status?.audioReady === true && status?.hfpReady === true;
   const buttonsOk = status?.buttonsReady === true;
   const pressed = status?.buttonPressed === true;
   const checksReady = (audioOk ? 1 : 0) + (buttonsOk ? 1 : 0);
-  const step = active ? 3 : ready ? 2 : enabled ? 1 : 0;
-  const chipTone = statusUnavailable ? 'warn' : active ? 'ok' : enabled && available ? '' : 'muted';
+  const step = inUse ? 3 : ready ? 2 : enabled ? 1 : 0;
+  const chipTone = statusUnavailable || linkDown ? 'warn' : inUse ? 'ok' : enabled && available ? '' : 'muted';
   const chipClass = `lat-chip ${chipTone}`.trim();
   const showOff = available && (enabled || working);
-  const adapter = controllers.find((item) => item.path === selectedController);
+  const adapter = controllers.find((item) => item.path === currentController);
   const adapterName = adapter?.name || adapter?.address || '';
-  // The connected PTT is already shown as the saved device above the list.
-  const found = devices.filter((device) => !(saved && ready && device.path === status.selectedDevicePath));
   const noneFound = enabled && devices.length === 0;
-  const guidance = active ? 'PTT in use. Hold PTT to speak to the selected talk group.'
+  const guidance = inUse ? 'PTT in use. Hold PTT to speak to the selected talk group.'
+    : linkDown ? 'This PTT is set for use, but its link is not ready. Transmission is blocked until audio and buttons are ready.'
     : ready ? 'PTT connected. Press and release PTT, play a test tone, then choose Use this PTT.'
       : enabled ? 'Choose your PTT below. Scanning stops after 20 seconds.'
         : 'Bluetooth is off. It stays off until you start setup.';
   const showStale = statusUnavailable && !working;
   const showError = error && !statusUnavailable;
-  const showGuidance = !showStale && !showError && !progress;
-  const linkHint = active ? '' : saved || ready
+  const showGuidance = !showStale && !showError && (!progress || linkDown);
+  const guidanceTone = inUse ? ' ok' : linkDown ? ' warn' : '';
+  const linkHint = inUse ? '' : linkDown ? 'Waiting for the PTT link. Transmission stays blocked until both checks are ready.' : saved || ready
     ? 'Press and release PTT to see the indicator change, then play a tone. Testing does not transmit voice to the mesh.'
     : 'Connect a PTT to run the checks.';
 
@@ -168,12 +181,12 @@ export default function SettingsBluetooth() {
 
         {available ? (
           <section className="lat-panel col-span-all">
-            <Stepper steps={STEPS} currentIndex={step} />
+            <Stepper steps={STEPS} currentIndex={step} labelsOnMobile />
             {showStale ? <div className="lat-alert warn" role="status">Waiting for the radio to respond. Bluetooth status may be out of date.</div> : null}
             {showError && error.uncertain ? <div className="lat-alert warn" role="status">The radio did not confirm that action. Check the status below before trying again.</div> : null}
             {showError && !error.uncertain ? <div className="lat-alert crit" role="alert">{error.message}</div> : null}
             {progress ? <div className="lat-alert" role="status">{progress}</div> : null}
-            {showGuidance ? <div className={`lat-alert${active ? ' ok' : ''}`} role="status">{guidance}</div> : null}
+            {showGuidance ? <div className={`lat-alert${guidanceTone}`} role="status">{guidance}</div> : null}
           </section>
         ) : null}
 
@@ -187,7 +200,7 @@ export default function SettingsBluetooth() {
             {controllers.length > 1 ? (
               <div className="lat-field">
                 <label htmlFor="bluetooth-controller">Bluetooth adapter</label>
-                <select id="bluetooth-controller" className="lat-select" value={selectedController} disabled={enabled || working} onChange={(event) => setController(event.target.value)}>
+                <select id="bluetooth-controller" className="lat-select" value={currentController} disabled={enabled || working} onChange={(event) => setController(event.target.value)}>
                   {controllers.map((item) => <option key={item.path} value={item.path}>{item.name || item.address}</option>)}
                 </select>
               </div>
@@ -245,6 +258,9 @@ export default function SettingsBluetooth() {
             ) : null}
             {noneFound ? <div className="lat-empty">No supported PTT devices found.</div> : null}
             {enabled && !ready ? <div className="lat-hint">Not listed? Check the PTT is in pairing mode and scan again.</div> : null}
+            {status.connectionAllowed && !saved ? (
+              <div className="lat-btnrow"><button type="button" className="lat-btn" disabled={controlsBlocked} onClick={disconnect}>Disconnect</button></div>
+            ) : null}
           </section>
         ) : null}
 

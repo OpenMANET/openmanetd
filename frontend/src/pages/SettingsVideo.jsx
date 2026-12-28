@@ -8,7 +8,7 @@ import './SettingsVideo.css';
 const DASH = '—';
 const DEFAULT_ADAPTIVE = { enabled: false, minKbps: 125, maxKbps: 1100 };
 const TRANSPORTS = [{ value: 'srt', label: 'SRT' }, { value: 'rtsp', label: 'RTSP' }];
-const TRANSFER_LABELS = { open: 'Open', close: 'Closed' };
+const TRANSFER_LABELS = { open: 'opened', close: 'closed' };
 
 function formatBytes(value) {
   if (value == null) return DASH;
@@ -18,6 +18,12 @@ function formatBytes(value) {
   if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`;
   if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
   return `${(n / 1024 ** 3).toFixed(2)} GB`;
+}
+
+// True when every option the page sent reads back the same from the node.
+function sameOptions(sent, stored) {
+  if (!stored) return false;
+  return Object.keys(sent).every((key) => key.startsWith('$') || JSON.stringify(sent[key]) === JSON.stringify(stored[key]));
 }
 
 function formatRtt(value) {
@@ -45,16 +51,24 @@ function CopyField({ id, label, value }) {
 
   useEffect(() => () => clearTimeout(timer.current), []);
 
+  // select() alone does not move focus, and the copy shortcut acts on the
+  // focused element.
+  function selectForCopy() {
+    input.current?.focus();
+    input.current?.select();
+  }
+
   async function copy() {
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(value);
       } else {
-        input.current.select();
+        selectForCopy();
         if (!document.execCommand('copy')) return;
       }
     } catch {
-      input.current?.select();
+      // Leave the URL focused and selected so Ctrl/Cmd+C still copies it.
+      selectForCopy();
       return;
     }
     setCopied(true);
@@ -75,7 +89,13 @@ function CopyField({ id, label, value }) {
 
 function TransferChip({ state }) {
   const open = state === 'open';
-  return <span className={`lat-chip ${open ? 'ok' : 'muted'}`}>{TRANSFER_LABELS[state] ?? 'Unknown'}</span>;
+  const label = TRANSFER_LABELS[state];
+  // Not live state: the node does not report whether a path is open.
+  return (
+    <span className={`lat-chip ${open ? 'ok' : 'muted'}`} title="Last action taken on this page, not live state">
+      {label ? `Last: ${label}` : 'Unknown'}
+    </span>
+  );
 }
 
 export default function SettingsVideo() {
@@ -90,6 +110,7 @@ export default function SettingsVideo() {
   const [busy, setBusy] = useState(false);
   const [source, setSource] = useState('');
   const polling = useRef(false);
+  const transportRefs = useRef([]);
 
   useVisibleInterval(async () => {
     if (polling.current) return;
@@ -148,10 +169,40 @@ export default function SettingsVideo() {
       setDraft((current) => current === draft ? saved : current);
       setSaveNote({ text: 'Video settings saved.' });
     } catch (err) {
-      setSaveNote({ text: err.message, error: true });
+      // The node commits the settings before it reloads the video services, so
+      // a failed save may still have been stored. Read back what it holds.
+      let stored = null;
+      try { stored = await videoClient.getVideoSettings({}); } catch { stored = null; }
+      if (!stored) {
+        setSaveNote({ text: `${err.message} Could not confirm whether the settings were saved.`, error: true });
+      } else {
+        setSettings(stored);
+        if (sameOptions(draft, stored.options)) {
+          // Stored, so nothing is unsaved unless the operator kept editing.
+          setDraft((current) => current === draft ? stored.options : current);
+          setSaveNote({ text: 'Video settings saved.', warning: err.message });
+        } else {
+          setSaveNote({ text: err.message, error: true });
+        }
+      }
     } finally {
       setBusy(false);
     }
+  }
+
+  // Roving-tabindex radio group, as in LinkAlertsPanel: one Tab stop, arrows
+  // move focus to the next or previous option, wrapping, and select it.
+  function onTransportKeyDown(event) {
+    let step = 0;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') step = 1;
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') step = -1;
+    if (step === 0) return;
+    event.preventDefault();
+    const count = TRANSPORTS.length;
+    const focused = transportRefs.current.indexOf(event.target);
+    const next = ((focused === -1 ? transportTabStop : focused) + step + count) % count;
+    transportRefs.current[next]?.focus();
+    change('transport', TRANSPORTS[next].value);
   }
 
   function discard() {
@@ -181,6 +232,8 @@ export default function SettingsVideo() {
     ? `rtsp://${host}:${settings.rtspPort}/${settings.cameraPath}`
     : srt('read', settings.cameraPath);
   const adaptive = draft.adaptive ?? DEFAULT_ADAPTIVE;
+  const transportIdx = TRANSPORTS.findIndex((item) => item.value === draft.transport);
+  const transportTabStop = transportIdx === -1 ? 0 : transportIdx;
   const setAdaptive = (patch) => change('adaptive', { ...adaptive, ...patch });
   const dirty = JSON.stringify(draft) !== JSON.stringify(options);
   const hardwareLocked = settings.softwareAvailable ? draft.resolution === '1440p' : draft.hardwareAcceleration;
@@ -189,6 +242,7 @@ export default function SettingsVideo() {
     : 'Software H.264 encoding is unavailable on this image.';
   const savedOk = saveNote && !saveNote.error;
   const saveError = saveNote?.error ? saveNote.text : '';
+  const saveWarning = saveNote?.warning ?? '';
   const showClean = !dirty && !savedOk;
 
   const savedAdaptive = options.adaptive;
@@ -200,6 +254,11 @@ export default function SettingsVideo() {
   const pushSending = livePush?.state === 'Sending';
   // A uint64 arrives as a BigInt, which React 18 renders as nothing.
   const retransmits = String(livePush?.retransmissions ?? 0);
+
+  // Only a successful status read can say that something is not running.
+  const statusPending = statusError
+    ? <div className="lat-empty">Status unavailable.</div>
+    : !status ? <div className="lat-empty" role="status">Loading…</div> : null;
 
   const connectionsBody = statusError
     ? <div className="lat-alert crit" role="alert">{statusError}</div>
@@ -214,14 +273,16 @@ export default function SettingsVideo() {
         <div className="lat-section">Configuration <span className="note">Saved together · applies the next time the camera starts</span></div>
 
         <form className="video-config" onSubmit={save}>
+          <div className="video-config-panels">
           <section className="lat-panel">
             <div className="panel-head"><h3>Camera playback</h3></div>
             <div className="lat-field">
               <label id="video-transport-label">Preferred transport</label>
-              <div className="lat-seg" role="radiogroup" aria-labelledby="video-transport-label">
-                {TRANSPORTS.map((item) => (
-                  <button key={item.value} type="button" role="radio" aria-checked={draft.transport === item.value}
-                    className={draft.transport === item.value ? 'active' : ''} onClick={() => change('transport', item.value)}>
+              <div className="lat-seg video-transport" role="radiogroup" aria-labelledby="video-transport-label" onKeyDown={onTransportKeyDown}>
+                {TRANSPORTS.map((item, i) => (
+                  <button key={item.value} ref={(el) => { transportRefs.current[i] = el; }} type="button" role="radio"
+                    aria-checked={i === transportIdx} tabIndex={i === transportTabStop ? 0 : -1}
+                    className={i === transportIdx ? 'active' : ''} onClick={() => change('transport', item.value)}>
                     {item.label}
                   </button>
                 ))}
@@ -297,6 +358,7 @@ export default function SettingsVideo() {
               </div>
             ) : null}
           </section>
+          </div>
 
           <div className={`lat-savebar${dirty ? ' dirty' : ''}`}>
             <div className="state" role="status">
@@ -310,10 +372,11 @@ export default function SettingsVideo() {
               <button type="submit" className="lat-btn primary" disabled={busy}>Save video settings</button>
             </div>
           </div>
-          {saveError ? <div className="lat-alert crit lat-span-all" role="alert">{saveError}</div> : null}
+          {saveError ? <div className="lat-alert crit" role="alert">{saveError}</div> : null}
+          {saveWarning ? <div className="lat-alert warn" role="alert">{saveWarning}</div> : null}
         </form>
 
-        <div className="lat-section">Transfers <span className="note">Take effect immediately · close when MediaMTX restarts</span></div>
+        <div className="lat-section">Transfers <span className="note">Take effect immediately · close when MediaMTX restarts · chips show the last action taken here, not live state</span></div>
         {transferNote ? (
           <div className={`lat-alert lat-span-all${transferNote.error ? ' crit' : ''}`} role={transferNote.error ? 'alert' : 'status'}>{transferNote.text}</div>
         ) : null}
@@ -357,6 +420,8 @@ export default function SettingsVideo() {
 
         <section className="lat-panel">
           <div className="panel-head"><h3>Adaptive bitrate</h3></div>
+          {statusPending}
+          {status && !liveAdaptive ? <div className="lat-empty">Adaptive bitrate not running.</div> : null}
           {liveAdaptive ? (
             <>
               <div className="big-num">{liveAdaptive.kbps}<span className="unit">kbit/s target</span></div>
@@ -372,7 +437,7 @@ export default function SettingsVideo() {
                 <div className="kv" key={peer}><span className="k">{peer}</span><span className="v">{hop.hardIfname} via {hop.neighAddress}</span></div>
               ))}
             </>
-          ) : <div className="lat-empty">Adaptive bitrate not running.</div>}
+          ) : null}
         </section>
 
         <section className="lat-panel col-span-all">
@@ -380,6 +445,8 @@ export default function SettingsVideo() {
             <h3>Outgoing push</h3>
             {livePush ? <span className={`lat-chip ${pushSending ? 'ok' : 'warn'}`}><span className="dot" />{livePush.state}</span> : null}
           </div>
+          {statusPending}
+          {status && !livePush ? <div className="lat-empty">No outgoing push.</div> : null}
           {livePush ? (
             <div className="video-stat-grid">
               <div>
@@ -393,7 +460,7 @@ export default function SettingsVideo() {
                 </div>
               ) : null}
             </div>
-          ) : <div className="lat-empty">No outgoing push.</div>}
+          ) : null}
         </section>
       </div>
     </>

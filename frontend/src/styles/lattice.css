@@ -1016,7 +1016,7 @@ input[type="range"].lat-slider:disabled {
   font-size: 9px;
   letter-spacing: 0.18em;
   text-transform: uppercase;
-  color: var(--dim);
+  color: var(--text);
 }
 
 /* Setting row: label and hint on the left, one control on the right. */
@@ -1118,7 +1118,9 @@ input[type="range"].lat-slider:disabled {
 a.lat-btn { display: inline-flex; align-items: center; text-decoration: none; }
 
 /* Action bar for a group of panels saved together. Sticks to the bottom of
-   the scroll area only while there is something to save. */
+   the scroll area only while there is something to save. Sticky positioning
+   is confined to the bar's parent, so put it after the panels inside one
+   block wrapper (the form), not in a grid row of its own. */
 .lat-savebar {
   grid-column: 1 / -1;
   display: flex;
@@ -1187,6 +1189,17 @@ a.lat-btn { display: inline-flex; align-items: center; text-decoration: none; }
   .lat-pair { grid-template-columns: 1fr; }
   .lat-device-actions { width: 100%; }
   .lat-savebar .actions { width: 100%; }
+  /* The mobile shell scrolls the document, where sticky has no scroll box to
+     hold on to, so pin the bar above the fixed bottom tab bar (52px tabs plus
+     its 1px border) instead. */
+  .lat-savebar.dirty {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: calc(53px + env(safe-area-inset-bottom));
+  }
+  /* Room to scroll the last panel clear of the pinned bar. */
+  .lat-body:has(.lat-savebar.dirty) { padding-bottom: 96px; }
   .lat-savebar .actions .lat-btn { flex: 1; }
 
   .lat-tabular .table-scroll { display: none; }

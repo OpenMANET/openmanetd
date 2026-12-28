@@ -27,6 +27,7 @@ describe('ToggleRow', () => {
     expect(toggle).toHaveTextContent('On');
     expect(toggle.classList.contains('on')).toBe(true);
     expect(screen.getByText('Turn off to select 1440p.')).toBeVisible();
+    expect(toggle).toHaveAccessibleDescription('Turn off to select 1440p.');
     fireEvent.click(toggle);
     expect(props.onChange).toHaveBeenCalledExactlyOnceWith(false);
   });
@@ -37,6 +38,7 @@ describe('ToggleRow', () => {
     expect(toggle).toHaveAttribute('aria-checked', 'false');
     expect(toggle).toBeDisabled();
     expect(container.querySelector('.lat-hint')).toBeNull();
+    expect(toggle).not.toHaveAttribute('aria-describedby');
     fireEvent.click(toggle);
     expect(props.onChange).not.toHaveBeenCalled();
   });
