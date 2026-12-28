@@ -65,7 +65,9 @@ describe('SettingsBluetooth', () => {
   it('shows a held PTT on an active headset and allows disconnect without playing a tone', async () => {
     fetchBluetoothStatus.mockResolvedValue({ ...readyStatus, active: true, buttonPressed: true, autoEnable: true });
     render(<SettingsBluetooth />);
-    expect(await screen.findByText('In use')).toBeVisible();
+    // The header chip and the last setup step share this label.
+    expect((await screen.findAllByText('In use'))[0]).toBeVisible();
+    expect(screen.getByText('In use', { selector: '.stepper-label' }).closest('li')).toHaveAttribute('aria-current', 'step');
     expect(screen.getByText('Pressed')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Play test tone' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Use this PTT' })).toBeNull();
@@ -156,6 +158,30 @@ describe('SettingsBluetooth', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Use this PTT' }).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: 'Use this PTT' }));
     await waitFor(() => expect(executeBluetoothAction).toHaveBeenCalledWith(Action.ACTIVATE, undefined, expect.any(AbortSignal)));
+  });
+
+  it('marks the current setup step and lists the connected PTT once', async () => {
+    const device = { path: '/org/bluez/hci0/dev_41_42_86_99_1D_61', controllerPath: '/org/bluez/hci0', name: 'BS-22', address: readyStatus.savedDeviceAddress, supported: true, paired: true, connected: true };
+    const spare = { ...device, path: '/org/bluez/hci0/dev_spare', name: 'Spare PTT', address: '41:42:86:99:1D:62', connected: false };
+    fetchBluetoothStatus.mockResolvedValue({ ...readyStatus, selectedDevicePath: device.path, accessories: [device, spare] });
+    render(<SettingsBluetooth />);
+    expect(await screen.findByText('Connected')).toBeVisible();
+    expect(screen.getByText('Test', { selector: '.stepper-label' }).closest('li')).toHaveAttribute('aria-current', 'step');
+    expect(screen.getAllByText('BS-22')).toHaveLength(1);
+    expect(screen.getByText('Found · 1')).toBeVisible();
+    expect(screen.getByText('Spare PTT')).toBeVisible();
+    expect(screen.getByText('2 / 2 ready')).toBeVisible();
+    expect(screen.getByText(/play a test tone, then choose Use this PTT/)).toBeVisible();
+  });
+
+  it('guides a first-time setup while Bluetooth is off', async () => {
+    render(<SettingsBluetooth />);
+    expect(await screen.findByText('Bluetooth is off. It stays off until you start setup.')).toBeVisible();
+    expect(screen.getByText('Turn on', { selector: '.stepper-label' }).closest('li')).toHaveAttribute('aria-current', 'step');
+    expect(screen.getByText('Waiting for PTT')).toBeVisible();
+    expect(screen.getByText('Connect a PTT to run the checks.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Bluetooth off' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Scan again' })).toBeNull();
   });
 
   it('saves the boot opt-in only after the user selects it', async () => {

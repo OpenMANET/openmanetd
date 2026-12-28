@@ -191,6 +191,8 @@ html, body {
 .lat-chip.warn .dot { background: var(--warn); box-shadow: 0 0 6px var(--warn); }
 .lat-chip.crit { color: var(--crit); border-color: rgba(255, 59, 77, 0.4); }
 .lat-chip.crit .dot { background: var(--crit); box-shadow: 0 0 6px var(--crit); }
+/* Neutral state: off, unknown, not yet reported. */
+.lat-chip.muted { color: var(--muted); border-color: var(--border); }
 
 /* ------------------------------------------------------------------ buttons */
 
@@ -981,6 +983,167 @@ input[type="range"].lat-slider:disabled {
 .yaml-preview .n { color: var(--warn); }
 .yaml-preview .c { color: var(--dim); font-style: italic; }
 
+/* ------------------------------------------------------------------ settings */
+/* Building blocks for settings pages: a section label that groups panels,
+   label/control rows, copyable values, revealed sub-blocks, device rows,
+   numbered instructions, check rows, and the save bar for a group of panels
+   that are saved together. */
+
+/* Section label spanning the body grid. */
+.lat-section {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+.lat-section .note { color: var(--muted); letter-spacing: 0.1em; }
+.lat-section:not(:first-child) { margin-top: 8px; }
+
+/* Full-width row in the body grid for an alert that belongs to a section. */
+.lat-span-all { grid-column: 1 / -1; }
+
+/* Small label above a list inside a panel. */
+.lat-subhead {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+/* Setting row: label and hint on the left, one control on the right. */
+.lat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--border-subtle);
+}
+.lat-row:last-child { border-bottom: none; }
+.lat-row-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.lat-row-label { font-size: 11px; color: var(--text); }
+.lat-row .lat-toggle { align-self: center; flex-shrink: 0; }
+
+/* Read-only value with a copy action. */
+.lat-copy { display: flex; gap: 4px; }
+.lat-copy .lat-input { color: var(--accent); min-width: 0; }
+.lat-copy .lat-btn { flex-shrink: 0; min-height: 36px; }
+
+/* Indented block revealed by the control above it. */
+.lat-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 0 4px 12px;
+  border-left: 1px solid var(--border-hi);
+}
+.lat-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+/* Device row: identity on the left, state and actions on the right. */
+.lat-device {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.lat-device.selected { border-color: var(--border-hi); }
+.lat-device-id { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.lat-device-name { font-size: 12px; color: var(--text); letter-spacing: 0.08em; overflow-wrap: anywhere; }
+.lat-device-addr { font-size: 10px; color: var(--muted); overflow-wrap: anywhere; }
+.lat-device-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
+/* Numbered instruction list. */
+.lat-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: lat-step;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.lat-steps li {
+  counter-increment: lat-step;
+  display: grid;
+  grid-template-columns: 20px 1fr;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text);
+  line-height: 1.5;
+}
+.lat-steps li::before {
+  content: counter(lat-step);
+  color: var(--accent);
+  border: 1px solid var(--border-hi);
+  text-align: center;
+  height: 18px;
+  line-height: 16px;
+  font-size: 10px;
+}
+
+/* Check row: dot and name on the left, state on the right. */
+.lat-checkrow {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px dashed var(--border-subtle);
+  font-size: 11px;
+}
+.lat-checkrow .state {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.lat-checkrow .state.ok { color: var(--ok); }
+.lat-checkrow .state.accent { color: var(--accent); }
+
+/* Row of buttons that wraps. */
+.lat-btnrow { display: flex; flex-wrap: wrap; gap: 6px; }
+a.lat-btn { display: inline-flex; align-items: center; text-decoration: none; }
+
+/* Action bar for a group of panels saved together. Sticks to the bottom of
+   the scroll area only while there is something to save. */
+.lat-savebar {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface-hi);
+  border: 1px solid var(--border-hi);
+}
+.lat-savebar.dirty { position: sticky; bottom: 0; z-index: 5; }
+.lat-savebar .state {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.lat-savebar .state .warn { color: var(--warn); }
+.lat-savebar .state .ok { color: var(--ok); }
+.lat-savebar .actions { display: flex; gap: 6px; }
+
 /* ------------------------------------------------------------------ mobile */
 /* Matches MOBILE_BREAKPOINT in src/constants.js. Below this width the shell
    shows the bottom tab bar, which is the signal that the user is on a touch
@@ -1012,6 +1175,19 @@ input[type="range"].lat-slider:disabled {
     min-height: 44px;
     padding: 8px 14px;
   }
+
+  /* Settings primitives: touch targets and single-column stacking. */
+  .lat-btnrow .lat-btn,
+  .lat-copy .lat-btn,
+  .lat-device-actions .lat-btn,
+  .lat-savebar .lat-btn { min-height: 44px; }
+  .lat-btnrow .lat-btn,
+  .lat-device-actions .lat-btn { flex: 1 1 auto; justify-content: center; }
+  .lat-row .lat-toggle { min-height: 44px; }
+  .lat-pair { grid-template-columns: 1fr; }
+  .lat-device-actions { width: 100%; }
+  .lat-savebar .actions { width: 100%; }
+  .lat-savebar .actions .lat-btn { flex: 1; }
 
   .lat-tabular .table-scroll { display: none; }
   .lat-cardlist {

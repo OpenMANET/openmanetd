@@ -2,9 +2,13 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { Code } from '@connectrpc/connect';
 import { BluetoothAction as Action, fetchBluetoothStatus, executeBluetoothAction, updateBluetoothPreferences } from '../services/bluetoothApi.js';
 import { useVisibleInterval } from '../hooks/useVisibleInterval.js';
+import Stepper from '../components/Stepper.jsx';
+import ToggleRow from '../components/ToggleRow.jsx';
 import './SettingsBluetooth.css';
 
 const scanLabel = 'Scanning for PTT devices';
+const offLabel = 'Turning Bluetooth off';
+const STEPS = ['Turn on', 'Pair PTT', 'Test', 'In use'];
 
 export default function SettingsBluetooth() {
   const [status, setStatus] = useState(null);
@@ -95,7 +99,7 @@ export default function SettingsBluetooth() {
     await executeBluetoothAction(Action.DISCOVER, {}, signal);
   });
   const action = (value, label, fields, confirmed) => run(label, (signal) => executeBluetoothAction(value, fields, signal), confirmed);
-  const off = () => action(Action.OFF, 'Turning Bluetooth off');
+  const off = () => action(Action.OFF, offLabel);
   const connect = (device) => action(Action.CONNECT, device.paired ? 'Connecting PTT' : 'Pairing PTT',
     { devicePath: device.path }, (next) => next?.ready && next.selectedDevicePath === device.path);
   const toggleBoot = () => run('Saving startup preference', (signal) => updateBluetoothPreferences(!status.autoEnable, signal));
@@ -104,63 +108,187 @@ export default function SettingsBluetooth() {
     if (!signal.aborted) setNotice('Listen for a tone from the PTT speaker.');
   });
 
+  const forget = () => action(Action.FORGET, 'Forgetting PTT', undefined, (next) => next && !next.savedDeviceAddress);
+  const disconnect = () => action(Action.DISCONNECT, 'Disconnecting');
+  const activate = () => action(Action.ACTIVATE, 'Activating PTT', undefined, (next) => next?.active);
+  const scan = status?.connectionAllowed ? () => action(Action.DISCOVER, scanLabel) : begin;
+
+  const ready = status?.ready === true;
+  const saved = Boolean(status?.savedDeviceAddress);
+  const audioOk = status?.audioReady === true && status?.hfpReady === true;
+  const buttonsOk = status?.buttonsReady === true;
+  const pressed = status?.buttonPressed === true;
+  const checksReady = (audioOk ? 1 : 0) + (buttonsOk ? 1 : 0);
+  const step = active ? 3 : ready ? 2 : enabled ? 1 : 0;
+  const chipTone = statusUnavailable ? 'warn' : active ? 'ok' : enabled && available ? '' : 'muted';
+  const chipClass = `lat-chip ${chipTone}`.trim();
+  const showOff = available && (enabled || working);
+  const adapter = controllers.find((item) => item.path === selectedController);
+  const adapterName = adapter?.name || adapter?.address || '';
+  // The connected PTT is already shown as the saved device above the list.
+  const found = devices.filter((device) => !(saved && ready && device.path === status.selectedDevicePath));
+  const noneFound = enabled && devices.length === 0;
+  const guidance = active ? 'PTT in use. Hold PTT to speak to the selected talk group.'
+    : ready ? 'PTT connected. Press and release PTT, play a test tone, then choose Use this PTT.'
+      : enabled ? 'Choose your PTT below. Scanning stops after 20 seconds.'
+        : 'Bluetooth is off. It stays off until you start setup.';
+  const showStale = statusUnavailable && !working;
+  const showError = error && !statusUnavailable;
+  const showGuidance = !showStale && !showError && !progress;
+  const linkHint = active ? '' : saved || ready
+    ? 'Press and release PTT to see the indicator change, then play a tone. Testing does not transmit voice to the mesh.'
+    : 'Connect a PTT to run the checks.';
+
   return (
     <>
       <div className="lat-view-header">
-        <div><h2>Bluetooth</h2><div className="crumb">Pair and test a Bluetooth PTT</div></div>
-        <div className="lat-view-toolbar"><span className={`lat-chip ${active ? 'ok' : ''}`}>{stateLabel}</span></div>
+        <div><h2>Bluetooth</h2><div className="crumb">Settings / Bluetooth PTT accessory</div></div>
+        <div className="lat-view-toolbar">
+          <span className={chipClass}>{enabled && available ? <span className="dot" /> : null}{stateLabel}</span>
+          {showOff ? <button type="button" className="lat-btn danger" onClick={off} disabled={busy === offLabel}>Bluetooth off</button> : null}
+        </div>
       </div>
-      <div className="lat-body grid-2x bluetooth-body">
-        {statusUnavailable && !working ? <div className="lat-alert warn col-span-all" role="status">Waiting for the radio to respond. Bluetooth status may be out of date.</div> : null}
-        {error && !statusUnavailable ? error.uncertain
-          ? <div className="lat-alert warn col-span-all" role="status">The radio did not confirm that action. Check the status below before trying again.</div>
-          : <div className="lat-alert crit col-span-all" role="alert">{error.message}</div> : null}
-        {progress ? <div className="lat-alert col-span-all" role="status">{progress}</div> : null}
-        {!status ? <section className="lat-panel col-span-all"><h3>Bluetooth hardware</h3><p>Loading Bluetooth status…</p><button className="lat-btn bluetooth-action" onClick={refresh}>Retry</button></section> : null}
-        {status && !available ? <section className="lat-panel col-span-all"><h3>No Bluetooth controller found</h3><p>Some CM4 modules do not include Bluetooth. Connect a supported USB Bluetooth adapter to use a Bluetooth PTT.</p><p>Detecting an adapter does not turn its radio on.</p></section> : null}
-        {available ? <section className="lat-panel">
-          <h3>1. Pair your PTT</h3>
-          <p>Bluetooth stays off until you start setup. Your saved pairing is kept when Bluetooth is off.</p>
-          {status.savedDeviceAddress ? <div className="bluetooth-device">
-            <div><strong>{selectedName}</strong><div>{status.savedDeviceAddress}</div><span>Saved PTT</span></div>
-            <button className="lat-btn danger bluetooth-action" disabled={controlsBlocked}
-              onClick={() => action(Action.FORGET, 'Forgetting PTT', undefined, (next) => next && !next.savedDeviceAddress)}>
-              Forget PTT
-            </button>
-          </div> : null}
-          {controllers.length > 1 ? <div className="lat-field"><label htmlFor="bluetooth-controller">Bluetooth adapter</label><select id="bluetooth-controller" className="lat-select" value={selectedController} disabled={enabled || working} onChange={(event) => setController(event.target.value)}>{controllers.map((item) => <option key={item.path} value={item.path}>{item.name || item.address}</option>)}</select></div> : null}
-          <p>Turn on your BS-22, then quickly double-press its power/side key to enter pairing mode.</p>
-          <a className="lat-btn ghost bluetooth-action" href="https://baofengtech.com/product/bs-22/" target="_blank" rel="noreferrer">BTECH pairing instructions</a>
-          <div className="bluetooth-actions">
-            {!enabled ? <button className="lat-btn primary bluetooth-action" disabled={controlsBlocked} onClick={begin}>Start Bluetooth setup</button> : <button className="lat-btn bluetooth-action" disabled={controlsBlocked} onClick={status?.connectionAllowed ? () => action(Action.DISCOVER, scanLabel) : begin}>Scan again</button>}
-            {enabled || working ? <button className="lat-btn danger bluetooth-action" onClick={off} disabled={busy === 'Turning Bluetooth off'}>Bluetooth off</button> : null}
-          </div>
-          {enabled ? <>
-            <p>Choose your PTT. Scanning stops after 20 seconds.</p>
-            {devices.length === 0 ? <p>No supported PTT devices found. Check pairing mode and scan again.</p> : devices.map((device) => <div className="bluetooth-device" key={device.path}>
-              <div><strong>{device.name}</strong><div>{device.address}</div><span>{device.paired ? 'Saved pairing' : 'New PTT'}</span></div>
-              {status.ready && device.path === status.selectedDevicePath
-                ? <span className="lat-chip ok">Connected</span>
-                : <button className="lat-btn bluetooth-action" disabled={statusUnavailable || (working && busy !== scanLabel)} onClick={() => connect(device)}>{device.paired ? 'Connect' : 'Pair and connect'}</button>}
-            </div>)}
-          </> : null}
-        </section> : null}
-        {available ? <section className="lat-panel">
-          <h3>2. Test and use</h3>
-          {!status?.savedDeviceAddress ? <p>Select a PTT to begin.</p> : null}
-          <div className="kv"><span className="k">PTT audio</span><span className={`v ${status?.audioReady && status?.hfpReady ? 'ok' : ''}`}>{status?.audioReady && status?.hfpReady ? 'Ready' : 'Waiting'}</span></div>
-          <div className="kv"><span className="k">Button connection</span><span className={`v ${status?.buttonsReady ? 'ok' : ''}`}>{status?.buttonsReady ? 'Ready' : 'Waiting'}</span></div>
-          <div className="kv" role="status"><span className="k">PTT button</span><span className={`v ${status?.buttonPressed ? 'accent' : ''}`}>{status?.buttonPressed ? 'Pressed' : 'Released'}</span></div>
-          {!active ? <p>Press and release PTT to check the indicator, then play a test tone. Setup does not transmit voice to the mesh.</p> : <p>Your PTT is in use. Hold PTT to speak to the selected talk group.</p>}
-          {notice ? <p role="status">{notice}</p> : null}
-          <div className="bluetooth-actions">
-            <button className="lat-btn bluetooth-action" disabled={controlsBlocked || !status?.audioReady || !status?.hfpReady || status?.buttonPressed} onClick={testTone}>Play test tone</button>
-            {!active ? <button className="lat-btn primary bluetooth-action" disabled={controlsBlocked || !status?.ready} onClick={() => action(Action.ACTIVATE, 'Activating PTT', undefined, (next) => next?.active)}>Use this PTT</button> : null}
-            {status?.connectionAllowed ? <button className="lat-btn bluetooth-action" disabled={controlsBlocked} onClick={() => action(Action.DISCONNECT, 'Disconnecting')}>Disconnect</button> : null}
-          </div>
-          <div className="bluetooth-preference"><span id="bluetooth-boot-label">Enable and reconnect at startup</span><button type="button" className={`lat-toggle bluetooth-action${status?.autoEnable ? ' on' : ''}`} role="switch" aria-checked={status?.autoEnable === true} aria-labelledby="bluetooth-boot-label" disabled={controlsBlocked || !status?.savedDeviceAddress} onClick={toggleBoot}><span className="track"><span className="thumb" /></span><span className="label">{status?.autoEnable ? 'On' : 'Off'}</span></button></div>
-          <p>Bluetooth stays off until you set it up. Using this PTT enables automatic reconnect after reboot. Bluetooth off disables automatic reconnect.</p>
-        </section> : null}
+      <div className="lat-body grid-2x">
+        {!status ? (
+          <section className="lat-panel col-span-all">
+            <div className="panel-head"><h3>Bluetooth hardware</h3></div>
+            {showStale ? <div className="lat-alert warn" role="status">Waiting for the radio to respond. Bluetooth status may be out of date.</div> : null}
+            <div className="lat-empty" role="status">Loading Bluetooth status…</div>
+            <div className="lat-btnrow"><button type="button" className="lat-btn" onClick={refresh}>Retry</button></div>
+          </section>
+        ) : null}
+
+        {status && !available ? (
+          <section className="lat-panel col-span-all">
+            <div className="panel-head"><h3>Bluetooth adapter</h3></div>
+            <div className="lat-alert warn" role="status">No Bluetooth controller found</div>
+            <div className="lat-hint">Some CM4 modules do not include Bluetooth. Connect a supported USB Bluetooth adapter to use a Bluetooth PTT. Detecting an adapter does not turn its radio on.</div>
+          </section>
+        ) : null}
+
+        {available ? (
+          <section className="lat-panel col-span-all">
+            <Stepper steps={STEPS} currentIndex={step} />
+            {showStale ? <div className="lat-alert warn" role="status">Waiting for the radio to respond. Bluetooth status may be out of date.</div> : null}
+            {showError && error.uncertain ? <div className="lat-alert warn" role="status">The radio did not confirm that action. Check the status below before trying again.</div> : null}
+            {showError && !error.uncertain ? <div className="lat-alert crit" role="alert">{error.message}</div> : null}
+            {progress ? <div className="lat-alert" role="status">{progress}</div> : null}
+            {showGuidance ? <div className={`lat-alert${active ? ' ok' : ''}`} role="status">{guidance}</div> : null}
+          </section>
+        ) : null}
+
+        {available ? (
+          <section className="lat-panel bluetooth-device-panel">
+            <div className="panel-head">
+              <h3>PTT device</h3>
+              {enabled ? <div className="actions"><button type="button" disabled={controlsBlocked} onClick={scan}>Scan again</button></div> : null}
+            </div>
+
+            {controllers.length > 1 ? (
+              <div className="lat-field">
+                <label htmlFor="bluetooth-controller">Bluetooth adapter</label>
+                <select id="bluetooth-controller" className="lat-select" value={selectedController} disabled={enabled || working} onChange={(event) => setController(event.target.value)}>
+                  {controllers.map((item) => <option key={item.path} value={item.path}>{item.name || item.address}</option>)}
+                </select>
+              </div>
+            ) : null}
+
+            {saved ? (
+              <div className={`lat-device${ready ? ' selected' : ''}`}>
+                <div className="lat-device-id">
+                  <span className="lat-device-name">{selectedName}</span>
+                  <span className="lat-device-addr">{status.savedDeviceAddress}</span>
+                </div>
+                <div className="lat-device-actions">
+                  {ready ? <span className="lat-chip ok"><span className="dot" />Connected</span> : <span className="lat-chip muted">Saved PTT</span>}
+                  {status.connectionAllowed ? <button type="button" className="lat-btn" disabled={controlsBlocked} onClick={disconnect}>Disconnect</button> : null}
+                  <button type="button" className="lat-btn danger" disabled={controlsBlocked} onClick={forget}>Forget PTT</button>
+                </div>
+              </div>
+            ) : null}
+
+            {enabled && adapterName ? <div className="kv"><span className="k">Adapter</span><span className="v">{adapterName}</span></div> : null}
+
+            {!enabled ? (
+              <>
+                <ol className="lat-steps">
+                  <li>Turn on the BS-22.</li>
+                  <li>Double-press its power / side key quickly to enter pairing mode.</li>
+                  <li>Start setup below, then pick the PTT from the list.</li>
+                </ol>
+                <div className="lat-btnrow">
+                  <button type="button" className="lat-btn primary" disabled={controlsBlocked} onClick={begin}>Start Bluetooth setup</button>
+                  <a className="lat-btn ghost" href="https://baofengtech.com/product/bs-22/" target="_blank" rel="noreferrer">BTECH pairing instructions</a>
+                </div>
+                <div className="lat-hint">A saved pairing is kept while Bluetooth is off.</div>
+              </>
+            ) : null}
+
+            {enabled && found.length > 0 ? (
+              <>
+                <div className="lat-subhead">Found · {found.length}</div>
+                {found.map((device) => (
+                  <div className="lat-device" key={device.path}>
+                    <div className="lat-device-id">
+                      <span className="lat-device-name">{device.name}</span>
+                      <span className="lat-device-addr">{device.address}</span>
+                    </div>
+                    <div className="lat-device-actions">
+                      <span className={`lat-chip${device.paired ? ' ok' : ''}`}>{device.paired ? 'Paired' : 'New'}</span>
+                      <button type="button" className={`lat-btn${device.paired ? '' : ' primary'}`} disabled={statusUnavailable || (working && busy !== scanLabel)} onClick={() => connect(device)}>
+                        {device.paired ? 'Connect' : 'Pair and connect'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </>
+            ) : null}
+            {noneFound ? <div className="lat-empty">No supported PTT devices found.</div> : null}
+            {enabled && !ready ? <div className="lat-hint">Not listed? Check the PTT is in pairing mode and scan again.</div> : null}
+          </section>
+        ) : null}
+
+        {available ? (
+          <section className="lat-panel">
+            <div className="panel-head">
+              <h3>Link check</h3>
+              <span className={`lat-chip ${checksReady === 2 ? 'ok' : 'muted'}`}>{checksReady === 2 ? '2 / 2 ready' : 'Waiting for PTT'}</span>
+            </div>
+            <div>
+              <div className="lat-checkrow">
+                <span><span className={`dot-i${audioOk ? ' ok' : ''}`} />PTT audio</span>
+                <span className={`state${audioOk ? ' ok' : ''}`}>{audioOk ? 'Ready' : 'Waiting'}</span>
+              </div>
+              <div className="lat-checkrow">
+                <span><span className={`dot-i${buttonsOk ? ' ok' : ''}`} />Button connection</span>
+                <span className={`state${buttonsOk ? ' ok' : ''}`}>{buttonsOk ? 'Ready' : 'Waiting'}</span>
+              </div>
+              <div className="lat-checkrow" role="status">
+                <span><span className={`dot-i${pressed ? ' ok' : ''}`} />PTT button</span>
+                <span className={`state${pressed ? ' accent' : ''}`}>{pressed ? 'Pressed' : 'Released'}</span>
+              </div>
+            </div>
+            {linkHint ? <div className="lat-hint">{linkHint}</div> : null}
+            {notice ? <div className="lat-alert" role="status">{notice}</div> : null}
+            <div className="lat-btnrow">
+              <button type="button" className="lat-btn" disabled={controlsBlocked || !audioOk || pressed} onClick={testTone}>Play test tone</button>
+              {!active ? <button type="button" className="lat-btn primary" disabled={controlsBlocked || !ready} onClick={activate}>Use this PTT</button> : null}
+            </div>
+          </section>
+        ) : null}
+
+        {available ? (
+          <section className="lat-panel">
+            <div className="panel-head"><h3>Startup</h3></div>
+            <ToggleRow
+              label="Enable and reconnect at startup"
+              hint="Use this PTT turns this on. Bluetooth off turns it off."
+              checked={status.autoEnable === true}
+              disabled={controlsBlocked || !saved}
+              onChange={toggleBoot}
+            />
+          </section>
+        ) : null}
       </div>
     </>
   );
