@@ -10,7 +10,7 @@
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, act } from '@testing-library/react';
+import { render, screen, cleanup, act, fireEvent } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 
 const setupState = { getSetupStatus: vi.fn() };
@@ -19,10 +19,6 @@ vi.mock('../../services/setupClient.js', () => ({
   setupClient: {
     getSetupStatus: (...args) => setupState.getSetupStatus(...args),
   },
-}));
-
-vi.mock('../../pages/setup/StepNoHalowRadio.jsx', () => ({
-  default: () => <div data-testid="no-halow">NO HALOW</div>,
 }));
 
 import SetupGate, { gateStateFromStatus } from '../../components/SetupGate.jsx';
@@ -175,7 +171,7 @@ describe('SetupGate', () => {
 
       renderGate('/setup');
 
-      expect(await screen.findByTestId('no-halow')).toBeTruthy();
+      expect(await screen.findByRole('heading', { name: 'No Supported Mesh Radio' })).toBeTruthy();
       expect(screen.queryByTestId('app')).toBeNull();
       expect(screen.getByTestId('loc').textContent).toBe('/setup');
     });
@@ -185,9 +181,22 @@ describe('SetupGate', () => {
 
       renderGate('/dashboard');
 
-      expect(await screen.findByTestId('no-halow')).toBeTruthy();
+      expect(await screen.findByRole('heading', { name: 'No Supported Mesh Radio' })).toBeTruthy();
       expect(screen.queryByTestId('app')).toBeNull();
       expect(screen.getByTestId('loc').textContent).toBe('/setup');
+    });
+
+    it('opens the wizard when a supported radio appears on retry', async () => {
+      setupState.getSetupStatus = vi.fn()
+        .mockResolvedValueOnce(NO_HALOW)
+        .mockResolvedValueOnce(ACTIVE);
+
+      renderGate('/setup');
+      fireEvent.click(await screen.findByRole('button', { name: 'Check again' }));
+
+      expect(await screen.findByTestId('app')).toBeTruthy();
+      expect(screen.getByTestId('loc').textContent).toBe('/setup');
+      expect(setupState.getSetupStatus).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -239,7 +248,7 @@ describe('SetupGate', () => {
       renderGate('/dashboard');
 
       expect(await screen.findByTestId('app')).toBeTruthy();
-      expect(screen.queryByTestId('no-halow')).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'No Supported Mesh Radio' })).toBeNull();
       expect(screen.getByTestId('loc').textContent).toBe('/dashboard');
     });
   });
