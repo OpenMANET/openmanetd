@@ -2,8 +2,10 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -1539,17 +1541,23 @@ const (
 	luciSelectWizardHomepage = "admin/selectwizard"
 )
 
-// writeLuciBookkeeping stages luci.wizard.used=1 and deletes
-// luci.main.homepage when it still points at one of LuCI's wizard
-// pages. Any other homepage is an operator choice and is left alone.
-// Safe on images without /etc/config/luci: go-uci creates the config
-// on AddSection and the snapshotter restores "no file" on rollback.
-//
-// Side effect operators must know: legacyLuciWizardUsed() now also
-// fires after a Go-wizard run, so re-running the wizard requires
-// clearing luci.wizard.used as well as setup.complete —
-// `openmanetd setup-reset` does both.
+// writeLuciBookkeeping records completion for existing LuCI installations.
+// It clears luci.main.homepage when it points at one of LuCI's wizard pages.
 func (s *SetupService) writeLuciBookkeeping() error {
+	coreSections, err := s.UCI.GetSections(luciConfig, "core")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read legacy LuCI config: %w", err)
+	}
+
+	_, hasWizardFlag := s.UCI.Get(luciConfig, luciWizardSection, luciWizardUsedOption)
+	if len(coreSections) == 0 && !hasWizardFlag {
+		return nil
+	}
+
 	_ = s.UCI.AddSection(luciConfig, luciWizardSection, luciWizardType)
 
 	if err := s.UCI.SetType(luciConfig, luciWizardSection, luciWizardUsedOption, uci.TypeOption, "1"); err != nil {
