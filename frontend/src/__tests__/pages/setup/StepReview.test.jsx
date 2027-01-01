@@ -36,18 +36,40 @@ const KEY = 'omd-setup-dismissed';
 
 // Fills in the fields applyBlockers() requires so the Apply button is
 // enabled, then renders StepReview inside a real SetupProvider.
-function Harness() {
+function Harness({ radio, countryCode = 'US' }) {
   const { dispatch } = useSetup();
   useEffect(() => {
     dispatch({ type: SETUP_ACTIONS.SET_HOSTNAME, value: 'node1' });
     dispatch({ type: SETUP_ACTIONS.SET_MESH_FIELD, field: 'radioName', value: 'radio0' });
     dispatch({ type: SETUP_ACTIONS.SET_MESH_FIELD, field: 'meshId', value: 'mesh1' });
-    dispatch({ type: SETUP_ACTIONS.SET_MESH_FIELD, field: 'countryCode', value: 'US' });
+    if (radio) {
+      dispatch({ type: SETUP_ACTIONS.SELECT_MESH_RADIO, radio });
+      dispatch({ type: SETUP_ACTIONS.SET_MESH_FIELD, field: 'passphrase', value: 'bench-mesh-pass' });
+    }
+    dispatch({ type: SETUP_ACTIONS.SET_MESH_FIELD, field: 'countryCode', value: countryCode });
     dispatch({ type: SETUP_ACTIONS.SET_ADMIN_PASSWORD, value: 'longenough123' });
     dispatch({ type: SETUP_ACTIONS.SET_ADMIN_PASSWORD_CONFIRM, value: 'longenough123' });
-  }, [dispatch]);
-  return <StepReview />;
+  }, [dispatch, radio, countryCode]);
+  return <StepReview status={radio ? { radios: [radio] } : undefined} />;
 }
+
+describe('StepReview MediaTek primary', () => {
+  it.each(['', 'US'])('submits MediaTek defaults without sending country %j', async (countryCode) => {
+    const radio = { name: 'radio0', isHalow: false, supportsMeshBackhaul: true };
+    applyState.applySetup = vi.fn(() => fakeStream([
+      { phase: Phase.TERMINAL, result: { success: true } },
+    ]));
+
+    render(<SetupProvider><Harness radio={radio} countryCode={countryCode} /></SetupProvider>);
+    const apply = await screen.findByRole('button', { name: /^apply$/i });
+    expect(apply).toBeEnabled();
+    fireEvent.click(apply);
+
+    await waitFor(() => expect(applyState.applySetup).toHaveBeenCalledTimes(1));
+    const [{ profile }] = applyState.applySetup.mock.calls[0];
+    expect(profile.mesh).toMatchObject({ radioName: 'radio0', channel: 1, bandwidthMhz: 20, countryCode: '' });
+  });
+});
 
 function renderStep() {
   return render(

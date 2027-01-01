@@ -3,6 +3,7 @@ package handlers_test
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -373,6 +374,25 @@ func TestGetSetupStatus_SupportsMeshBackhaul_FalseWhenUnresolvable(t *testing.T)
 				assert.False(t, r.GetSupportsMeshBackhaul(), r.GetName())
 			}
 		})
+	}
+}
+
+func TestGetSetupStatus_SkipsPHYFallbackForActiveRadio(t *testing.T) {
+	cfg := setupBLOSTestConfig(t, "")
+	svc := newSetupService(t, cfg, newSetupReader(), &fakeInterfaceProvider{})
+	svc.Iwinfo = fakeIdleRadioInfo{&fakeIwinfoProvider{infoByDevice: map[string]*iwinfo.InterfaceInfo{
+		"radio0": {Hardware: iwinfo.HardwareInfo{Name: "MediaTek MT7915AN"}},
+	}}}
+	svc.WirelessStatus = &fakeWirelessStatusProvider{status: map[string]*network.WirelessRadioStatus{
+		"radio0": {Interfaces: []network.WirelessRadioInterface{{Ifname: "phy0-ap0"}}},
+	}}
+
+	resp, err := svc.GetSetupStatus(t.Context(), &emptypb.Empty{})
+	require.NoError(t, err)
+	require.Len(t, resp.GetRadios(), 2)
+
+	for _, radio := range resp.GetRadios() {
+		assert.False(t, radio.GetSupportsMeshBackhaul())
 	}
 }
 
@@ -772,6 +792,139 @@ func TestApplySetup_MediaTekOnly(t *testing.T) {
 			assert.True(t, cfg.GetSetupComplete())
 		})
 	}
+}
+
+func TestApplySetup_RejectsInvalidMediaTekPrimary(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantError string
+		change          func(*setupv1.MeshNodeProfile)
+	}{
+		{"open encryption", "requires SAE", func(p *setupv1.MeshNodeProfile) {
+			p.Mesh.Encryption = wificonfigv1.WifiEncryption_WIFI_ENCRYPTION_NONE
+		}},
+		{"missing channel", "requires a channel and bandwidth", func(p *setupv1.MeshNodeProfile) {
+			p.Mesh.Channel = 0
+		}},
+		{"unsupported width", "not a 2.4 GHz width", func(p *setupv1.MeshNodeProfile) {
+			p.Mesh.BandwidthMhz = 80
+		}},
+		{"second mesh radio", "requires a HaLow primary", func(p *setupv1.MeshNodeProfile) {
+			p.Aps = []*setupv1.RadioApProfile{backhaulEntry("radio2")}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := setupBLOSTestConfig(t, "setup:\n  enabled: true\n")
+			svc, deps := newFullSetupService(t, cfg)
+			require.NoError(t, deps.Reader.AddSection("wireless", "radio2", "wifi-device"))
+			require.NoError(t, deps.Reader.SetType("wireless", "radio2", "type", uci.TypeOption, "mac80211"))
+			require.NoError(t, deps.Reader.SetType("wireless", "radio2", "band", uci.TypeOption, "2g"))
+
+			info, status := backhaulCapableProviders()
+			info.infoByDevice["phy2-ap0"] = &iwinfo.InterfaceInfo{Hardware: iwinfo.HardwareInfo{Name: "MediaTek MT7916AN"}}
+			status.status["radio2"] = &network.WirelessRadioStatus{Interfaces: []network.WirelessRadioInterface{{Ifname: "phy2-ap0"}}}
+			svc.Iwinfo, svc.WirelessStatus = info, status
+			profile := minimalProfile()
+			profile.Mesh.RadioName = "radio0"
+			profile.Mesh.Channel = 6
+			profile.Mesh.BandwidthMhz = 20
+			tc.change(profile)
+
+			err := runApplySetup(t, svc, profile)
+			requireConnectCode(t, err, connect.CodeInvalidArgument)
+			assert.ErrorContains(t, err, tc.wantError)
+			assert.Zero(t, deps.Snap.snapshotCalls)
+		})
+	}
+}
+
+type setupFaultReader struct {
+	network.ConfigReader
+	luciReadErr error
+	failSet     string
+	failDelete  string
+}
+
+func (r setupFaultReader) GetSections(config, sectionType string) ([]string, error) {
+	if config == "luci" && r.luciReadErr != nil {
+		return nil, r.luciReadErr
+	}
+
+	return r.ConfigReader.GetSections(config, sectionType)
+}
+
+func (r setupFaultReader) SetType(config, section, option string, typ uci.OptionType, values ...string) error {
+	if config+"."+section+"."+option == r.failSet {
+		return assert.AnError
+	}
+
+	return r.ConfigReader.SetType(config, section, option, typ, values...)
+}
+
+func (r setupFaultReader) Del(config, section, option string) error {
+	if config+"."+section+"."+option == r.failDelete {
+		return assert.AnError
+	}
+
+	return r.ConfigReader.Del(config, section, option)
+}
+
+func TestApplySetup_RollsBackMediaTekWriteFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, failSet, failDelete, wantError string
+	}{
+		{name: "mesh interface", failSet: "wireless.default_radio0.mesh_id", wantError: "setting 2.4 GHz mesh iface"},
+		{name: "radio tuning", failSet: "wireless.radio0.htmode", wantError: "setting 2.4 GHz mesh radio"},
+		{name: "enabling radio", failDelete: "wireless.radio0.disabled", wantError: "enabling 2.4 GHz mesh section"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := setupBLOSTestConfig(t, "setup:\n  enabled: true\n")
+			svc, deps := newFullSetupService(t, cfg)
+			svc.Iwinfo, svc.WirelessStatus = backhaulCapableProviders()
+			svc.UCI = setupFaultReader{ConfigReader: deps.Reader, failSet: tc.failSet, failDelete: tc.failDelete}
+			before := deepCopyReaderData(deps.Reader)
+			profile := minimalProfile()
+			profile.Mesh.RadioName = "radio0"
+			profile.Mesh.Channel = 6
+			profile.Mesh.BandwidthMhz = 20
+
+			collector := &streamCollector{}
+			err := svc.ApplySetupForTest(t.Context(), profile, collector)
+			requireConnectCode(t, err, connect.CodeInternal)
+			assert.ErrorContains(t, err, tc.wantError)
+			require.NotEmpty(t, collector.sent)
+			assert.Equal(t, setupv1.ApplySetupResponse_PHASE_WIRELESS_MESH,
+				collector.sent[len(collector.sent)-1].GetResult().GetFailedPhase())
+			assert.Equal(t, 1, deps.Snap.restoreCalls)
+			assert.Equal(t, before, deepCopyReaderData(deps.Reader))
+			assert.False(t, cfg.GetSetupComplete())
+		})
+	}
+}
+
+func TestApplySetup_LegacyLuciReadErrors(t *testing.T) {
+	t.Run("missing config permits completion", func(t *testing.T) {
+		cfg := setupBLOSTestConfig(t, "setup:\n  enabled: true\n")
+		svc, deps := newFullSetupService(t, cfg)
+		svc.UCI = setupFaultReader{ConfigReader: deps.Reader, luciReadErr: fs.ErrNotExist}
+
+		require.NoError(t, runApplySetup(t, svc, minimalProfile()))
+		assert.True(t, cfg.GetSetupComplete())
+		assert.NotContains(t, deps.Reader.data, "luci")
+	})
+
+	t.Run("unreadable config rolls back setup", func(t *testing.T) {
+		cfg := setupBLOSTestConfig(t, "setup:\n  enabled: true\n")
+		svc, deps := newFullSetupService(t, cfg)
+		svc.UCI = setupFaultReader{ConfigReader: deps.Reader, luciReadErr: fs.ErrPermission}
+		before := deepCopyReaderData(deps.Reader)
+
+		err := runApplySetup(t, svc, minimalProfile())
+		requireConnectCode(t, err, connect.CodeInternal)
+		assert.ErrorContains(t, err, "read legacy LuCI config")
+		assert.Equal(t, 1, deps.Snap.restoreCalls)
+		assert.Equal(t, before, deepCopyReaderData(deps.Reader))
+		assert.False(t, cfg.GetSetupComplete())
+	})
 }
 
 func TestApplySetup_RejectsNilProfile(t *testing.T) {

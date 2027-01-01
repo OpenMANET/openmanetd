@@ -666,7 +666,7 @@ describe('TestSettingsWirelessShareMesh', () => {
     resolveHalowSettings(SETTINGS_S1G);
 
     await waitFor(() => expect(screen.getByDisplayValue('field-mesh')).toBeInTheDocument());
-    expect(screen.getByRole('button', { name: 'Join mesh' })).not.toBeDisabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Join mesh' })).toBeEnabled());
   });
 
   // M1 regression: once a nonce has been applied, a later operator edit
