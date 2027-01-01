@@ -23,6 +23,39 @@ func newInterfaceService(fw *fakeWireless) *handlers.InterfaceService {
 
 // ── ListWirelessInterfaces ───────────────────────────────────────────────────
 
+func TestDefaultWifiStationProviderCountsRequestedInterface(t *testing.T) {
+	halow := makeInterface("morse-mesh", wifi.InterfaceTypeMeshPoint)
+	mediaTek := makeInterface("phy1-mesh0", wifi.InterfaceTypeMeshPoint)
+	wireless := &fakeWireless{
+		meshInterfaces: []*wifi.Interface{halow, mediaTek},
+		stationInfoByIface: map[string][]*wifi.StationInfo{
+			halow.Name:    {{}, {}},
+			mediaTek.Name: {{}},
+		},
+	}
+	provider := &handlers.DefaultWifiStationProvider{Wifi: wireless}
+
+	count, err := provider.GetMeshNeighborCount(mediaTek.Name)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+
+	count, err = provider.GetMeshNeighborCount("phy2-mesh0")
+	require.ErrorContains(t, err, "mesh interface phy2-mesh0 is unavailable")
+	assert.Zero(t, count)
+
+	wireless.stationInfoErr = assert.AnError
+	count, err = provider.GetMeshNeighborCount(mediaTek.Name)
+	require.ErrorIs(t, err, assert.AnError)
+	assert.ErrorContains(t, err, "station info for phy1-mesh0")
+	assert.Zero(t, count)
+
+	wireless.meshInterfacesErr = assert.AnError
+	count, err = provider.GetMeshNeighborCount(mediaTek.Name)
+	require.ErrorIs(t, err, assert.AnError)
+	assert.ErrorContains(t, err, "get mesh interfaces")
+	assert.Zero(t, count)
+}
+
 func TestListWirelessInterfaces_Empty(t *testing.T) {
 	svc := newInterfaceService(&fakeWireless{meshInterfaces: nil})
 

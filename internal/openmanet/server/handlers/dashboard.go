@@ -63,7 +63,7 @@ type DashboardService struct {
 
 // WifiStationProvider abstracts WiFi mesh station info for the dashboard.
 type WifiStationProvider interface {
-	GetMeshNeighborCount() (int, error)
+	GetMeshNeighborCount(ifname string) (int, error)
 }
 
 // DefaultWifiStationProvider uses the wireless subsystem to count mesh neighbors.
@@ -71,25 +71,27 @@ type DefaultWifiStationProvider struct {
 	Wifi mgmt.WirelessProvider
 }
 
-// GetMeshNeighborCount returns the total number of connected mesh stations.
-func (p *DefaultWifiStationProvider) GetMeshNeighborCount() (int, error) {
+// GetMeshNeighborCount returns the number of mesh stations on one interface.
+func (p *DefaultWifiStationProvider) GetMeshNeighborCount(ifname string) (int, error) {
 	meshIfaces, err := p.Wifi.GetMeshInterfaces()
 	if err != nil {
 		return 0, fmt.Errorf("get mesh interfaces: %w", err)
 	}
 
-	var total int
-
 	for _, iface := range meshIfaces {
+		if iface.Name != ifname {
+			continue
+		}
+
 		stations, err := p.Wifi.StationInfo(iface)
 		if err != nil {
 			return 0, fmt.Errorf("station info for %s: %w", iface.Name, err)
 		}
 
-		total += len(stations)
+		return len(stations), nil
 	}
 
-	return total, nil
+	return 0, fmt.Errorf("mesh interface %s is unavailable", ifname)
 }
 
 func (d *DashboardService) monitoredServices() []string {
@@ -286,16 +288,18 @@ func (d *DashboardService) buildNetworkSummary() (*v1.NetworkSummary, error) {
 		summary.Entries = append(summary.Entries, entry)
 	}
 
-	// HaLow Mesh — buildMeshEntry returns a populated fallback entry alongside
-	// any error so the row stays visible. Append the entry regardless of err.
-	if entry, meshErr := d.buildMeshEntry(ifaces); entry != nil || meshErr != nil {
+	// Wi-Fi mesh rows stay visible if a station query fails.
+	for _, iface := range ifaces {
+		if iface.LinkType != network.LinkTypeHaLowMesh {
+			continue
+		}
+
+		entry, meshErr := d.buildMeshEntry(iface)
 		if meshErr != nil {
 			errs = append(errs, meshErr)
 		}
 
-		if entry != nil {
-			summary.Entries = append(summary.Entries, entry)
-		}
+		summary.Entries = append(summary.Entries, entry)
 	}
 
 	// BATMAN (bat0) — same fallback-on-error contract.
@@ -365,38 +369,29 @@ func (d *DashboardService) buildLANEntry(ifaces []network.NetworkInterfaceInfo) 
 	return nil
 }
 
-func (d *DashboardService) buildMeshEntry(ifaces []network.NetworkInterfaceInfo) (*v1.NetworkSummaryEntry, error) {
-	// Find any HaLow mesh interface
-	for _, iface := range ifaces {
-		if iface.LinkType == network.LinkTypeHaLowMesh {
-			entry := &v1.NetworkSummaryEntry{
-				InterfaceName: iface.Name,
-				DisplayName:   fmt.Sprintf("HaLow Mesh (%s)", iface.Name),
-				RxBytes:       iface.RxBytes,
-				TxBytes:       iface.TxBytes,
-			}
-
-			count, err := d.Wifi.GetMeshNeighborCount()
-			if err != nil {
-				entry.State = v1.NetworkInterfaceState_NETWORK_INTERFACE_STATE_DISCONNECTED
-				entry.Detail = "Unknown"
-
-				return entry, fmt.Errorf("mesh neighbor count: %w", err)
-			}
-
-			if count > 0 {
-				entry.State = v1.NetworkInterfaceState_NETWORK_INTERFACE_STATE_CONNECTED
-				entry.Detail = fmt.Sprintf("Connected — %d neighbors", count)
-			} else {
-				entry.State = v1.NetworkInterfaceState_NETWORK_INTERFACE_STATE_DISCONNECTED
-				entry.Detail = "No neighbors"
-			}
-
-			return entry, nil
-		}
+func (d *DashboardService) buildMeshEntry(iface network.NetworkInterfaceInfo) (*v1.NetworkSummaryEntry, error) {
+	entry := &v1.NetworkSummaryEntry{
+		InterfaceName: iface.Name,
+		DisplayName:   fmt.Sprintf("Wi-Fi Mesh (%s)", iface.Name),
+		RxBytes:       iface.RxBytes,
+		TxBytes:       iface.TxBytes,
+		State:         v1.NetworkInterfaceState_NETWORK_INTERFACE_STATE_DISCONNECTED,
+		Detail:        "No neighbors",
 	}
 
-	return nil, nil
+	count, err := d.Wifi.GetMeshNeighborCount(iface.Name)
+	if err != nil {
+		entry.Detail = "Unknown"
+
+		return entry, fmt.Errorf("mesh neighbor count for %s: %w", iface.Name, err)
+	}
+
+	if count > 0 {
+		entry.State = v1.NetworkInterfaceState_NETWORK_INTERFACE_STATE_CONNECTED
+		entry.Detail = fmt.Sprintf("Connected — %d neighbors", count)
+	}
+
+	return entry, nil
 }
 
 func (d *DashboardService) buildBatmanEntry(ifaces []network.NetworkInterfaceInfo) (*v1.NetworkSummaryEntry, error) {

@@ -373,7 +373,16 @@ const INTERFACE_COLUMNS = [
     cellClass: (iface) => statusBadge(iface.status).cls,
     render: (iface) => statusBadge(iface.status).label,
   },
-  { key: 'role', label: 'Role', render: (iface) => roleForInterface(iface) },
+  {
+    key: 'role',
+    label: 'Role',
+    render: (iface) => (
+      <>
+        {roleForInterface(iface)}
+        {iface.meshDetail && <div>{iface.meshDetail}</div>}
+      </>
+    ),
+  },
   { key: 'rx', label: 'RX', className: 'mono', render: (iface) => formatBytes(iface.rxBytes) },
   { key: 'tx', label: 'TX', className: 'mono', render: (iface) => formatBytes(iface.txBytes) },
 ];
@@ -611,17 +620,21 @@ export default function DashboardPage() {
   // Hide loopback from the network panel — it adds noise on every device
   // and never carries operator-relevant state. Sort UP-first then by name
   // so the panel's first rows are the live links.
+  const networkSummary = data?.networkSummary;
   const visibleInterfaces = useMemo(() => {
-    const filtered = interfaces.filter(
-      (iface) => iface.type !== InterfaceType.LOOPBACK,
-    );
+    const details = new Map(networkSummary?.entries?.map(entry => [entry.interfaceName, entry.detail]));
+    const filtered = interfaces
+      .filter(iface => iface.type !== InterfaceType.LOOPBACK)
+      .map(iface => iface.type === InterfaceType.HALOW_MESH
+        ? { ...iface, meshDetail: details.get(iface.name) }
+        : iface);
     return filtered.sort((a, b) => {
       const aUp = a.status === InterfaceStatus.UP ? 0 : 1;
       const bUp = b.status === InterfaceStatus.UP ? 0 : 1;
       if (aUp !== bUp) return aUp - bUp;
       return (a.name || '').localeCompare(b.name || '');
     });
-  }, [interfaces]);
+  }, [interfaces, networkSummary]);
 
   // ─ Topbar state ─
   const hostname = data?.deviceInfo?.hostname || 'NODE';

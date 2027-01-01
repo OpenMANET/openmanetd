@@ -575,12 +575,9 @@ func TestCompat_ApplyTwiceIdempotent(t *testing.T) {
 
 	first := deepCopyReaderData(reader)
 
-	// Re-arm the wizard the way `openmanetd setup-reset` does:
-	// completion flipped setup.complete/auth.enable AND wrote
-	// luci.wizard.used=1 (writeLuciBookkeeping), and the re-apply
-	// guard refuses on either.
+	// Re-arm the wizard the way openmanetd setup-reset does.
 	require.NoError(t, cfg.PersistSetupAndAuth(false, false))
-	require.NoError(t, reader.SetType("luci", "wizard", "used", uci.TypeOption, "0"))
+	require.NoError(t, network.ClearLuciWizardUsedWithReader(reader))
 
 	svc.RNG = rand.New(rand.NewSource(1))
 	require.NoError(t, svc.ApplySetupForTest(context.Background(), gateRouterEthProfile(), &streamCollector{}))
@@ -1018,9 +1015,7 @@ func TestCompat_RouterFirewallEth_RerunKeepsWanForwarding(t *testing.T) {
 	// second apply. Re-open only that gate so this test exercises the same UCI
 	// tree on the second run rather than creating a fresh fixture.
 	require.NoError(t, cfg.PersistSetupAndAuth(false, true))
-	// Main also records LuCI wizard ownership; setup-reset clears this gate
-	// before allowing another apply against the existing network state.
-	require.NoError(t, svc.UCI.SetType("luci", "wizard", "used", uci.TypeOption, "0"))
+	require.NoError(t, network.ClearLuciWizardUsedWithReader(svc.UCI))
 	require.NoError(t, svc.ApplySetupForTest(context.Background(), profile, &streamCollector{}))
 
 	reader, ok := svc.UCI.(*fakeConfigReader)
@@ -1375,14 +1370,18 @@ func TestCompat_OpenmanetdFlagsOverwriteStaleOne(t *testing.T) {
 	assert.Equal(t, "0", tr.getOne("openmanetd", "config", "batmesh1configured"))
 }
 
-// TestCompat_LuciWizardUsedWritten pins that the Go wizard records
-// completion the way the LuCI mesh wizard does (luci.wizard.used=1,
-// tools/morse/wizard.js save()). LuCI stays installed on shipped
-// images; without the flag its landing page keeps steering operators
-// into a flow that rewrites country, channel, timezone and password.
+// TestCompat_LuciWizardUsedWritten checks that the Go wizard records
+// completion for installations that still have LuCI configuration.
 func TestCompat_LuciWizardUsedWritten(t *testing.T) {
-	tr := runScenarioApply(t, pointExtenderProfile())
+	cfg := setupBLOSTestConfig(t, "setup:\n  enabled: true\n")
+	svc, _ := newFullSetupService(t, cfg)
+	reader, ok := svc.UCI.(*fakeConfigReader)
+	require.True(t, ok)
+	require.NoError(t, reader.AddSection("luci", "main", "core"))
 
+	require.NoError(t, svc.ApplySetupForTest(context.Background(), pointExtenderProfile(), &streamCollector{}))
+
+	tr := &uciTree{reader: reader}
 	assert.Equal(t, "1", tr.getOne("luci", "wizard", "used"))
 	assert.Contains(t, tr.sectionsOfType("luci", "wizard"), "wizard")
 }
@@ -1425,15 +1424,14 @@ func TestCompat_LuciHomepageCleared(t *testing.T) {
 	}
 }
 
-// TestCompat_LuciAbsentIsFine: minimal images ship without
-// /etc/config/luci. The wizard must still complete (go-uci creates the
-// config on AddSection; the snapshotter captures the missing file as
-// nil and Restore removes it again on rollback).
+// TestCompat_LuciAbsentIsFine checks that the wizard can finish on a fresh
+// image without creating legacy LuCI configuration.
 func TestCompat_LuciAbsentIsFine(t *testing.T) {
 	tr := runScenarioApply(t, gateRouterEthProfile())
 
 	assert.Empty(t, tr.get("luci", "main", "homepage"))
-	assert.Equal(t, "1", tr.getOne("luci", "wizard", "used"))
+	assert.Empty(t, tr.get("luci", "wizard", "used"))
+	assert.Empty(t, tr.sectionsOfType("luci", "wizard"))
 }
 
 // ── Mesh backhaul (P4) ────────────────────────────────────────────────────────

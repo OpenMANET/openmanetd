@@ -38,7 +38,8 @@ export function gateStateFromStatus(status, dismissed = false) {
   if (!status?.isEnabled) return 'wizard-hidden';
   if (status.isSetupComplete) return 'wizard-hidden';
 
-  const trapped = !status.hasHalowRadio ? 'no-halow' : 'wizard-active';
+  const hasMeshRadio = status.hasHalowRadio || status.radios?.some(r => r.supportsMeshBackhaul);
+  const trapped = hasMeshRadio ? 'wizard-active' : 'no-halow';
   if (dismissed) return 'wizard-dismissed';
 
   return trapped;
@@ -46,6 +47,7 @@ export function gateStateFromStatus(status, dismissed = false) {
 
 export default function SetupGate({ children }) {
   const [gate, setGate] = useState(null); // null = loading
+  const [radioCheck, setRadioCheck] = useState(0);
   const location = useLocation();
 
   useEffect(() => {
@@ -63,7 +65,12 @@ export default function SetupGate({ children }) {
       });
 
     return () => { cancelled = true; };
-  }, []);
+  }, [radioCheck]);
+
+  function retryRadioCheck() {
+    setGate(null);
+    setRadioCheck(check => check + 1);
+  }
 
   if (gate === null) {
     return <div className="lat-panel">Loading…</div>;
@@ -77,7 +84,7 @@ export default function SetupGate({ children }) {
   }
 
   if (gate === 'no-halow') {
-    if (onSetupRoute) return <StepNoHalowRadio />;
+    if (onSetupRoute) return <StepNoHalowRadio onRetry={retryRadioCheck} />;
     return <Navigate to={SETUP_PATH_PREFIX} replace />;
   }
 

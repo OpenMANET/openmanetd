@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 )
 
 // UbusExecutor executes ubus commands.
@@ -204,6 +205,45 @@ func (c *Client) GetDevices(ctx context.Context) ([]string, error) {
 // GetInfo returns the full iwinfo data for the named wireless interface.
 func (c *Client) GetInfo(ctx context.Context, device string) (*InterfaceInfo, error) {
 	return GetInfoWithExecutor(ctx, c.exec, device)
+}
+
+var phyNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,30}$`)
+
+// GetInfoForSection resolves the configured PHY even when netifd has
+// no running wireless interface on it.
+func (c *Client) GetInfoForSection(ctx context.Context, section string) (*InterfaceInfo, error) {
+	arg, err := json.Marshal(map[string]string{"section": section})
+	if err != nil {
+		return nil, fmt.Errorf("encode wireless section %q: %w", section, err)
+	}
+
+	data, err := c.exec.Execute(ctx, "call", "iwinfo", "phyname", string(arg))
+	if err != nil {
+		return nil, fmt.Errorf("resolve PHY for %s: %w", section, err)
+	}
+
+	var result struct {
+		PHY string `json:"phyname"`
+	}
+
+	if decodeErr := json.Unmarshal(data, &result); decodeErr != nil {
+		return nil, fmt.Errorf("decode PHY for %s: %w", section, decodeErr)
+	}
+
+	if !phyNamePattern.MatchString(result.PHY) {
+		return nil, fmt.Errorf("invalid PHY name %q for %s", result.PHY, section)
+	}
+
+	info, err := c.GetInfo(ctx, result.PHY)
+	if err != nil {
+		return nil, err
+	}
+
+	if info.PHY != result.PHY {
+		return nil, fmt.Errorf("iwinfo returned PHY %q for %s, expected %q", info.PHY, section, result.PHY)
+	}
+
+	return info, nil
 }
 
 // GetInfoForAll returns iwinfo data for every interface returned by GetDevices.

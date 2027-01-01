@@ -57,6 +57,27 @@ describe('StepMeshEncryption', () => {
   });
 });
 
+describe('2.4 GHz mesh', () => {
+  const radio = { name: 'radio0', band: '2g', isHalow: false, hardwareName: 'MediaTek MT7915AN', supportsMeshBackhaul: true };
+
+  it('offers 2.4 GHz controls without a detected HaLow radio', () => {
+    render(<SetupProvider><StepMesh status={{ radios: [radio] }} /></SetupProvider>);
+    expect(screen.getByText(/MediaTek MT7915AN/)).toBeInTheDocument();
+    expect(screen.queryByText('No supported mesh radio detected.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Mesh bandwidth' }));
+    expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['20 MHz', '40 MHz']);
+  });
+
+  it('offers MediaTek even when HaLow is installed', () => {
+    render(<SetupProvider><StepMesh status={{ radios: [...STATUS.radios, radio] }} /></SetupProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Mesh radio' }));
+    fireEvent.click(screen.getByRole('option', { name: 'radio0 · 2.4 GHz Wi-Fi' }));
+    expect(screen.getByRole('button', { name: 'Mesh bandwidth' })).toHaveTextContent('20 MHz');
+    expect(screen.getByRole('button', { name: 'Mesh channel' })).toHaveTextContent('1');
+    expect(screen.queryByText(/Have a QR code/)).toBeNull();
+  });
+});
+
 const EU_STATUS = {
   radios: [{ name: 'radio1', band: 's1g', isHalow: true }],
   countries: [

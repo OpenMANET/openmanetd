@@ -446,7 +446,7 @@ func (s *SetupService) collectSetupRadios(ctx context.Context) []*setupv1.SetupR
 		return radios
 	}
 
-	hardware := s.resolveRadioHardware(ctx, deviceSections)
+	hardware := s.resolveRadioHardware(ctx, deviceSections, candidates)
 
 	for _, radio := range radios {
 		hw, ok := hardware[radio.GetName()]
@@ -469,15 +469,16 @@ func (s *SetupService) collectSetupRadios(ctx context.Context) []*setupv1.SetupR
 // The chipset test is applied separately, once the live interface is
 // resolved.
 func isSecondaryMeshCandidate(dev *network.UCIWirelessDevice) bool {
-	return dev.Band == "2g" && !strings.EqualFold(dev.Type, "morse")
+	return dev.Band == "2g" && dev.Type == "mac80211"
 }
 
-// resolveRadioHardware maps each wifi-device section to the iwinfo
-// hardware name of its live interface. Both providers are optional;
-// when either is missing or fails every radio stays unresolved and the
-// callers fall back (bus-path label, no backhaul offer, daemon fallback
-// at boot). Two ubus calls per invocation.
-func (s *SetupService) resolveRadioHardware(ctx context.Context, devices []string) map[string]string {
+type setupRadioSectionInfo interface {
+	GetInfoForSection(ctx context.Context, section string) (*iwinfo.InterfaceInfo, error)
+}
+
+// resolveRadioHardware prefers live interfaces. A candidate with no
+// active interface can still be identified by the PHY bound to its UCI section.
+func (s *SetupService) resolveRadioHardware(ctx context.Context, devices []string, candidates map[string]struct{}) map[string]string {
 	out := make(map[string]string, len(devices))
 
 	if s.Iwinfo == nil || s.WirelessStatus == nil {
@@ -486,9 +487,7 @@ func (s *SetupService) resolveRadioHardware(ctx context.Context, devices []strin
 
 	infos, err := s.Iwinfo.GetInfoForAll(ctx)
 	if err != nil {
-		s.Log.Debug().Err(err).Msg("iwinfo unavailable; radio hardware names unresolved")
-
-		return out
+		s.Log.Debug().Err(err).Msg("iwinfo returned incomplete radio information")
 	}
 
 	status, err := s.WirelessStatus.GetWirelessStatus(ctx)
@@ -498,9 +497,27 @@ func (s *SetupService) resolveRadioHardware(ctx context.Context, devices []strin
 		return out
 	}
 
+	idleRadios, canResolveIdle := s.Iwinfo.(setupRadioSectionInfo)
+
 	for _, name := range devices {
 		if hw := network.ResolveWirelessRadioHardwareName(name, status, infos); hw != "" {
 			out[name] = hw
+
+			continue
+		}
+
+		if _, candidate := candidates[name]; !candidate || !canResolveIdle {
+			continue
+		}
+
+		if live := status[name]; live != nil && (live.Up || slices.ContainsFunc(live.Interfaces, func(iface network.WirelessRadioInterface) bool {
+			return iface.Ifname != ""
+		})) {
+			continue
+		}
+
+		if info, err := idleRadios.GetInfoForSection(ctx, name); err == nil && info != nil && info.GetHardwareName() != "" {
+			out[name] = info.GetHardwareName()
 		}
 	}
 
@@ -854,36 +871,7 @@ func (s *SetupService) checkReapplyGuard(_ context.Context) error {
 			errors.New("legacy LuCI Morse wizard already configured this device (luci.wizard.used=1)"))
 	}
 
-	if !s.hasUsableHalowRadio() {
-		return connect.NewError(connect.CodeFailedPrecondition,
-			errors.New("no usable HaLow radio detected on this device"))
-	}
-
 	return nil
-}
-
-// hasUsableHalowRadio returns true iff at least one wifi-device has
-// `option type 'morse'`. The plan additionally calls for an iwinfo
-// liveness check; that lands when the iwinfo wiring is verified end
-// to end against a real radio.
-func (s *SetupService) hasUsableHalowRadio() bool {
-	deviceSections, err := s.UCI.GetSections("wireless", "wifi-device")
-	if err != nil {
-		return false
-	}
-
-	for _, name := range deviceSections {
-		typ, ok := s.UCI.Get("wireless", name, "type")
-		if !ok || len(typ) == 0 {
-			continue
-		}
-
-		if strings.EqualFold(typ[0], "morse") {
-			return true
-		}
-	}
-
-	return false
 }
 
 // runValidate emits STATUS_STARTED, performs cross-field validation,
@@ -900,7 +888,7 @@ func (s *SetupService) runValidate(
 		return err
 	}
 
-	err := s.validateProfile(profile)
+	err := s.validateProfile(ctx, profile)
 	if err == nil {
 		err = s.validateMeshBackhaul(ctx, profile)
 	}
@@ -918,7 +906,7 @@ func (s *SetupService) runValidate(
 // can't express on its own.
 //
 //nolint:gocyclo // a flat list of independent checks is more readable than a function per check
-func (s *SetupService) validateProfile(profile *setupv1.MeshNodeProfile) error {
+func (s *SetupService) validateProfile(ctx context.Context, profile *setupv1.MeshNodeProfile) error {
 	if !hostnameRFC1123.MatchString(profile.GetHostname()) {
 		return fmt.Errorf("hostname %q is not a valid RFC 1123 label",
 			profile.GetHostname())
@@ -972,15 +960,7 @@ func (s *SetupService) validateProfile(profile *setupv1.MeshNodeProfile) error {
 		return errors.New("mesh radio configuration is required")
 	}
 
-	if !s.radioExistsAsMorse(mesh.GetRadioName()) {
-		return fmt.Errorf("mesh radio %q is not a HaLow (type=morse) wifi-device", mesh.GetRadioName())
-	}
-
-	if err := validateMeshChannelBandwidth(mesh.GetBandwidthMhz(), mesh.GetChannel()); err != nil {
-		return err
-	}
-
-	if err := s.validateMeshCountry(mesh); err != nil {
+	if err := s.validateMeshRadio(ctx, mesh); err != nil {
 		return err
 	}
 
@@ -1001,6 +981,31 @@ func (s *SetupService) validateProfile(profile *setupv1.MeshNodeProfile) error {
 	}
 
 	return nil
+}
+
+func (s *SetupService) validateMeshRadio(ctx context.Context, mesh *setupv1.MeshRadioConfig) error {
+	name := mesh.GetRadioName()
+	if s.radioExistsAsMorse(name) {
+		if err := validateMeshChannelBandwidth(mesh.GetBandwidthMhz(), mesh.GetChannel()); err != nil {
+			return err
+		}
+
+		return s.validateMeshCountry(mesh)
+	}
+
+	if !s.radioSupportsMeshBackhaul(ctx, name) {
+		return fmt.Errorf("mesh radio %q must be HaLow or a supported 2.4 GHz MT7915/MT7916", name)
+	}
+
+	if mesh.GetEncryption() != wificonfigv1.WifiEncryption_WIFI_ENCRYPTION_SAE {
+		return errors.New("2.4 GHz mesh requires SAE encryption")
+	}
+
+	if mesh.GetChannel() == 0 || mesh.GetBandwidthMhz() == 0 {
+		return errors.New("2.4 GHz mesh requires a channel and bandwidth")
+	}
+
+	return validateMeshTuning2GHz(name, mesh.GetChannel(), mesh.GetBandwidthMhz())
 }
 
 // validateMeshCountry enforces that the (country_code, bandwidth_mhz,
@@ -1196,6 +1201,10 @@ func (s *SetupService) validateMeshBackhaul(ctx context.Context, profile *setupv
 		return nil
 	}
 
+	if !s.radioExistsAsMorse(profile.GetMesh().GetRadioName()) {
+		return errors.New("an additional Wi-Fi mesh link requires a HaLow primary radio")
+	}
+
 	if !s.radioSupportsMeshBackhaul(ctx, backhaul.GetRadioName()) {
 		return fmt.Errorf("radio %q does not support mesh backhaul (needs a 2.4 GHz MT7915/MT7916 radio)",
 			backhaul.GetRadioName())
@@ -1217,12 +1226,16 @@ func validateBackhaulRadioTuning(radio string, bh *setupv1.MeshBackhaulProfile) 
 		return nil
 	}
 
-	if network.SecondaryMeshHTMode(bh.GetBandwidthMhz()) == "" {
-		return fmt.Errorf("mesh backhaul on %q: %d MHz is not a 2.4 GHz width (20 or 40)", radio, bh.GetBandwidthMhz())
+	return validateMeshTuning2GHz(radio, bh.GetChannel(), bh.GetBandwidthMhz())
+}
+
+func validateMeshTuning2GHz(radio string, channel, bandwidth uint32) error {
+	if network.SecondaryMeshHTMode(bandwidth) == "" {
+		return fmt.Errorf("mesh on %q: %d MHz is not a 2.4 GHz width (20 or 40)", radio, bandwidth)
 	}
 
-	if !slices.Contains(availableChannelsForBand(wificonfigv1.WifiBand_WIFI_BAND_2G), strconv.FormatUint(uint64(bh.GetChannel()), 10)) {
-		return fmt.Errorf("mesh backhaul on %q: channel %d is not a 2.4 GHz channel (1-11)", radio, bh.GetChannel())
+	if !slices.Contains(availableChannelsForBand(wificonfigv1.WifiBand_WIFI_BAND_2G), strconv.FormatUint(uint64(channel), 10)) {
+		return fmt.Errorf("mesh on %q: channel %d is not a 2.4 GHz channel (1-11)", radio, channel)
 	}
 
 	return nil

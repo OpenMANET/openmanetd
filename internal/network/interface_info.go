@@ -17,7 +17,7 @@ const (
 	LinkTypeBridge                      // br-ahwlan, br-lan, etc.
 	LinkTypeEthernet                    // eth0, eth1, etc.
 	LinkTypeWiFiAP                      // wlh0 in AP mode
-	LinkTypeHaLowMesh                   // phy1-ap0 (HaLow mesh)
+	LinkTypeHaLowMesh                   // legacy link type for any Wi-Fi mesh point
 	LinkTypeBatman                      // bat0 (batman-adv)
 	LinkTypeLoopback                    // lo
 	LinkTypeVXLAN                       // vxlan interfaces

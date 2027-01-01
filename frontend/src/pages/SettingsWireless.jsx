@@ -326,9 +326,10 @@ function RadioCard({ radio, prefill, reloadKey = 0, onCardChange }) {
     setDraft(prev => (prev ? { ...prev, ...prefill.fields } : prev));
   }, [prefill, draft]);
 
+  const hasSavedMesh = isMeshMode(original?.mode) && !original?.disabled;
   useEffect(() => {
-    onCardChange?.(radio.name, { draft, availOpts, band: radio.band });
-  }, [draft, availOpts, radio.name, radio.band, onCardChange]);
+    onCardChange?.(radio.name, { draft, availOpts, hasSavedMesh });
+  }, [draft, availOpts, radio.name, hasSavedMesh, onCardChange]);
 
   const update = (field, value) => {
     setDraft(prev => ({ ...prev, [field]: value }));
@@ -767,6 +768,9 @@ export default function SettingsWireless() {
     ? `Filled ${join.halowRadio} (HaLow)${join.backhaulRadio ? ` and ${join.backhaulRadio} (backhaul)` : ''} from ${join.sourceHostname || 'the code'}. Review each radio, then press Join mesh.`
     : null;
   const backhaulSkipped = join && join.hasBackhaul && !join.backhaulRadio;
+  const halowRadios = radios.filter(r => r.band === BAND_S1G);
+  const canJoinFromQR = halowRadios.length > 0;
+  const canShareQR = halowRadios.some(r => cards[r.name]?.hasSavedMesh);
 
   return (
     <div className="settings-wireless">
@@ -776,15 +780,15 @@ export default function SettingsWireless() {
         <div className="settings-loading"><div className="spinner"></div>Loading radios…</div>
       ) : (
         <div className="settings-wireless-list">
-          <div className="lat-panel share-mesh">
-            <div className="panel-head">
+          {canJoinFromQR && <div className="lat-panel share-mesh">
+            {canShareQR && <div className="panel-head">
               <h3>Share Mesh</h3>
               <div className="actions">
                 <button type="button" onClick={() => setRefreshKey(k => k + 1)}>refresh</button>
               </div>
-            </div>
+            </div>}
             <div className="share-mesh-grid">
-              <MeshJoinQR refreshKey={refreshKey} />
+              {canShareQR && <MeshJoinQR refreshKey={refreshKey} />}
               <div className="share-mesh-join">
                 <h3>Join from QR</h3>
                 <div className="share-mesh-help">
@@ -792,9 +796,6 @@ export default function SettingsWireless() {
                   nothing changes until you press Join mesh.
                 </div>
                 <QrScanInput onDecoded={handleDecoded} />
-                {join && !join.halowRadio && (
-                  <div className="lat-alert crit">This node has no HaLow radio to join with.</div>
-                )}
                 {filledSummary && <div className="lat-alert ok">{filledSummary}</div>}
                 {backhaulSkipped && <div className="lat-alert warn">{BACKHAUL_SKIPPED}</div>}
                 {issues.length > 0 && (
@@ -821,7 +822,7 @@ export default function SettingsWireless() {
                 {joinStatus.error && <div className="lat-alert crit">{joinStatus.error}</div>}
               </div>
             </div>
-          </div>
+          </div>}
 
           {radios.length === 0 ? (
             <div className="lat-panel"><div className="lat-empty">No radios detected.</div></div>

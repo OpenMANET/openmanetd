@@ -53,6 +53,32 @@ describe('SetupContext.reducer', () => {
     expect(next.mesh).not.toBe(initialState.mesh);
   });
 
+  it('reserves a selected MediaTek mesh radio and clears incompatible assignments', () => {
+    const uplink = { ...initialState.uplink, wireless: { radioName: 'radio0', ssid: 'gateway' } };
+    const state = {
+      ...initialState,
+      uplink,
+      mesh: { ...initialState.mesh, meshId: 'field-mesh', fromScan: true },
+      meshJoin: { meshId: 'field-mesh' },
+      aps: [
+        { radioName: 'radio0', enabled: true },
+        { radioName: 'radio1', meshBackhaul: true },
+        { radioName: 'radio2', enabled: true },
+      ],
+    };
+
+    const next = reducer(state, {
+      type: SETUP_ACTIONS.SELECT_MESH_RADIO,
+      radio: { name: 'radio0', isHalow: false, supportsMeshBackhaul: true },
+    });
+
+    expect(next.mesh).toMatchObject({ radioName: 'radio0', meshId: 'field-mesh', channel: 1, bandwidthMhz: 20, fromScan: false });
+    expect(next.meshJoin).toBeNull();
+    expect(next.uplink.wireless).toEqual(initialState.uplink.wireless);
+    expect(next.aps).toEqual([{ radioName: 'radio2', enabled: true }]);
+    expect(state.uplink).toBe(uplink);
+  });
+
   it('SET_AP appends a new AP entry on first set', () => {
     const next = reducer(initialState, {
       type: SETUP_ACTIONS.SET_AP,

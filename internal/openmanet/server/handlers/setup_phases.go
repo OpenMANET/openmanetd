@@ -2,8 +2,10 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -701,16 +703,17 @@ func meshEncryption(e wificonfigv1.WifiEncryption) string {
 	return "sae"
 }
 
-// runWirelessMesh writes the morse wifi-device's hardcoded mcast and
-// PS knobs, the user-supplied mesh interface settings (mesh_id, key,
-// encryption, beacon_int=1000, mode=mesh), and the LuCI mesh-AP
-// overlay section (always disabled, default SSID/key).
+// runWirelessMesh stages the selected primary mesh radio on batmesh0.
 func (s *SetupService) runWirelessMesh(_ context.Context, stream applySetupStream, profile *setupv1.MeshNodeProfile) error {
 	return s.runPhase(stream, setupv1.ApplySetupResponse_PHASE_WIRELESS_MESH,
 		"configuring mesh wireless", func() error {
 			mesh := profile.GetMesh()
 			if mesh == nil || mesh.GetRadioName() == "" {
 				return fmt.Errorf("mesh radio config missing")
+			}
+
+			if !s.radioExistsAsMorse(mesh.GetRadioName()) {
+				return s.writePrimaryMediaTekMesh(mesh)
 			}
 
 			// Mesh wifi-device knobs (the morse radio).
@@ -792,6 +795,45 @@ func (s *SetupService) runWirelessMesh(_ context.Context, stream applySetupStrea
 			// phase removes any such leftover here instead.
 			return nil
 		})
+}
+
+func (s *SetupService) writePrimaryMediaTekMesh(mesh *setupv1.MeshRadioConfig) error {
+	radio := mesh.GetRadioName()
+	iface := "default_" + radio
+	// The factory section may already exist. SetType below checks each write.
+	_ = s.UCI.AddSection("wireless", iface, "wifi-iface")
+
+	for _, w := range []optionWrite{
+		{wifiOptionDevice, radio},
+		{wifiOptionMode, network.WifiModeMesh},
+		{wifiOptionNetwork, network.BatmanPrimaryIface},
+		{wifiOptionMeshID, mesh.GetMeshId()},
+		{wifiOptionKey, mesh.GetPassphrase()},
+		{wifiOptionEncryption, meshEncryption(mesh.GetEncryption())},
+		{wifiOptionMeshFwding, "0"},
+		{wifiOptionMeshNolearn, "1"},
+	} {
+		if err := s.UCI.SetType("wireless", iface, w.option, uci.TypeOption, w.value); err != nil {
+			return fmt.Errorf("setting 2.4 GHz mesh iface %s.%s: %w", iface, w.option, err)
+		}
+	}
+
+	for _, w := range []optionWrite{
+		{wifiOptionChannel, strconv.FormatUint(uint64(mesh.GetChannel()), 10)},
+		{wifiOptionHTMode, network.SecondaryMeshHTMode(mesh.GetBandwidthMhz())},
+	} {
+		if err := s.UCI.SetType("wireless", radio, w.option, uci.TypeOption, w.value); err != nil {
+			return fmt.Errorf("setting 2.4 GHz mesh radio %s.%s: %w", radio, w.option, err)
+		}
+	}
+
+	for _, section := range []string{radio, iface} {
+		if err := s.UCI.Del("wireless", section, wifiOptionDisabled); err != nil {
+			return fmt.Errorf("enabling 2.4 GHz mesh section %s: %w", section, err)
+		}
+	}
+
+	return nil
 }
 
 // optionWrite is a small struct used by phase helpers that batch
@@ -1450,7 +1492,10 @@ func (s *SetupService) writeOpenmanetdFlags(profile *setupv1.MeshNodeProfile) er
 	_ = s.UCI.AddSection(openmanetdConfig, openmanetdSection, openmanetdType)
 
 	batmesh1 := "0"
-	if profileHasMeshBackhaul(profile) {
+	// A MediaTek primary already uses the radio that legacy startup
+	// would otherwise configure again as a secondary mesh link.
+	meshRadio := profile.GetMesh().GetRadioName()
+	if profileHasMeshBackhaul(profile) || (meshRadio != "" && !s.radioExistsAsMorse(meshRadio)) {
 		batmesh1 = "1"
 	}
 
@@ -1496,17 +1541,23 @@ const (
 	luciSelectWizardHomepage = "admin/selectwizard"
 )
 
-// writeLuciBookkeeping stages luci.wizard.used=1 and deletes
-// luci.main.homepage when it still points at one of LuCI's wizard
-// pages. Any other homepage is an operator choice and is left alone.
-// Safe on images without /etc/config/luci: go-uci creates the config
-// on AddSection and the snapshotter restores "no file" on rollback.
-//
-// Side effect operators must know: legacyLuciWizardUsed() now also
-// fires after a Go-wizard run, so re-running the wizard requires
-// clearing luci.wizard.used as well as setup.complete —
-// `openmanetd setup-reset` does both.
+// writeLuciBookkeeping records completion for existing LuCI installations.
+// It clears luci.main.homepage when it points at one of LuCI's wizard pages.
 func (s *SetupService) writeLuciBookkeeping() error {
+	coreSections, err := s.UCI.GetSections(luciConfig, "core")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read legacy LuCI config: %w", err)
+	}
+
+	_, hasWizardFlag := s.UCI.Get(luciConfig, luciWizardSection, luciWizardUsedOption)
+	if len(coreSections) == 0 && !hasWizardFlag {
+		return nil
+	}
+
 	_ = s.UCI.AddSection(luciConfig, luciWizardSection, luciWizardType)
 
 	if err := s.UCI.SetType(luciConfig, luciWizardSection, luciWizardUsedOption, uci.TypeOption, "1"); err != nil {

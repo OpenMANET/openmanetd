@@ -96,7 +96,7 @@ export default function StepReview({ status }) {
     // Stamp the client's clock at apply time (not page load) so the
     // device's PHASE_SET_TIMEZONE step gets an accurate reference even
     // if the wizard sat open for a while before the user clicked Apply.
-    const profile = profileToProto(state);
+    const profile = profileToProto(state, status);
     profile.clientTime = timestampFromDate(new Date());
     const req = create(ApplySetupRequestSchema, { profile });
     let sawTerminal = false;
@@ -185,7 +185,7 @@ export default function StepReview({ status }) {
         <div>{rebootNotice(state.hostname)}</div>
       </div>
 
-      <ReviewSummary state={state} />
+      <ReviewSummary state={state} status={status} />
 
       {blockers.length > 0 && !busy && (
         <div className="lat-alert warn" role="alert">
@@ -248,7 +248,7 @@ function applyBlockers(state, status) {
   if (!state.mesh.meshId) {
     out.push('Mesh ID is empty (Step 2).');
   }
-  if (!state.mesh.countryCode) {
+  if (!state.mesh.countryCode && !isMediaTekMesh(state, status)) {
     out.push('Regulatory country not selected (Step 2).');
   }
   if (!state.adminPassword || state.adminPassword.length < 8) {
@@ -283,7 +283,11 @@ function applyBlockers(state, status) {
 // profileToProto converts the wizard's reducer state into a
 // MeshNodeProfile message for ApplySetup. Field names match the proto
 // `name` field, NOT the JS localName.
-function profileToProto(state) {
+function isMediaTekMesh(state, status) {
+  return status?.radios?.some(r => r.name === state.mesh.radioName && !r.isHalow && r.supportsMeshBackhaul);
+}
+
+function profileToProto(state, status) {
   const profile = create(MeshNodeProfileSchema, {
     hostname:      state.hostname,
     adminPassword: state.adminPassword,
@@ -296,7 +300,7 @@ function profileToProto(state) {
       encryption:   state.mesh.encryption,
       bandwidthMhz: state.mesh.bandwidthMhz,
       channel:      state.mesh.channel,
-      countryCode:  state.mesh.countryCode,
+      countryCode:  isMediaTekMesh(state, status) ? '' : state.mesh.countryCode,
     }),
     aps: state.aps.filter(a => a.enabled || a.meshBackhaul).map(a => create(RadioApProfileSchema, {
       radioName:  a.radioName,
@@ -353,7 +357,7 @@ async function pollForCompletion({ onSuccess, onTimeout }) {
   onTimeout();
 }
 
-function ReviewSummary({ state }) {
+function ReviewSummary({ state, status }) {
   const apEntries = state.aps.filter(a => a.enabled);
   const backhaul = state.aps.find(a => a.meshBackhaul);
   return (
@@ -383,10 +387,10 @@ function ReviewSummary({ state }) {
       {state.meshJoin && (
         <div className="kv"><span className="k">Source</span><span className="v accent">scanned from {state.meshJoin.sourceHostname || 'another node'}</span></div>
       )}
-      <div className="kv">
+      {!isMediaTekMesh(state, status) && <div className="kv">
         <span className="k">Country</span>
         <span className="v">{state.mesh.countryCode || '(not set)'}</span>
-      </div>
+      </div>}
       <div className="kv">
         <span className="k">Channel / bandwidth</span>
         <span className="v">{state.mesh.channel} @ {state.mesh.bandwidthMhz} MHz</span>

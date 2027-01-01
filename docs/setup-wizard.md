@@ -12,12 +12,23 @@ values.
 
 ## Reachability
 
-The wizard is only reachable when `setup.enabled=true` and `setup.complete=false`
-(and the re-apply guard also refuses once `luci.wizard.used=1`). Shipped firmware
-defaults to `setup.enabled=false` and `auth.enable=true`, so the wizard is
-unreachable until the packages repo flips those. To re-open the wizard on a
-device that already completed it, see
+Fresh OpenMANET firmware opens the wizard at the node's web address. The
+firmware configuration sets `setup.enabled=true` and `setup.complete=false`.
+Authentication stays enabled for the management UI. The setup service allows
+first-boot access until setup completes. Standalone daemon installs require
+an explicit opt-in. A legacy LuCI completion flag also counts as completed
+setup. To re-open the wizard on a configured device, see
 [setup-wizard-recovery.md](setup-wizard-recovery.md).
+
+## Mesh radio
+
+Select HaLow or a detected 2.4 GHz MediaTek MT7915 or MT7916 on the Mesh
+step. Either choice works for a Mesh Point or Mesh Gate. With a MediaTek
+primary, the wizard uses SAE, offers channels 1–11 and HE20 or HE40,
+preserves the radio's regulatory country, and attaches the link to
+`batmesh0` on `bat0`. Any HaLow interface stays disabled. The selected
+mesh radio is reserved for mesh, leaving the other radios available for
+client Wi-Fi or a Gate's wireless uplink.
 
 ## What the wizard writes
 
@@ -32,14 +43,16 @@ Highlights that are easy to miss:
   forwarding and path discovery; leaving the 802.11s driver to forward or
   learn paths fights batman-adv. `mesh_gate_announcements` follows the role
   (1 on a gate, 0 on a point) and `setup.enabled` is flipped to 1.
-- **`luci`** — the wizard marks `luci.wizard.used=1` and deletes
+- **`luci`** — on a device that still has LuCI configuration, the wizard
+  marks `luci.wizard.used=1` and deletes
   `luci.main.homepage` when it still points at a first-boot wizard page
   (`admin/morse/landing` or `admin/selectwizard`). Without this, LuCI keeps
   steering operators into the Morse landing flow, which rewrites country,
   channel, timezone and the root password on Apply.
 - **`openmanetd`** — the wizard stages `openmanetd.config.dhcpconfigured=0`
-  (and `batmesh1configured=0`, or `1` when a mesh backhaul was chosen). These
-  are the wizard's half of the two-stage addressing design below.
+  and sets `batmesh1configured=1` when the profile selects a MediaTek primary
+  or a mesh backhaul. This prevents startup from adding a second interface
+  for a radio already assigned by the wizard.
 - **2.4 GHz mesh backhaul tuning** — `MeshBackhaulProfile` carries optional
   `bandwidth_mhz`, `channel` and `country_code`. Zero / empty values keep the
   daemon's fixed defaults (`channel 8`, `htmode HE40`, country untouched);
